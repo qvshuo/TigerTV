@@ -54,7 +54,7 @@ internal fun RecentPlaybackRow(
     }
 
     Text("继续观看", style = MaterialTheme.typography.titleLarge)
-    Row(Modifier.fillMaxWidth().padding(horizontal = UiMetrics.cardGridHorizontalPadding, vertical = 12.dp),
+    Row(Modifier.fillMaxWidth().padding(vertical = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(16.dp)) {
         visible.forEach { item ->
             key(item.workId) {

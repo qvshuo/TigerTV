@@ -507,7 +507,7 @@
       {/key}
       <div class="min-w-0 self-center">
         <h1 bind:this={detailHeading} tabindex="-1">{detail?.source.title || source.title}</h1>
-        {#if metadata}<p class="muted mt-2">{metadata}</p>{/if}
+        {#if metadata}<p class="muted mt-3">{metadata}</p>{/if}
         {#if detail?.overview}<p class="synopsis">{detail.overview}</p>{/if}
         <button class="primary hero-play" disabled={detailBusy || !line} onclick={() => play(Math.max(0, resumeIndex))}>
           {resumesPlayback ? '继续播放' : '播放'}{line ? ' · ' + (line.episodes[Math.max(0, resumeIndex)]?.name.trim() || '第一集') : ''}

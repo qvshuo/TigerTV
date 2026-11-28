@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import subprocess
 from tempfile import TemporaryDirectory
+import tomllib
 
 APK = "TigerTV-AndroidTV-universal.apk"
 MAX_CODE = 2_100_000_000
@@ -46,13 +47,15 @@ def validate_version_code(code, published):
 
 
 def main():
-    version = os.environ["RELEASE_VERSION"]
+    catalog = Path(__file__).resolve().parents[1] / "gradle" / "libs.versions.toml"
+    versions = tomllib.loads(catalog.read_text(encoding="utf-8"))["versions"]
+    version = versions["tigertv"]
     if not re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", version):
         raise SystemExit("Release version must be MAJOR.MINOR.PATCH")
     if os.environ.get("GITHUB_EVENT_NAME") != "workflow_dispatch":
         return
 
-    code = os.environ["ANDROID_VERSION_CODE"]
+    code = versions["androidVersionCode"]
     validate_version_code(code, 0)
     tag = f"refs/tags/v{version}"
     remote = subprocess.run(["git", "ls-remote", "--exit-code", "--tags", "origin", tag],
@@ -65,6 +68,9 @@ def main():
     published = published_version_code(os.environ["GITHUB_REPOSITORY"])
     validate_version_code(code, published)
     print(f"Android versionCode {code} exceeds published baseline {published}")
+    if output := os.environ.get("GITHUB_OUTPUT"):
+        with open(output, "a", encoding="utf-8") as file:
+            file.write(f"tag=v{version}\n")
 
 
 if __name__ == "__main__":

@@ -11,7 +11,9 @@ import org.junit.Test
 class DanmakuProgressiveTest {
     private fun comments(n:Int) = """{"videoDuration":2800,"comments":[${(0 until n).joinToString(",") { """{"p":"$it,1,16777215","m":"评论$it"}""" }}]}"""
     @Test fun firstTrackDisplaysBeforeSequentialUpgrade() = runBlocking {
-        val gate=CompletableDeferred<Unit>(); val calls=mutableListOf<String>();val writes=mutableListOf<Long>()
+        val gate=CompletableDeferred<Unit>()
+        val calls=java.util.Collections.synchronizedList(mutableListOf<String>())
+        val writes=mutableListOf<Long>()
         val http=configureClient(HttpClient(MockEngine { r ->
             val p=r.url.encodedPath;calls+=p
             respond(when {
@@ -30,7 +32,10 @@ class DanmakuProgressiveTest {
             gate.complete(Unit)
             withTimeout(5_000){while(state.busy)delay(10)}
             assertEquals(2L,state.selectedTitle?.id);assertTrue(writes.isEmpty())
-            assertEquals(listOf("/api/v2/comment/10","/api/v2/comment/20","/api/v2/comment/30"),calls.filter{it.contains("comment")})
+            val tracks = calls.filter { it.contains("comment") }
+            assertEquals(3, tracks.size)
+            assertEquals(setOf("/api/v2/comment/10", "/api/v2/comment/20"), tracks.take(2).toSet())
+            assertEquals("/api/v2/comment/30", tracks.last())
             assertFalse(calls.any { it.endsWith("bangumi/4") || it.endsWith("bangumi/5") })
             state.close()
         } finally {http.close()}

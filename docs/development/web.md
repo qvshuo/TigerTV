@@ -21,7 +21,7 @@ docker compose -f web/compose.yaml up -d --build
 docker compose -f web/compose.yaml -f web/compose.network.yaml up -d --build
 ```
 
-第一种默认发布到 `0.0.0.0:18811`，可通过 `--env-file` 使用 `web/.env.example` 中的变量。第二种使用 `TIGERTV_PROXY_NETWORK` 加入现有反代网络，反代访问 `tigertv:8080`，无需发布宿主机端口。域名和 HTTPS 由部署者管理。子目录部署时反代剥离前缀，访问地址保留末尾斜杠。发布归档用 `docker load -i <文件>` 导入后按相同配置用 `up -d --no-build` 启动。
+第一种默认发布到 `0.0.0.0:18811`，可通过 `--env-file` 使用 `web/.env.example` 中的变量。第二种使用 `TIGERTV_PROXY_NETWORK` 加入现有反代网络，反代访问 `tigertv:8080`，无需发布宿主机端口。域名和 HTTPS 由部署者管理。子目录部署时反代剥离前缀，访问地址保留末尾斜杠。用 `docker load -i <文件>` 导入发布归档，将 `TIGERTV_IMAGE` 设为导入的 `tigertv-web:<版本>`，再按相同配置运行 `up -d --no-build`。
 
 Gateway 限定上游来源、接口及公开豆瓣海报路径。默认同源，`TIGERTV_WEB_ORIGIN` 只允许指定 Origin 的元数据客户端。浏览器直连媒体 CDN 和用户的弹幕服务，由这些上游决定 TLS、授权、CORS 及播放兼容性。原生 HLS 在不能安全拦截清单时保留原流。
 

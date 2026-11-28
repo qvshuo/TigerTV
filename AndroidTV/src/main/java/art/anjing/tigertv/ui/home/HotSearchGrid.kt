@@ -32,7 +32,7 @@ internal fun LazyListScope.hotSearchRows(
 ) {
     items(titles.chunked(5), key = { "hot-${it.first().id}" }) { row ->
         val context = LocalContext.current.applicationContext
-        Row(Modifier.fillMaxWidth().padding(horizontal = UiMetrics.cardGridHorizontalPadding),
+        Row(Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(UiMetrics.cardGap)) {
             row.forEach { item ->
                 val request = remember(item.poster, context) {

@@ -164,10 +164,9 @@ fun HomeScreen(viewModel: TigerTVViewModel, onSearch: () -> Unit, onSettings: ()
         if (viewModel.hotSearchCategories.isNotEmpty()) {
             item("hot-categories") {
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(UiMetrics.cardGap)) {
-                    Text("热门推荐", Modifier.padding(start = UiMetrics.cardGridHorizontalPadding),
-                        style = MaterialTheme.typography.titleLarge)
+                    Text("热门推荐", style = MaterialTheme.typography.titleLarge)
                     LazyRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(UiSpacing.choiceColumn),
-                        contentPadding = PaddingValues(horizontal = UiMetrics.cardGridHorizontalPadding, vertical = UiSpacing.xs)) {
+                        contentPadding = PaddingValues(vertical = UiSpacing.xs)) {
                         items(viewModel.hotSearchCategories, key = { it.id }) { category ->
                             SelectionChip(selected = category.id == viewModel.selectedHotCategory, verticalPadding = UiSpacing.xs,
                                 onClick = { viewModel.selectHotSearchCategory(category.id) },

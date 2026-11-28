@@ -16,6 +16,8 @@
 
 从 GitHub Releases 下载对应平台的 CLI 归档，解压后将 `tigertv` 放进 PATH。也可在仓库根目录运行 `bash scripts/install-cli.sh`，脚本下载发布包并验证 SHA-256。
 
+脚本默认安装到 `~/.local/bin`，不修改 PATH。如果终端找不到 `tigertv`，将该目录加入 shell 的 PATH。
+
 ```sh
 tigertv
 tigertv --help
@@ -48,12 +50,16 @@ python3 scripts/check-cli-contract.py cli/build/bin/macosArm64/releaseExecutable
 (cd web && bun install --frozen-lockfile && bun run check && bun test && bun run build)
 ```
 
-Linux 的原生任务为 `:core:linuxX64Test`、`:cli:linkReleaseExecutableLinuxX64` 和 `:cli:linkReleaseExecutableLinuxArm64`。分别在对应架构运行同一 CLI 契约检查。Linux 发布以 Ubuntu 24.04 为基线，运行依赖系统 libcurl 和 CA 证书。
+Linux 的原生任务为 `:core:linuxX64Test`、`:cli:linkReleaseExecutableLinuxX64` 和 `:cli:linkReleaseExecutableLinuxArm64`。分别在对应架构运行同一 CLI 契约检查。Linux 发布以 Ubuntu 24.04 为基线，运行依赖 glibc、libcurl、`libcrypt.so.1`（Ubuntu 的 `libcrypt1`）和系统 CA 证书。
 
 ## 发布
 
-PR 和推送到 main 时执行检查，发布由 `workflow_dispatch` 触发。产物为双 ABI Android APK、Web 镜像归档、macOS arm64 和 Linux x86_64 / arm64 CLI，附 SHA-256。发布前在实体 TV 核对遥控器与播放。
+在 [Gradle 版本目录](../gradle/libs.versions.toml)更新 `tigertv` 和 `androidVersionCode`。PR 和推送到 main 时执行检查，确认候选提交后用 `workflow_dispatch` 发布该提交。产物为双 ABI Android APK、Web 镜像归档、macOS arm64 和 Linux x86_64 / arm64 CLI，附 SHA-256。发布前在实体 TV 核对遥控器与播放。
 
 Android 使用 `~/.android/debug.keystore` 的 `androiddebugkey`，CI 从 Android 签名 secrets 恢复同一密钥。证书 SHA-256 为 `0d81ab7cb1a16d58d91a953fe62049eb77fc840cc544a297ae1854f54bc73b96`。发布时提升 versionCode，不生成替代密钥。
+
+### 从 4.4.2 升级到 5.0.0
+
+Android 可覆盖安装并保留搜索历史。旧播放记录按资源站和集名索引，5.0.0 按具体资源和分集定位，旧记录不会出现在「继续观看」，旧进度也不会用于续播。CLI 会重新下载来源配置，并写入新日志文件，旧缓存和日志文件仍留在本地。Quantumult X 子命令和 Agent Skill 已移除，macOS SwiftUI 客户端已停止发布，macOS arm64 CLI 继续提供。
 
 [Web 部署](development/web.md) · [HLS 与真实来源验收](development/android-tv-sources.md) · [弹幕开发](development/danmu-api.md)

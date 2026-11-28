@@ -7,6 +7,9 @@ COPY shared/ /app/shared/
 RUN bun run build
 
 FROM oven/bun:1.4.4-alpine
+ARG TIGERTV_VERSION=local
+LABEL org.opencontainers.image.title="TigerTV" \
+      org.opencontainers.image.version="$TIGERTV_VERSION"
 WORKDIR /app/web
 COPY --from=build /app/web/dist/ dist/
 COPY web/server/ server/
