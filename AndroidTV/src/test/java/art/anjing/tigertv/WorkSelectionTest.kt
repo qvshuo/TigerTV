@@ -4,10 +4,13 @@ import art.anjing.tigertv.core.defaultSource
 
 import android.content.Context
 import android.util.Log
+import androidx.lifecycle.ViewModelStore
 import art.anjing.tigertv.data.Result
 import art.anjing.tigertv.data.TigerTVRepository
 import art.anjing.tigertv.domain.*
 import art.anjing.tigertv.ui.viewmodel.TigerTVViewModel
+import coil3.ImageLoader
+import coil3.SingletonImageLoader
 import io.mockk.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.test.*
@@ -19,6 +22,7 @@ import org.junit.Assert.*
 @OptIn(ExperimentalCoroutinesApi::class)
 class WorkSelectionTest {
     private val dispatcher = StandardTestDispatcher()
+    private val store = ViewModelStore()
     private lateinit var repository: TigerTVRepository
     private lateinit var viewModel: TigerTVViewModel
     private val a = SearchResult("A", 1, "逐玉", vodYear = "2026", typeName = "国产剧")
@@ -47,9 +51,18 @@ class WorkSelectionTest {
         val context = mockk<Context>()
         every { context.applicationContext } returns context
         viewModel = TigerTVViewModel(repository, context)
+        store.put("player", viewModel)
     }
 
-    @After fun tearDown() { unmockkStatic(Log::class); Dispatchers.resetMain() }
+    @After fun tearDown() {
+        try {
+            store.clear()
+            dispatcher.scheduler.runCurrent()
+        } finally {
+            unmockkStatic(Log::class)
+            Dispatchers.resetMain()
+        }
+    }
 
     private fun hotItem(title: String) = art.anjing.tigertv.domain.HotSearchItem(title, title, "2026", "", null, 0, "")
 
@@ -207,8 +220,6 @@ class WorkSelectionTest {
         viewModel.playbackDidStart(session)
         advanceUntilIdle()
         viewModel.savePlaybackPosition(session, 123_000)
-        val store = androidx.lifecycle.ViewModelStore()
-        store.put("player", viewModel)
         store.clear()
         verify(exactly = 1) {
             repository.recordPlaybackPosition(session.workId, session.site, session.line, session.episode,
@@ -350,6 +361,18 @@ class WorkSelectionTest {
     }
 
     @Test fun coverRequestsShareThreePermitsAndStopAtTheFirstValidSource() = runTest(dispatcher) {
+        mockkStatic(SingletonImageLoader::class)
+        try {
+            val imageLoader = mockk<ImageLoader>()
+            every { SingletonImageLoader.get(any()) } returns imageLoader
+            coEvery { imageLoader.execute(any()) } returns mockk()
+            checkCoverFallbacks()
+        } finally {
+            unmockkStatic(SingletonImageLoader::class)
+        }
+    }
+
+    private fun TestScope.checkCoverFallbacks() {
         val c = b.copy(site = "C", vodId = 100)
         val other = (2..5).map { a.copy(vodId = it, vodName = "作品$it") }
         val works = aggregateWorks(listOf(a, b, c) + other)
