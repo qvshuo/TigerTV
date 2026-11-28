@@ -4,7 +4,7 @@
 
 # 小老虎爱看剧（TigerTV）
 
-跨平台影视搜索与播放工具，包含 Android TV 应用、Web/PWA，以及供用户和 AI Agent 使用的命令行工具。
+多来源影视搜索与播放工具，包含 Android TV 应用、Web/PWA，以及供用户和 AI Agent 使用的命令行工具。
 
 ## 特性
 
