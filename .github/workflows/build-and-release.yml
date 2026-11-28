@@ -222,9 +222,9 @@ jobs:
         run: |
           TIGERTV_VERSION=$(python3 -c 'import tomllib; print(tomllib.load(open("gradle/libs.versions.toml", "rb"))["versions"]["tigertv"])')
           export TIGERTV_VERSION TIGERTV_IMAGE="tigertv-web:$TIGERTV_VERSION"
-          docker compose -f web/compose.yaml config --quiet
-          docker compose -f web/compose.yaml -f web/compose.network.yaml config --quiet
-          docker compose -f web/compose.yaml build
+          docker compose -f web/docker-compose.yml config --quiet
+          docker compose -f web/docker-compose.yml -f web/compose.network.yaml config --quiet
+          docker compose -f web/docker-compose.yml build
           mkdir -p artifacts
           docker image save "$TIGERTV_IMAGE" | gzip > artifacts/TigerTV-Web-Linux-x86_64.tar.gz
           cd artifacts

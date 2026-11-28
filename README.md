@@ -47,13 +47,13 @@
 
 ### Web/PWA
 
-安装 Docker Compose 后，在仓库根目录运行：
+克隆此仓库后，在仓库根目录运行：
 
 ```bash
-docker compose -f web/compose.yaml up -d --build
+docker compose -f web/docker-compose.yml up -d --build
 ```
 
-打开 `http://localhost:18811` 即可使用。已有弹幕服务时，可以在设置中填写服务地址。更多选项见 [Web 部署](docs/development/web.md)。
+打开 `http://localhost:18811` 即可使用。部署 [danmu_api](https://github.com/huangxd-/danmu_api) 弹幕服务后，可在设置中填写服务地址。更多选项见 [Web 部署](docs/development/web.md)。
 
 ### Android TV 应用
 
