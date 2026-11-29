@@ -9,20 +9,69 @@ data class SeekPreview(
     val lastStepAtMillis: Long
 )
 
+enum class PlayerFocusArea { Surface, Timeline, Actions, Speed, SpeedButton, Danmaku, DanmakuOption }
+
+sealed interface PlayerOverlay {
+    data object Hidden : PlayerOverlay
+    data object Controls : PlayerOverlay
+    data class Seeking(val preview: SeekPreview) : PlayerOverlay
+    data object SpeedMenu : PlayerOverlay
+    data object DanmakuQuickMenu : PlayerOverlay
+    data object DanmakuPicker : PlayerOverlay
+}
+
+data class PlayerBackTransition(
+    val state: PlaybackControlsState,
+    val focusArea: PlayerFocusArea? = null,
+    val cancelledSeek: SeekPreview? = null,
+    val exitPlayer: Boolean = false,
+)
+
 data class PlaybackControlsState(
-    val visible: Boolean = false,
-    val speedMenuOpen: Boolean = false,
+    val overlay: PlayerOverlay = PlayerOverlay.Hidden,
     val lastInteractionMillis: Long = 0,
-    val seek: SeekPreview? = null
 ) {
-    fun show(nowMillis: Long) = copy(visible = true, lastInteractionMillis = nowMillis)
-    fun hide() = copy(visible = false, speedMenuOpen = false, seek = null)
+    val visible: Boolean get() = overlay != PlayerOverlay.Hidden
+    val speedMenuOpen: Boolean get() = overlay == PlayerOverlay.SpeedMenu
+    val danmakuQuickOpen: Boolean get() = overlay == PlayerOverlay.DanmakuQuickMenu
+    val danmakuPickerOpen: Boolean get() = overlay == PlayerOverlay.DanmakuPicker
+    val seek: SeekPreview? get() = (overlay as? PlayerOverlay.Seeking)?.preview
+
+    fun show(nowMillis: Long) = if (overlay == PlayerOverlay.Hidden) {
+        copy(overlay = PlayerOverlay.Controls, lastInteractionMillis = nowMillis)
+    } else {
+        copy(lastInteractionMillis = nowMillis)
+    }
+
+    fun returnToControls(nowMillis: Long) =
+        copy(overlay = PlayerOverlay.Controls, lastInteractionMillis = nowMillis)
+
+    fun hide() = copy(overlay = PlayerOverlay.Hidden)
+
+    fun toggleSpeedMenu(nowMillis: Long) = copy(
+        overlay = if (overlay == PlayerOverlay.SpeedMenu) PlayerOverlay.Controls else PlayerOverlay.SpeedMenu,
+        lastInteractionMillis = nowMillis,
+    )
+
+    fun toggleDanmakuQuick(nowMillis: Long) = copy(
+        overlay = if (overlay == PlayerOverlay.DanmakuQuickMenu) PlayerOverlay.Controls else PlayerOverlay.DanmakuQuickMenu,
+        lastInteractionMillis = nowMillis,
+    )
+
+    fun openDanmakuPicker(nowMillis: Long) =
+        copy(overlay = PlayerOverlay.DanmakuPicker, lastInteractionMillis = nowMillis)
+
+    fun closeDanmakuPicker(nowMillis: Long) =
+        if (overlay == PlayerOverlay.DanmakuPicker) returnToControls(nowMillis) else this
+
+    fun finishSeek(nowMillis: Long) =
+        if (overlay is PlayerOverlay.Seeking) returnToControls(nowMillis) else this
 
     fun adjustSeek(
         direction: Int, positionMillis: Long, durationMillis: Long, playing: Boolean,
         keyCode: Int, nowMillis: Long, repeated: Boolean
     ): PlaybackControlsState {
-        if (durationMillis <= 0) return show(nowMillis)
+        if (durationMillis <= 0) return returnToControls(nowMillis)
         val preview = seek ?: SeekPreview(positionMillis, positionMillis, playing, keyCode, nowMillis, nowMillis)
         if (repeated && nowMillis - preview.lastStepAtMillis < 120) return this
         val heldMillis = if (repeated) nowMillis - preview.startedAtMillis else 0
@@ -34,11 +83,38 @@ data class PlaybackControlsState(
         // Leave room before the end so seeking cannot accidentally complete the episode.
         val maximum = (durationMillis - 1_000).coerceAtLeast(0)
         val target = (preview.targetMillis + direction * step).coerceIn(0, maximum)
-        return show(nowMillis).copy(seek = preview.copy(targetMillis = target, keyCode = keyCode, lastStepAtMillis = nowMillis))
+        return copy(
+            overlay = PlayerOverlay.Seeking(preview.copy(targetMillis = target, keyCode = keyCode, lastStepAtMillis = nowMillis)),
+            lastInteractionMillis = nowMillis,
+        )
+    }
+
+    fun allowsDirectSeek(focusArea: PlayerFocusArea, dedicatedSeek: Boolean): Boolean = when (overlay) {
+        PlayerOverlay.Hidden -> true
+        PlayerOverlay.Controls -> dedicatedSeek || focusArea == PlayerFocusArea.Timeline
+        is PlayerOverlay.Seeking -> true
+        PlayerOverlay.SpeedMenu, PlayerOverlay.DanmakuQuickMenu -> dedicatedSeek
+        PlayerOverlay.DanmakuPicker -> false
+    }
+
+    fun back(nowMillis: Long, blocked: Boolean): PlayerBackTransition {
+        if (blocked) return PlayerBackTransition(this, exitPlayer = true)
+        return when (val current = overlay) {
+            PlayerOverlay.DanmakuPicker, PlayerOverlay.DanmakuQuickMenu ->
+                PlayerBackTransition(returnToControls(nowMillis), focusArea = PlayerFocusArea.Danmaku)
+            is PlayerOverlay.Seeking ->
+                PlayerBackTransition(returnToControls(nowMillis), cancelledSeek = current.preview)
+            PlayerOverlay.SpeedMenu ->
+                PlayerBackTransition(returnToControls(nowMillis), focusArea = PlayerFocusArea.SpeedButton)
+            PlayerOverlay.Controls ->
+                PlayerBackTransition(hide(), focusArea = PlayerFocusArea.Surface)
+            PlayerOverlay.Hidden ->
+                PlayerBackTransition(this, exitPlayer = true)
+        }
     }
 
     fun shouldAutoHide(nowMillis: Long, playing: Boolean): Boolean =
-        visible && playing && seek == null && !speedMenuOpen && nowMillis - lastInteractionMillis >= 5_000
+        overlay == PlayerOverlay.Controls && playing && nowMillis - lastInteractionMillis >= 5_000
 }
 
 fun formatPlaybackTime(millis: Long): String {

@@ -16,7 +16,7 @@ class PlaybackControlsStateTest {
         assertEquals(70_000L, repeated.seek?.targetMillis)
         assertTrue(requireNotNull(repeated.seek).wasPlaying)
         assertFalse(PlaybackControlsState().right(100, playing = false).right(250, true).seek!!.wasPlaying)
-        assertNull(repeated.copy(seek = null).seek)
+        assertNull(repeated.finishSeek(300).seek)
     }
 
     @Test fun holdingAcceleratesAndThrottlesRemoteRepeatEvents() {
@@ -43,7 +43,9 @@ class PlaybackControlsStateTest {
         assertFalse(controls.shouldAutoHide(5_999, true))
         assertTrue(controls.shouldAutoHide(6_000, true))
         assertFalse(controls.shouldAutoHide(60_000, false))
-        assertFalse(controls.copy(speedMenuOpen = true).shouldAutoHide(60_000, true))
+        assertFalse(controls.toggleSpeedMenu(1_000).shouldAutoHide(60_000, true))
+        assertFalse(controls.toggleDanmakuQuick(1_000).shouldAutoHide(60_000, true))
+        assertFalse(controls.openDanmakuPicker(1_000).shouldAutoHide(60_000, true))
         assertFalse(controls.right(1_000).shouldAutoHide(60_000, true))
         assertFalse(controls.show(59_000).shouldAutoHide(60_000, true))
         assertFalse(controls.hide().visible)

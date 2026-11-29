@@ -57,7 +57,11 @@ const pick = (value: Record<string, unknown>, fields: string[]) => Object.fromEn
 export function createMetadata(sites: Map<string, Site>, origin = '', requestUpstream = fetch, timeout?: number) {
   let pending = 0
   return async (request: Request): Promise<Response> => {
-    const headers = new Headers({ 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' })
+    const headers = new Headers({
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+      'X-Robots-Tag': 'noindex, nofollow',
+    })
     if (origin) {
       headers.set('Vary', 'Origin')
       if (request.headers.get('Origin') === origin) headers.set('Access-Control-Allow-Origin', origin)

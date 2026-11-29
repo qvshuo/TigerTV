@@ -20,6 +20,7 @@ for (const folder of ['', 'assets/']) {
         'Cache-Control': folder ? 'public, max-age=31536000, immutable' : 'no-cache',
         'Cross-Origin-Resource-Policy': 'same-origin',
         'X-Content-Type-Options': 'nosniff',
+        'X-Robots-Tag': 'noindex, nofollow',
       },
     })
   }
@@ -35,9 +36,9 @@ const server = Bun.serve({
   fetch(request) {
     const path = new URL(request.url).pathname
     if (path.startsWith(metadataPrefix)) return metadata(request)
-    if (request.method !== 'GET') return Response.json({ error: 'GET required' }, { status: 405 })
+    if (request.method !== 'GET') return Response.json({ error: 'GET required' }, { status: 405, headers: { 'X-Robots-Tag': 'noindex, nofollow' } })
     const asset = assets.get(path === '/' ? '/index.html' : path)
-    return asset ? new Response(asset.file, { headers: asset.headers }) : Response.json({ error: 'Unknown route' }, { status: 404 })
+    return asset ? new Response(asset.file, { headers: asset.headers }) : Response.json({ error: 'Unknown route' }, { status: 404, headers: { 'X-Robots-Tag': 'noindex, nofollow' } })
   },
 })
 console.info(`TigerTV listening on ${server.hostname}:${server.port}`)

@@ -64,8 +64,6 @@ fun PlayerScreen(
     var consumedCenter by remember { mutableStateOf(false) }
     var showBuffering by remember { mutableStateOf(false) }
     var exiting by remember { mutableStateOf(false) }
-    var danmakuMenu by remember { mutableStateOf(false) }
-    var danmakuQuick by remember { mutableStateOf(false) }
     val danmakuScope = rememberCoroutineScope()
     val preferences = remember(context) { DanmakuPreferences(context) }
     val playbackPreferences = remember { PlaybackPreferences(context) }
@@ -104,6 +102,7 @@ fun PlayerScreen(
     val playFocus = remember { FocusRequester() }
     val speedFocus = remember { FocusRequester() }
     val danmakuFocus = remember { FocusRequester() }
+    val danmakuOptionFocus = remember { FocusRequester() }
     val speedOptionFocus = remember { FocusRequester() }
     fun requestFocus(area: PlayerFocusArea) { focusRequest = area to (focusRequest.second + 1) }
     fun interact() { controls = controls.show(SystemClock.elapsedRealtime()) }
@@ -115,7 +114,7 @@ fun PlayerScreen(
     fun hideControls() { controls = controls.hide(); requestFocus(PlayerFocusArea.Surface) }
     fun finishSeek(commit: Boolean) {
         val seek = controls.seek ?: return
-        controls = controls.copy(seek = null).show(SystemClock.elapsedRealtime())
+        controls = controls.finishSeek(SystemClock.elapsedRealtime())
         if (commit) controller.seekTo(seek.targetMillis)
         if (seek.wasPlaying) controller.play() else controller.pause()
     }
@@ -135,21 +134,27 @@ fun PlayerScreen(
         viewModel.selectEpisode(index)
     }
     fun togglePlayback() {
-        if (controls.seek != null) finishSeek(true) else controller.togglePlayback()
+        if (controls.seek != null) {
+            finishSeek(true)
+        } else {
+            controller.togglePlayback()
+            controls = controls.returnToControls(SystemClock.elapsedRealtime())
+        }
         showControls(PlayerFocusArea.Actions)
     }
     fun handleBack() {
-        when {
-            danmakuQuick -> { danmakuQuick = false; showControls(PlayerFocusArea.Danmaku) }
-            danmakuMenu -> { danmakuMenu = false; showControls(PlayerFocusArea.Danmaku) }
-            blocked -> exitPlayer()
-            controls.seek != null -> finishSeek(false)
-            controls.speedMenuOpen -> {
-                controls = controls.copy(speedMenuOpen = false).show(SystemClock.elapsedRealtime())
-                requestFocus(PlayerFocusArea.SpeedButton)
-            }
-            controls.visible -> hideControls()
-            else -> exitPlayer()
+        val transition = controls.back(SystemClock.elapsedRealtime(), blocked)
+        if (transition.exitPlayer) {
+            exitPlayer()
+            return
+        }
+        controls = transition.state
+        transition.cancelledSeek?.let { seek ->
+            if (seek.wasPlaying) controller.play() else controller.pause()
+        }
+        transition.focusArea?.let { area ->
+            if (controls.visible) controller.refresh()
+            requestFocus(area)
         }
     }
 
@@ -157,16 +162,24 @@ fun PlayerScreen(
     LaunchedEffect(windowFocused) {
         if (!windowFocused) finishSeek(false)
     }
-    LaunchedEffect(focusRequest, blocked, playbackError, controls.visible, controls.speedMenuOpen, windowFocused, lifecycleState) {
+    LaunchedEffect(focusRequest, blocked, playbackError, controls.overlay, windowFocused, lifecycleState) {
         if (!windowFocused || lifecycleState != Lifecycle.State.RESUMED) return@LaunchedEffect
-        when {
-            blocked || !controls.visible -> requestFocusSafely(surfaceFocus)
-            controls.speedMenuOpen -> requestFocusSafely(speedOptionFocus)
-            focusRequest.first == PlayerFocusArea.Timeline -> requestFocusSafely(timelineFocus)
-            focusRequest.first == PlayerFocusArea.SpeedButton -> requestFocusSafely(speedFocus)
-            focusRequest.first == PlayerFocusArea.Danmaku -> requestFocusSafely(danmakuFocus)
-            focusRequest.first == PlayerFocusArea.Actions -> requestFocusSafely(playFocus)
-            else -> requestFocusSafely(surfaceFocus)
+        if (blocked) {
+            requestFocusSafely(surfaceFocus)
+            return@LaunchedEffect
+        }
+        when (controls.overlay) {
+            PlayerOverlay.Hidden -> requestFocusSafely(surfaceFocus)
+            PlayerOverlay.SpeedMenu -> requestFocusSafely(speedOptionFocus)
+            PlayerOverlay.DanmakuQuickMenu -> requestFocusSafely(danmakuOptionFocus)
+            PlayerOverlay.DanmakuPicker -> Unit
+            PlayerOverlay.Controls, is PlayerOverlay.Seeking -> when (focusRequest.first) {
+                PlayerFocusArea.Timeline -> requestFocusSafely(timelineFocus)
+                PlayerFocusArea.SpeedButton -> requestFocusSafely(speedFocus)
+                PlayerFocusArea.Danmaku -> requestFocusSafely(danmakuFocus)
+                PlayerFocusArea.Actions -> requestFocusSafely(playFocus)
+                PlayerFocusArea.Surface, PlayerFocusArea.Speed, PlayerFocusArea.DanmakuOption -> requestFocusSafely(surfaceFocus)
+            }
         }
     }
     LaunchedEffect(snapshot.buffering, blocked) {
@@ -174,15 +187,15 @@ fun PlayerScreen(
         if (snapshot.buffering && !blocked) { delay(500); showBuffering = true }
     }
     LaunchedEffect(url, viewModel.playbackRevision) {
-        danmakuMenu = false
-        danmakuQuick = false
         controls = PlaybackControlsState()
         consumedCenter = false
         requestFocus(PlayerFocusArea.Surface)
     }
     // A seek can change readiness while paused; it must not restore focus over navigation.
     LaunchedEffect(snapshot.playWhenReady, blocked) {
-        if (!snapshot.playWhenReady && snapshot.ready && !blocked && controls.seek == null) showControls(PlayerFocusArea.Actions)
+        if (!snapshot.playWhenReady && snapshot.ready && !blocked && controls.seek == null && !controls.danmakuPickerOpen) {
+            showControls(PlayerFocusArea.Actions)
+        }
     }
     LaunchedEffect(snapshot.ended) {
         if (!snapshot.ended || blocked || exiting || controls.seek != null) return@LaunchedEffect
@@ -191,9 +204,8 @@ fun PlayerScreen(
             automaticOptions = AutomaticPlaybackOptions(viewModel.playbackRevision, danmakuState.enabled)
         } else showControls(PlayerFocusArea.Actions)
     }
-    LaunchedEffect(controls.lastInteractionMillis, controls.visible, controls.speedMenuOpen, controls.seek, snapshot.playWhenReady, blocked, danmakuMenu, danmakuQuick) {
-        if (danmakuMenu || danmakuQuick) return@LaunchedEffect
-        if (!blocked && controls.visible && snapshot.playWhenReady && controls.seek == null && !controls.speedMenuOpen) {
+    LaunchedEffect(controls.lastInteractionMillis, controls.overlay, snapshot.playWhenReady, blocked) {
+        if (!blocked && controls.overlay == PlayerOverlay.Controls && snapshot.playWhenReady) {
             val remaining = (5_000 - (SystemClock.elapsedRealtime() - controls.lastInteractionMillis)).coerceAtLeast(0)
             delay(remaining)
             if (controls.shouldAutoHide(SystemClock.elapsedRealtime(), controller.snapshot.playWhenReady)) hideControls()
@@ -270,11 +282,11 @@ fun PlayerScreen(
             else -> 0
         }
         val dedicatedSeek = code == KeyEvent.KEYCODE_MEDIA_REWIND || code == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD
-        if (seekDirection != 0 && (dedicatedSeek || !controls.visible || (!controls.speedMenuOpen && focusArea == PlayerFocusArea.Timeline) || controls.seek != null)) {
+        if (seekDirection != 0 && controls.allowsDirectSeek(focusArea, dedicatedSeek)) {
             if (!down) {
                 if (controls.seek?.keyCode == code) finishSeek(!key.isCanceled)
             } else {
-                if (controls.speedMenuOpen) controls = controls.copy(speedMenuOpen = false)
+                if (controls.speedMenuOpen || controls.danmakuQuickOpen) controls = controls.returnToControls(SystemClock.elapsedRealtime())
                 if (!controls.visible || focusArea != PlayerFocusArea.Timeline) showControls(PlayerFocusArea.Timeline)
                 controller.refresh()
                 val current = controller.snapshot
@@ -294,6 +306,7 @@ fun PlayerScreen(
             KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_PAUSE -> {
                 if (down && key.repeatCount == 0) {
                     finishSeek(false)
+                    if (controls.speedMenuOpen || controls.danmakuQuickOpen) controls = controls.returnToControls(SystemClock.elapsedRealtime())
                     when (code) {
                         KeyEvent.KEYCODE_MEDIA_PLAY -> { if (snapshot.ended) controller.togglePlayback() else controller.play() }
                         KeyEvent.KEYCODE_MEDIA_PAUSE -> controller.pause()
@@ -331,9 +344,16 @@ fun PlayerScreen(
         }, onRelease = { it.player = null }, modifier = Modifier.fillMaxSize())
 
         key(url, viewModel.playbackRevision) {
-            if (!blocked) DanmakuPlayback(controller, danmakuState, workTitle, danmakuMenu,
-                onClose = { danmakuMenu = false; showControls(PlayerFocusArea.Danmaku) },
-                onSettings = { danmakuMenu = false; showControls(PlayerFocusArea.Danmaku); onSettings() })
+            if (!blocked) DanmakuPlayback(controller, danmakuState, workTitle, controls.danmakuPickerOpen,
+                onClose = {
+                    controls = controls.closeDanmakuPicker(SystemClock.elapsedRealtime())
+                    showControls(PlayerFocusArea.Danmaku)
+                },
+                onSettings = {
+                    controls = controls.closeDanmakuPicker(SystemClock.elapsedRealtime())
+                    showControls(PlayerFocusArea.Danmaku)
+                    onSettings()
+                })
         }
         if (!blocked && controls.visible) {
             val episode = viewModel.episodes.getOrNull(viewModel.selectedEpisodeIndex)
@@ -342,20 +362,25 @@ fun PlayerScreen(
                 resource = displaySourceName(viewModel.selectedResult?.site.orEmpty()),
                 snapshot = snapshot, controls = controls, timelineFocus = timelineFocus, playFocus = playFocus,
                 speedFocus = speedFocus, speedOptionFocus = speedOptionFocus, danmakuFocus = danmakuFocus,
-                danmakuOpen = danmakuQuick, danmakuEnabled = danmakuState.enabled,
-                onDanmakuMenu = { controls = controls.copy(speedMenuOpen = false); danmakuQuick = !danmakuQuick; interact() },
+                danmakuOptionFocus = danmakuOptionFocus, danmakuEnabled = danmakuState.enabled,
+                onDanmakuMenu = {
+                    finishSeek(false)
+                    controls = controls.toggleDanmakuQuick(SystemClock.elapsedRealtime())
+                    requestFocus(if (controls.danmakuQuickOpen) PlayerFocusArea.DanmakuOption else PlayerFocusArea.Danmaku)
+                },
                 onDanmakuAction = { action ->
                     when (action) {
                         DanmakuAction.Choose -> {
                             danmakuState.showCurrentChoice()
-                            danmakuMenu = true
+                            controls = controls.openDanmakuPicker(SystemClock.elapsedRealtime())
                         }
                         DanmakuAction.Toggle -> {
                             danmakuState.toggleEnabled()
                             episodePreferences.enabled = danmakuState.enabled
+                            controls = controls.returnToControls(SystemClock.elapsedRealtime())
+                            requestFocus(PlayerFocusArea.Danmaku)
                         }
                     }
-                    danmakuQuick = false; interact(); requestFocus(PlayerFocusArea.Danmaku)
                 },
                 canPrevious = viewModel.selectedEpisodeIndex > 0,
                 canNext = viewModel.selectedEpisodeIndex in 0 until viewModel.episodes.lastIndex,
@@ -363,14 +388,13 @@ fun PlayerScreen(
                 onTogglePlayback = ::togglePlayback,
                 onSpeedMenu = {
                     finishSeek(false)
-                    danmakuQuick = false
-                    controls = controls.copy(speedMenuOpen = !controls.speedMenuOpen).show(SystemClock.elapsedRealtime())
+                    controls = controls.toggleSpeedMenu(SystemClock.elapsedRealtime())
                     requestFocus(if (controls.speedMenuOpen) PlayerFocusArea.Speed else PlayerFocusArea.SpeedButton)
                 },
                 onSpeed = {
                     controller.setSpeed(it)
                     session?.let { session -> playbackPreferences.saveSpeed(session.workId, it) }
-                    controls = controls.copy(speedMenuOpen = false).show(SystemClock.elapsedRealtime())
+                    controls = controls.returnToControls(SystemClock.elapsedRealtime())
                     requestFocus(PlayerFocusArea.SpeedButton)
                 }, onSeekTo = { controller.seekTo(it); interact() }
             )

@@ -37,21 +37,19 @@ import androidx.compose.ui.platform.LocalDensity
 import art.anjing.tigertv.R
 import art.anjing.tigertv.ui.components.ActionButton
 import art.anjing.tigertv.ui.components.UiMetrics
-import art.anjing.tigertv.ui.requestFocusSafely
 import kotlin.math.abs
 
 enum class DanmakuAction { Toggle, Choose }
-
-enum class PlayerFocusArea { Surface, Timeline, Actions, Speed, SpeedButton, Danmaku }
 
 @Composable
 fun PlaybackControls(
     title: String, resource: String, snapshot: PlayerSnapshot, controls: PlaybackControlsState,
     timelineFocus: FocusRequester, playFocus: FocusRequester, speedFocus: FocusRequester,
-    speedOptionFocus: FocusRequester, danmakuFocus: FocusRequester, canPrevious: Boolean, canNext: Boolean,
+    speedOptionFocus: FocusRequester, danmakuFocus: FocusRequester, danmakuOptionFocus: FocusRequester,
+    canPrevious: Boolean, canNext: Boolean,
     onFocus: (PlayerFocusArea) -> Unit, onPrevious: () -> Unit, onNext: () -> Unit,
     onTogglePlayback: () -> Unit, onSpeedMenu: () -> Unit, onSpeed: (Float) -> Unit,
-    onSeekTo: (Long) -> Unit, danmakuOpen: Boolean, danmakuEnabled: Boolean,
+    onSeekTo: (Long) -> Unit, danmakuEnabled: Boolean,
     onDanmakuMenu: () -> Unit, onDanmakuAction: (DanmakuAction) -> Unit
 ) {
     BoxWithConstraints(Modifier.fillMaxSize().background(Brush.verticalGradient(
@@ -63,10 +61,6 @@ fun PlaybackControls(
     ))) {
         val density = LocalDensity.current
         var danmakuWidth by remember { mutableStateOf(0.dp) }
-        val danmakuOption = remember { FocusRequester() }
-        LaunchedEffect(danmakuOpen) {
-            if (danmakuOpen) requestFocusSafely(danmakuOption)
-        }
         val stacked = maxWidth < 900.dp
         val actionsHeight = if (stacked) 132.dp else 64.dp
         val speedMenuHeight = (maxHeight - actionsHeight - 112.dp).coerceAtLeast(132.dp)
@@ -79,7 +73,7 @@ fun PlaybackControls(
         }
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = UiMetrics.pageHorizontalPadding, vertical = UiMetrics.pageVerticalPadding),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (danmakuOpen) {
+            if (controls.danmakuQuickOpen) {
                 Surface(modifier = Modifier.align(Alignment.End).padding(end = 16.dp).width(152.dp).heightIn(max = speedMenuHeight),
                     shape = MaterialTheme.shapes.extraLarge, tonalElevation = 3.dp) {
                     Column(Modifier.verticalScroll(rememberScrollState()).padding(12.dp).focusGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -87,13 +81,16 @@ fun PlaybackControls(
                             scale = ListItemDefaults.scale(focusedScale = UiMetrics.focusedScale),
                             shape = ListItemDefaults.shape(shape = MaterialTheme.shapes.large),
                             headlineContent = { Text(if (danmakuEnabled) "关闭弹幕" else "开启弹幕", style = MaterialTheme.typography.labelLarge) },
-                            modifier = Modifier.fillMaxWidth().heightIn(min = UiMetrics.compactControlHeight).testTag("danmaku-action-0"))
+                            modifier = Modifier.fillMaxWidth().heightIn(min = UiMetrics.compactControlHeight).testTag("danmaku-action-0")
+                                .focusProperties { left = FocusRequester.Cancel; right = FocusRequester.Cancel; up = FocusRequester.Cancel }
+                                .onFocusChanged { if (it.isFocused) onFocus(PlayerFocusArea.DanmakuOption) })
                         ListItem(selected = false, onClick = { onDanmakuAction(DanmakuAction.Choose) },
                             scale = ListItemDefaults.scale(focusedScale = UiMetrics.focusedScale),
                             shape = ListItemDefaults.shape(shape = MaterialTheme.shapes.large),
                             headlineContent = { Text("选择弹幕", style = MaterialTheme.typography.labelLarge) },
-                            modifier = Modifier.fillMaxWidth().heightIn(min = UiMetrics.compactControlHeight).testTag("danmaku-action-4").focusRequester(danmakuOption)
-                                .focusProperties { down = danmakuFocus })
+                            modifier = Modifier.fillMaxWidth().heightIn(min = UiMetrics.compactControlHeight).testTag("danmaku-action-4").focusRequester(danmakuOptionFocus)
+                                .focusProperties { left = FocusRequester.Cancel; right = FocusRequester.Cancel; down = danmakuFocus }
+                                .onFocusChanged { if (it.isFocused) onFocus(PlayerFocusArea.DanmakuOption) })
 
                     }
                 }
@@ -127,7 +124,7 @@ fun PlaybackControls(
                     }
                 }
             }
-            if (!controls.speedMenuOpen && !danmakuOpen) {
+            if (!controls.speedMenuOpen && !controls.danmakuQuickOpen) {
                 val position = controls.seek?.targetMillis ?: snapshot.positionMillis
                 Box(Modifier.fillMaxWidth()) {
                     Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 32.dp), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -152,9 +149,11 @@ fun PlaybackControls(
             val nextFocus = remember { FocusRequester() }
             Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(actionsHeight).focusGroup()) {
                 val actionModifier = Modifier.focusProperties {
-                    up = when {
-                        controls.speedMenuOpen -> speedOptionFocus
-                        else -> timelineFocus
+                    up = when (controls.overlay) {
+                        PlayerOverlay.SpeedMenu -> speedOptionFocus
+                        PlayerOverlay.DanmakuQuickMenu -> danmakuOptionFocus
+                        PlayerOverlay.Controls, is PlayerOverlay.Seeking, PlayerOverlay.DanmakuPicker -> timelineFocus
+                        PlayerOverlay.Hidden -> FocusRequester.Default
                     }
                     down = if (stacked) speedFocus else FocusRequester.Cancel
                 }.onFocusChanged { if (it.isFocused) onFocus(PlayerFocusArea.Actions) }
@@ -187,11 +186,11 @@ fun PlaybackControls(
                 ActionButton(onClick = onSpeedMenu,
                     modifier = Modifier.testTag("player-speed").focusRequester(speedFocus).onFocusChanged { if (it.isFocused) onFocus(PlayerFocusArea.SpeedButton) }.semantics { contentDescription = "倍速 ${snapshot.speed}×" }.focusProperties {
                         left = if (canNext) nextFocus else playFocus; right = danmakuFocus
-                        up = when {
-                            danmakuOpen -> danmakuOption
-                            controls.speedMenuOpen -> speedOptionFocus
-                            stacked -> playFocus
-                            else -> timelineFocus
+                        up = when (controls.overlay) {
+                            PlayerOverlay.DanmakuQuickMenu -> danmakuOptionFocus
+                            PlayerOverlay.SpeedMenu -> speedOptionFocus
+                            PlayerOverlay.Controls, is PlayerOverlay.Seeking, PlayerOverlay.DanmakuPicker -> if (stacked) playFocus else timelineFocus
+                            PlayerOverlay.Hidden -> FocusRequester.Default
                         }
                         down = FocusRequester.Cancel
                     }, contentPadding = PaddingValues(horizontal = 20.dp)) {
@@ -200,11 +199,11 @@ fun PlaybackControls(
                     Text("倍速", style = MaterialTheme.typography.labelLarge, maxLines = 1)
                 }
                 ActionButton(onClick = onDanmakuMenu, modifier = Modifier.testTag("player-danmaku").semantics { contentDescription = if (danmakuEnabled) "弹幕已开启" else "弹幕已关闭" }.onSizeChanged { danmakuWidth = with(density) { it.width.toDp() } }.focusRequester(danmakuFocus)
-                    .focusProperties { left = speedFocus; right = FocusRequester.Cancel; up = when {
-                        danmakuOpen -> danmakuOption
-                        controls.speedMenuOpen -> speedOptionFocus
-                        stacked -> playFocus
-                        else -> timelineFocus
+                    .focusProperties { left = speedFocus; right = FocusRequester.Cancel; up = when (controls.overlay) {
+                        PlayerOverlay.DanmakuQuickMenu -> danmakuOptionFocus
+                        PlayerOverlay.SpeedMenu -> speedOptionFocus
+                        PlayerOverlay.Controls, is PlayerOverlay.Seeking, PlayerOverlay.DanmakuPicker -> if (stacked) playFocus else timelineFocus
+                        PlayerOverlay.Hidden -> FocusRequester.Default
                     }; down = FocusRequester.Cancel }
                     .onFocusChanged { if (it.isFocused) onFocus(PlayerFocusArea.Danmaku) }, contentPadding = PaddingValues(horizontal = 20.dp)) {
                     Icon(painterResource(if (danmakuEnabled) R.drawable.player_danmaku else R.drawable.player_danmaku_off), contentDescription = null, modifier = Modifier.size(24.dp))
