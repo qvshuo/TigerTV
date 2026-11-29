@@ -67,7 +67,7 @@ fun shouldUpgradeDanmaku(current: DanmakuTrack, next: DanmakuTrack,
 
 @Serializable
 data class DanmakuRenderRules(
-    val lifetimeMs: Long, val areaRatio: Float, val fontRatio: Float, val lineHeight: Float,
+    val lifetimeMs: Long, val fontSizeTv: Float, val fontSizeWeb: Float, val lineHeight: Float,
     val gapEm: Float, val stroke: Float, val lanes: Int, val visibleLimit: Int,
     val statusDurationMs: Long,
 ) {

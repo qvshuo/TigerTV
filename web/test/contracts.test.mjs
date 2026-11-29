@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import Hls from 'hls.js'
 import { integer, parseConfig, parseJson, parseLines, webUrl, workId } from '../src/api.ts'
 import { hlsVideoVariants, playlistLoader } from '../src/hls-loader.ts'
+import { fragmentLoader } from '../src/hls-prefetch.ts'
 import { filterPlaylist, effectiveTime, originalTime } from '../src/hls.ts'
 import { autoMatch, shouldUpgrade } from '../src/danmaku/selection.ts'
 import { DanmakuClient } from '../src/danmaku/client.ts'
@@ -13,6 +14,60 @@ import { getBookmark, getPosition, getRecent, getSettings, getSpeed, getVolume, 
 
 const fixture = name => readFileSync(new URL(`../../docs/fixtures/${name}.sample.json`, import.meta.url), 'utf8')
 const json = name => JSON.parse(fixture(name))
+
+test('an adopted HLS prefetch reports live progress and can restart on the stock loader', async () => {
+  const fragments = [0, 1].map(sn => ({
+    sn, level: 0, type: 'main', byteRange: [], url: `https://fixtures.example/${sn}.ts`,
+  }))
+  const lifecycle = new AbortController()
+  const Loader = fragmentLoader(
+    () => ({ levels: [{ details: { live: false, startSN: 0, fragments } }] }),
+    new EventTarget(), lifecycle.signal,
+  )
+  let body
+  let reads = 0
+  const requested = Promise.withResolvers()
+  const consumed = Promise.withResolvers()
+  const transport = spyOn(globalThis, 'fetch').mockImplementation((_url, options) => {
+    const stream = new ReadableStream({
+      start(controller) {
+        body = controller
+        options.signal.addEventListener('abort', () => controller.error(new Error('cancelled')), { once: true })
+      },
+      pull() {
+        if (reads++ === 0) requested.resolve()
+        else consumed.resolve()
+      },
+    }, { highWaterMark: 0 })
+    return Promise.resolve(new Response(stream, { headers: { 'Content-Length': '32' } }))
+  })
+  const restarted = Promise.withResolvers()
+  const stock = spyOn(Hls.DefaultConfig.loader.prototype, 'load').mockImplementation(function (context) {
+    assert.equal(this.stats.loading.start, 0)
+    assert.equal(this.stats.loaded, 0)
+    if (context.frag.sn === 1) restarted.resolve()
+  })
+  try {
+    const context = frag => ({ frag, url: frag.url, part: null })
+    const active = new Loader(Hls.DefaultConfig)
+    new Loader(Hls.DefaultConfig).load(context(fragments[0]), {}, {})
+    active.load(context(fragments[1]), {}, {})
+    assert.ok(active.stats.loading.start > 0)
+    await requested.promise
+    body.enqueue(new Uint8Array(8))
+    await consumed.promise
+    assert.ok(active.stats.loading.first >= active.stats.loading.start)
+    assert.equal(active.stats.loaded, 8)
+    assert.equal(active.stats.total, 32)
+    body.error(new Error('failed after partial transfer'))
+    await restarted.promise
+    assert.equal(stock.mock.calls.length, 2)
+  } finally {
+    lifecycle.abort()
+    transport.mockRestore()
+    stock.mockRestore()
+  }
+})
 
 test('MacCMS input, first-arrival identity, preserved parameters and playback groups', () => {
   const valid = parseJson(fixture('api-integers'), new Set(['value'])).valid
@@ -104,7 +159,7 @@ test('only a known unfilterable video variant clears the active HLS intervals', 
     const intervals = [{ start: startMs / 1000, end: endMs / 1000 }]
     assert.deepEqual(published, [[], intervals])
     assert.equal(load('level', 'external.m3u8'), playlist)
-    assert.deepEqual(published.at(-1), [])
+    assert.deepEqual(published, [[], intervals])
     let switched
     const engine = {
       levels: ['video.m3u8', 'external.m3u8', 'unknown.m3u8'].map(path => ({ uri: base + path })),
@@ -113,7 +168,11 @@ test('only a known unfilterable video variant clears the active HLS intervals', 
     }
     const unbind = bind(engine)
     for (const level of [0, 2, 1]) switched(Hls.Events.LEVEL_SWITCHED, { level })
-    assert.deepEqual(published, [[], intervals, [], intervals, []])
+    assert.deepEqual(published, [[], intervals, intervals, []])
+    assert.equal(load('level', 'video.m3u8'), expected)
+    assert.deepEqual(published.at(-1), [])
+    switched(Hls.Events.LEVEL_SWITCHED, { level: 0 })
+    assert.deepEqual(published.at(-1), intervals)
     unbind()
   } finally {
     transport.mockRestore()
@@ -285,10 +344,11 @@ test('lane collision checks entry and catch-up, and a seek redraws the active wi
   globalThis.devicePixelRatio = 1
   try {
     const painted = []
+    let baseline
     const context = {
       setTransform() {}, clearRect() { painted.length = 0 },
       measureText() { return { width: 30 } }, strokeText() {},
-      fillText(text) { painted.push(text) },
+      fillText(text, x, y) { painted.push(text); baseline = { x, y } },
     }
     const canvas = { clientWidth: 500, clientHeight: 72, width: 0, height: 0, getContext: () => context }
     const track = { comments: [
@@ -303,8 +363,12 @@ test('lane collision checks entry and catch-up, and a seek redraws the active wi
     canvas.clientWidth = 300
     canvas.clientHeight = 144
     assert.equal(drawComments(canvas, track, 14.9, fontSize), 0)
-    assert.equal(context.font, `700 ${fontSize}px system-ui, sans-serif`)
+    assert.equal(context.font, `400 ${fontSize}px system-ui, sans-serif`)
     assert.deepEqual(painted, ['滚动'])
+    const firstRow = baseline.y
+    assert.equal(drawComments(canvas, undefined, 14.9, fontSize, false, '正在加载弹幕…'), Infinity)
+    assert.deepEqual(painted, ['正在加载弹幕…'])
+    assert.deepEqual(baseline, { x: 135, y: firstRow })
   } finally {
     if (savedDpr === undefined) delete globalThis.devicePixelRatio
     else globalThis.devicePixelRatio = savedDpr

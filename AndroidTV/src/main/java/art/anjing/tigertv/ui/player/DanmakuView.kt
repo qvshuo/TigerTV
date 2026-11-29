@@ -18,8 +18,8 @@ internal class DanmakuView(context: Context) : View(context) {
     private val render = danmakuRenderRules
     private val lifetime = render.lifetimeMs
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        textSize = android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP, 20f, resources.displayMetrics)
-        typeface = android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.BOLD)
+        textSize = render.fontSizeTv * resources.displayMetrics.density
+        typeface = android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.NORMAL)
         strokeWidth = render.stroke * resources.displayMetrics.density
     }
     private data class Item(val comment: DanmakuComment, val text: String, val width: Float, val lane: Int)
@@ -32,6 +32,7 @@ internal class DanmakuView(context: Context) : View(context) {
     private var track: DanmakuTrack? = null
     private var cursor = 0
     private var contentWidthForLanes = 0f
+    private var laneCount = 0
     private var lastTime = Long.MIN_VALUE
     private var loadingLabel: String? = null
     private var loadingLabelWidth = 0f
@@ -109,26 +110,30 @@ internal class DanmakuView(context: Context) : View(context) {
         val aspect = if (video.height > 0) video.width * video.pixelWidthHeightRatio / video.height else width.toFloat() / height.coerceAtLeast(1)
         val contentWidth = minOf(width.toFloat(), height * aspect)
         val contentHeight = minOf(height.toFloat(), width / aspect)
-        val danmakuHeight = contentHeight * render.areaRatio
-        val size = contentHeight * render.fontRatio
+        val size = render.fontSizeTv * resources.displayMetrics.density
         if (size <= 0f) return
-        if (size != paint.textSize || contentWidthForLanes != contentWidth) {
+        val laneHeight = size * render.lineHeight
+        val danmakuHeight = minOf(contentHeight, laneHeight * render.lanes)
+        val lanes = (contentHeight / laneHeight).toInt().coerceIn(1, render.lanes)
+        if (size != paint.textSize || contentWidthForLanes != contentWidth || laneCount != lanes) {
             if (size != paint.textSize) widths.evictAll()
             paint.textSize = size
             loadingLabelWidth = loadingLabel?.let(paint::measureText) ?: 0f
             contentWidthForLanes = contentWidth
+            laneCount = lanes
             active.clear(); lastInLane.fill(null); cursor = lowerBound(now - 2 * lifetime)
         }
         val left = (width - contentWidth) / 2
         val top = (height - contentHeight) / 2
         loadingLabel?.let { label ->
             val x = (width - loadingLabelWidth) / 2
-            val y = top + danmakuHeight / 2 - (paint.ascent() + paint.descent()) / 2
+            val y = top + paint.textSize * 1.3f
+            val checkpoint = canvas.save()
+            canvas.clipRect(left, top, left + contentWidth, top + danmakuHeight)
             drawOutlined(canvas, label, x, y, 0xFFFFFF)
+            canvas.restoreToCount(checkpoint)
             return
         }
-        val laneHeight = paint.textSize * render.lineHeight
-        val lanes = (danmakuHeight / laneHeight).toInt().coerceIn(1, render.lanes)
         val gap = paint.textSize * render.gapEm
         while (cursor < comments.size && comments[cursor].timeMs <= now) {
             val comment = comments[cursor++]

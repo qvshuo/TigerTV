@@ -35,6 +35,7 @@ export function hlsVideoVariants(text: string, base: string) {
 export function playlistLoader(publish: (intervals: Interval[]) => void) {
   let variants = new Map<string, boolean>()
   const timelines = new Map<string, Interval[]>()
+  let activeVariant: string | undefined
   // The stock loader also handles the playlist-specific context fields.
   const Base = Hls.DefaultConfig.loader as NonNullable<HlsConfig['pLoader']>
   const pLoader = class extends Base {
@@ -49,13 +50,17 @@ export function playlistLoader(publish: (intervals: Interval[]) => void) {
           if (type === 'manifest') {
             variants = playlist ? hlsVideoVariants(playlist, url) : new Map()
             timelines.clear()
+            activeVariant = undefined
           }
           const variant = type === 'level' ? variants.get(ctx.url) : undefined
           if (type === 'manifest' || variant !== undefined) {
             const filtered = playlist && variant !== false ? filterPlaylist(playlist, url) : undefined
             const intervals = filtered?.removed ?? []
-            if (variant !== undefined) timelines.set(ctx.url, intervals)
-            publish(intervals)
+            if (variant !== undefined) {
+              timelines.set(ctx.url, intervals)
+              activeVariant ??= ctx.url
+            }
+            if (type === 'manifest' || activeVariant === ctx.url) publish(intervals)
             if (filtered) response = { ...response, data: filtered.text }
           }
           callbacks.onSuccess(response, stats, ctx, networkDetails)
@@ -64,8 +69,9 @@ export function playlistLoader(publish: (intervals: Interval[]) => void) {
     }
   }
   function selectVideoVariant(url: string) {
-    const intervals = timelines.get(url)
-    if (intervals) publish(intervals)
+    if (!variants.has(url)) return
+    activeVariant = url
+    publish(timelines.get(url) ?? [])
   }
   function bind(engine: Hls) {
     const switched = (_: typeof Hls.Events.LEVEL_SWITCHED, { level }: { level: number }) => {
@@ -73,6 +79,7 @@ export function playlistLoader(publish: (intervals: Interval[]) => void) {
       if (variant) selectVideoVariant(variant.uri)
     }
     engine.on(Hls.Events.LEVEL_SWITCHED, switched)
+    if (engine.currentLevel >= 0) switched(Hls.Events.LEVEL_SWITCHED, { level: engine.currentLevel })
     return () => engine.off(Hls.Events.LEVEL_SWITCHED, switched)
   }
   return { pLoader, bind }

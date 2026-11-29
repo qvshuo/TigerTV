@@ -3,6 +3,7 @@ package art.anjing.tigertv.ui.player
 import art.anjing.tigertv.core.productDefaults
 
 import android.content.Context
+import android.net.Uri
 import androidx.core.net.toUri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -19,9 +20,12 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import art.anjing.tigertv.core.USER_AGENT
 import art.anjing.tigertv.core.normalizeUrl
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.hls.HlsDataSourceFactory
 import androidx.media3.exoplayer.hls.HlsManifest
+import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.MediaLoadData
 
 data class PlayerSnapshot(
@@ -42,12 +46,22 @@ class Media3Controller(context: Context) {
 
     private val appContext = context.applicationContext
     @Volatile private var hlsSession: HlsPlaybackSession? = null
+    private var hlsPrefetch: HlsSegmentPrefetch? = null
     private val upstream = DefaultDataSource.Factory(appContext, DefaultHttpDataSource.Factory().setUserAgent(USER_AGENT))
-    private val dataSource = androidx.media3.datasource.DataSource.Factory { HlsAdDataSource(upstream.createDataSource(), hlsSession) }
     val player = ExoPlayer.Builder(appContext)
+        .setLoadControl(
+            DefaultLoadControl.Builder()
+                .setBufferDurationsMsForStreaming(
+                    100_000,
+                    100_000,
+                    DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_MS,
+                    DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS,
+                )
+                .build()
+        )
         .setSeekBackIncrementMs(10_000)
         .setSeekForwardIncrementMs(10_000)
-        .setMediaSourceFactory(DefaultMediaSourceFactory(dataSource))
+        .setMediaSourceFactory(DefaultMediaSourceFactory(upstream))
         .build()
     private val mediaSession = MediaSession.Builder(appContext, player).setId(java.util.UUID.randomUUID().toString()).build()
     val playbackTimeline: art.anjing.tigertv.core.MediaTimeline? get() = hlsSession?.timeline
@@ -96,8 +110,8 @@ class Media3Controller(context: Context) {
             override fun onDownstreamFormatChanged(eventTime: AnalyticsListener.EventTime, mediaLoadData: MediaLoadData) {
                 if (listener !== this || mediaLoadData.trackType == C.TRACK_TYPE_AUDIO) return
                 val manifest = player.currentManifest as? HlsManifest ?: return
-                val variant = manifest.multivariantPlaylist.variants.firstOrNull { it.format == mediaLoadData.trackFormat }
-                if (variant != null) currentSession.selectVideoVariant(variant.url)
+                val format = mediaLoadData.trackFormat ?: return
+                currentSession.selectVideoVariant(manifest.multivariantPlaylist, Uri.parse(manifest.mediaPlaylist.baseUri), format)
             }
 
             override fun onRenderedFirstFrame() {
@@ -130,6 +144,7 @@ class Media3Controller(context: Context) {
             override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
                 if (listener !== this) return
                 if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                    hlsPrefetch?.cancelPending()
                     ended = false
                     savePosition()
                 }
@@ -145,7 +160,19 @@ class Media3Controller(context: Context) {
         }
         try {
             val metadata = MediaMetadata.Builder().setTitle(title).build()
-            player.setMediaItem(MediaItem.Builder().setUri(uri).setMediaMetadata(metadata).build(), if (mayFilter) 0 else positionMillis.coerceAtLeast(0))
+            val item = MediaItem.Builder().setUri(uri).setMediaMetadata(metadata).build()
+            val startPosition = if (mayFilter) 0 else positionMillis.coerceAtLeast(0)
+            if (mayFilterHls(uri)) {
+                val prefetch = HlsSegmentPrefetch(upstream)
+                hlsPrefetch = prefetch
+                val hlsFactory = HlsMediaSource.Factory(HlsDataSourceFactory { type ->
+                    if (type == C.DATA_TYPE_MEDIA) prefetch.source()
+                    else HlsAdDataSource(upstream.createDataSource(), currentSession)
+                }).setPlaylistParserFactory(prefetch)
+                player.setMediaSource(hlsFactory.createMediaSource(item), startPosition)
+            } else {
+                player.setMediaItem(item, startPosition)
+            }
             player.prepare()
         } catch (error: Exception) {
             unload()
@@ -243,6 +270,8 @@ class Media3Controller(context: Context) {
         ended = false
         player.stop()
         player.clearMediaItems()
+        hlsPrefetch?.close()
+        hlsPrefetch = null
         hlsSession = null
         hasVideoFrame = false
         snapshot = PlayerSnapshot(speed = player.playbackParameters.speed)

@@ -22,16 +22,17 @@ export function danmakuSession(
   let manualTitle = $state(0)
   let manualEpisode = $state(0)
   let activeDanmaku = $state.raw<DanmakuMatch>()
-  let danmakuStatus = $state('')
-  let statusTimer: ReturnType<typeof setTimeout> | undefined
+  let danmakuStatus = $state<{ message: string; transient: boolean }>()
   let manualStatus = $state('')
   let request: AbortController | undefined
   let automatic: AbortController | undefined
 
   function setDanmakuStatus(message: string, transient = false) {
-    clearTimeout(statusTimer)
-    danmakuStatus = message
-    if (transient) statusTimer = setTimeout(() => { danmakuStatus = '' }, danmakuRules.render.statusDurationMs)
+    danmakuStatus = message ? { message, transient } : undefined
+  }
+  function manualProblem(message: string) {
+    manualStatus = message
+    setDanmakuStatus(message, true)
   }
 
   const danmakuTitleKey = (server: string, session: Selection) => 'danmaku-title:' + JSON.stringify([server, session.work.id, session.source.site.name, session.source.id])
@@ -55,7 +56,7 @@ export function danmakuSession(
     setDanmakuStatus('')
     manualStatus = ''
     if (server && showDanmaku) untrack(() => startDanmaku(server, session, title, episode))
-    return () => { clearTimeout(statusTimer); request?.abort(); request = automatic = undefined }
+    return () => { request?.abort(); request = automatic = undefined }
   })
 
   function owns(controller: AbortController, session: Selection, server: string) {
@@ -91,13 +92,14 @@ export function danmakuSession(
   }
   function setDanmakuEnabled(value: boolean) {
     enabled = value
-    setDanmakuStatus('')
     write('danmaku-enabled:' + episodeKey, enabled)
     if (!enabled && automatic) {
       automatic.abort()
       if (request === automatic) request = undefined
       automatic = undefined
+      setDanmakuStatus('')
     } else if (enabled && !track && !request && serverAddress()) {
+      setDanmakuStatus('')
       startDanmaku(serverAddress(), selection, titleKey, episodeKey)
     }
   }
@@ -110,11 +112,18 @@ export function danmakuSession(
     request = controller
     try {
       const result = await work(new DanmakuClient(server, controller.signal, phase => {
-        if (owns(controller, session, server)) manualStatus = danmakuLoading[phase]
+        if (owns(controller, session, server)) {
+          manualStatus = danmakuLoading[phase]
+          setDanmakuStatus(manualStatus)
+        }
       }))
-      if (owns(controller, session, server)) { manualStatus = ''; apply(result) }
+      if (owns(controller, session, server)) {
+        manualStatus = ''
+        setDanmakuStatus('')
+        apply(result)
+      }
     } catch {
-      if (owns(controller, session, server)) manualStatus = '无法加载弹幕'
+      if (owns(controller, session, server)) manualProblem('无法加载弹幕')
     } finally {
       if (request === controller) request = undefined
     }
@@ -125,7 +134,7 @@ export function danmakuSession(
     episodes = []
     if (id) void manual(client => client.episodes(id), value => {
       episodes = value
-      if (!value.length) manualStatus = '暂无剧集'
+      if (!value.length) manualProblem('暂无剧集')
     })
   }
   function chooseEpisode(id: number) {
@@ -135,9 +144,9 @@ export function danmakuSession(
     const choice = { title, episode, episodes }
     const savedTitleKey = titleKey
     const savedEpisodeKey = episodeKey
-    manualEpisode = id
     void manual(client => client.track(id, danmakuRules.manualTrackTimeoutMs), value => {
-      if (!value.comments.some(comment => comment.mode === 1)) { manualStatus = '未找到本集弹幕'; return }
+      if (!value.comments.some(comment => comment.mode === 1)) { manualProblem('未找到本集弹幕'); return }
+      manualEpisode = id
       activeDanmaku = choice
       track = value
       write(savedTitleKey, title.id)
@@ -146,6 +155,7 @@ export function danmakuSession(
     })
   }
   function restoreDanmakuChoice() {
+    if (request && request !== automatic) return
     const match = activeDanmaku
     if (match && !titles.some(item => item.id === match.title.id)) titles = [match.title, ...titles]
     manualTitle = match?.title.id ?? 0
@@ -159,7 +169,7 @@ export function danmakuSession(
     episodes = []
     if (keyword.trim()) void manual(client => client.search(keyword.trim()), value => {
       titles = value
-      if (!value.length) manualStatus = '未找到本集弹幕'
+      if (!value.length) manualProblem('未找到本集弹幕')
     })
   }
 
@@ -167,6 +177,7 @@ export function danmakuSession(
     get track() { return track },
     get enabled() { return enabled },
     get status() { return danmakuStatus },
+    clearStatus: () => setDanmakuStatus(''),
     get manualStatus() { return manualStatus },
     get titles() { return titles },
     get episodes() { return episodes },

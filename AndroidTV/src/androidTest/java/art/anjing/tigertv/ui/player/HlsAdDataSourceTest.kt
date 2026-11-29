@@ -7,6 +7,8 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.TransferListener
+import androidx.media3.exoplayer.hls.playlist.HlsMultivariantPlaylist
+import androidx.media3.exoplayer.hls.playlist.HlsPlaylistParser
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Assert.*
 import org.junit.Test
@@ -99,6 +101,12 @@ class HlsAdDataSourceTest {
         assertEquals(changed, read(HlsAdDataSource(Fake(changed.toByteArray(), uri), session)))
         val other = Uri.parse("https://example.test/other.m3u8")
         val external = Uri.parse("https://example.test/external.m3u8")
+        val parsed = HlsPlaylistParser().parse(uri, changed.byteInputStream()) as HlsMultivariantPlaylist
+        fun select(address: Uri) {
+            val downstream = parsed.variants.first { it.url == address }.format
+                .buildUpon().setId(null).setMetadata(null).build()
+            session.selectVideoVariant(parsed, address, downstream)
+        }
         assertEquals(mapOf(child to true, other to true, external to false), session.videoVariants)
         val switched = read(HlsAdDataSource(Fake(input.toByteArray(), Uri.parse("http://mirror.example:8088/stream.m3u8")), session), other)
         assertEquals(filtered, switched)
@@ -109,13 +117,16 @@ class HlsAdDataSourceTest {
             assertEquals(input, read(HlsAdDataSource(Fake(input.toByteArray(), address), session) {
                 error("This playlist must bypass the filter")
             }, address))
-            if (path == "external.m3u8") assertNull(session.timeline)
-            else assertSame(videoTimeline, session.timeline)
+            assertSame(videoTimeline, session.timeline)
         }
-        session.selectVideoVariant(other)
+        select(other)
         assertSame(videoTimeline, session.timeline)
-        session.selectVideoVariant(external)
+        select(external)
         assertNull(session.timeline)
+        assertEquals(filtered, read(HlsAdDataSource(Fake(input.toByteArray(), other), session), other))
+        assertNull(session.timeline)
+        select(other)
+        assertNotNull(session.timeline)
     }
 
     @Test fun keepsCueMarkersWithoutGamblingEvidence() {

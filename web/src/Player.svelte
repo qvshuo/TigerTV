@@ -23,10 +23,11 @@
   let container = $state<TigerVideoSkin>()
   let player = $state<VideoPlayerElement>()
   let danmakuLayer = $state<HTMLDivElement>()
-  let windowedPlayerSize: { width: number; height: number } | undefined
   let danmakuFontSize = 0
   let canvas = $state<HTMLCanvasElement>()
   let dialog = $state<HTMLDialogElement>()
+  let danmakuPickerOpen = $state(false)
+  let hasVideoFrame = $state(false)
   let episodeDialog = $state<HTMLDialogElement>()
   let media: Media | undefined
   let duration = $state(0)
@@ -37,6 +38,13 @@
     () => selection, () => settings.danmakuServer, () => inherited?.danmakuEnabled,
     () => Boolean(dialog?.open), () => dialog?.close(),
   )
+  const danmakuStatus = $derived(hasVideoFrame && danmaku.enabled && !danmakuPickerOpen && !danmaku.track
+    ? danmaku.status : undefined)
+  $effect(() => {
+    if (!danmakuStatus?.transient) return
+    const timer = window.setTimeout(danmaku.clearStatus, danmakuRules.render.statusDurationMs)
+    return () => window.clearTimeout(timer)
+  })
   let flush = () => {}
   let wakeDanmaku: (reset?: boolean) => void = () => {}
   let buffering = true
@@ -99,6 +107,14 @@
     }
     event.preventDefault()
   }
+  function seekSliderShortcut(event: KeyboardEvent) {
+    if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+    if (!event.composedPath().some(target => target instanceof Element && target.localName === 'media-time-slider')) return
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+    seek((media?.currentTime ?? 0) + (event.key === 'ArrowLeft' ? -10 : 10))
+    event.preventDefault()
+    event.stopPropagation()
+  }
   $effect(() => {
     const session = selection
     const link = episode.url
@@ -125,9 +141,11 @@
     let cleanupMedia = () => {}
 
     let hlsLoader: typeof import('./hls-loader.ts').playlistLoader | undefined
+    let prefetch: typeof import('./hls-prefetch.ts').fragmentLoader | undefined
     const install = () => {
       const el = hls && !nativeFallback ? document.createElement('hlsjs-video') as HlsJsVideoElement : document.createElement('video')
       media = el
+      hasVideoFrame = false
       buffering = true
       wakeDanmaku(true)
       const events = new AbortController()
@@ -144,6 +162,19 @@
       }
       flush = save
       const on = (name: string, handler: EventListener) => el.addEventListener(name, handler, { signal: events.signal })
+      let waitingForFrame = false
+      function firstFrame() {
+        if (hasVideoFrame || waitingForFrame || el.videoHeight <= 0) return
+        const video = el instanceof HTMLVideoElement ? el : el.engine?.media
+        if (video instanceof HTMLVideoElement && video.requestVideoFrameCallback) {
+          waitingForFrame = true
+          const callback = video.requestVideoFrameCallback(() => {
+            if (!events.signal.aborted) hasVideoFrame = true
+          })
+          events.signal.addEventListener('abort', () => video.cancelVideoFrameCallback(callback), { once: true })
+        } else hasVideoFrame = true
+      }
+      for (const event of ['loadeddata', 'playing']) on(event, firstFrame)
 
       const placeDanmaku = () => {
         const width = el.clientWidth
@@ -153,18 +184,12 @@
         const contentWidth = Math.min(width, height * aspect)
         const contentHeight = Math.min(height, width / aspect)
         overlay.style.width = `${contentWidth}px`
-        overlay.style.blockSize = `${contentHeight * danmakuRules.render.areaRatio}px`
+        overlay.style.blockSize = `${Math.min(contentHeight, danmakuRules.render.fontSizeWeb * danmakuRules.render.lineHeight * danmakuRules.render.lanes)}px`
         overlay.style.left = `${(width - contentWidth) / 2}px`
         overlay.style.top = `${(height - contentHeight) / 2}px`
-        const fullscreen = document.fullscreenElement
-        if (!windowedPlayerSize || !fullscreen || !mount.contains(fullscreen)) {
-          windowedPlayerSize = { width: mount.clientWidth, height: mount.clientHeight }
-        }
-        const fontSize = Math.min(windowedPlayerSize.height, windowedPlayerSize.width / aspect) * danmakuRules.render.fontRatio
+        const fontSize = danmakuRules.render.fontSizeWeb
         if (fontSize !== danmakuFontSize) {
           danmakuFontSize = fontSize
-          overlay.style.fontSize = `${fontSize}px`
-          overlay.style.setProperty('--danmaku-stroke', `${2 * danmakuRules.render.stroke}px`)
           wakeDanmaku(true)
         }
       }
@@ -235,6 +260,7 @@
       cleanupMedia = () => {
         save()
         events.abort()
+        hasVideoFrame = false
         layout.disconnect()
         buffering = true
         wakeDanmaku(true)
@@ -270,15 +296,23 @@
         }, { once: true, signal: events.signal })
         el.source = {
           src: url, type: 'application/vnd.apple.mpegurl', preferPlayback: 'mse',
-          engine: filtering ? { hlsJs: { pLoader: filtering.pLoader } } : undefined,
+          engine: { hlsJs: {
+            pLoader: filtering?.pLoader,
+            fLoader: prefetch?.(() => el.engine, el, events.signal),
+          } },
         }
       }
     }
     if (hls) {
-      void Promise.all([import('@videojs/html/media/hlsjs-video'), prefs.filterAds ? import('./hls-loader.ts') : null])
-        .then(([, adapter]) => {
+      void Promise.all([
+        import('@videojs/html/media/hlsjs-video'),
+        prefs.filterAds ? import('./hls-loader.ts') : null,
+        import('./hls-prefetch.ts'),
+      ])
+        .then(([, adapter, fragments]) => {
           if (!active) return
           hlsLoader = adapter?.playlistLoader
+          prefetch = fragments.fragmentLoader
           install()
         })
         .catch(() => {
@@ -299,6 +333,7 @@
     const element = canvas
     if (!element) return
     const selected = danmaku.enabled ? danmaku.track : undefined
+    const status = danmakuStatus?.message
     let frame = 0
     let timer = 0
     let reset = false
@@ -311,7 +346,7 @@
       frame = 0
       const el = media
       const time = el?.currentTime ?? 0
-      const next = drawComments(element!, selected, time, danmakuFontSize, reset)
+      const next = drawComments(element!, selected, time, danmakuFontSize, reset, status)
       reset = false
       if (!selected || !el || el.paused || el.seeking || buffering || el.ended) return
       if (next === 0) frame = requestAnimationFrame(paint)
@@ -344,10 +379,10 @@
   <button class="quiet" onclick={() => exit(onBack)}>← 返回</button>
 </div>
 <media-i18n lang="zh-CN"><video-player bind:this={player}>
-  <tiger-video-skin bind:this={container} class="video-surface">
+  <tiger-video-skin bind:this={container} class="video-surface" onkeydowncapture={seekSliderShortcut}>
     <div class="danmaku-layer" bind:this={danmakuLayer}>
       <canvas bind:this={canvas} class="danmaku" aria-hidden="true"></canvas>
-      <p class="danmaku-status" role="status">{danmaku.enabled ? danmaku.status : ''}</p>
+      <p class="sr-only" role="status">{danmakuStatus?.message ?? ''}</p>
     </div>
   </tiger-video-skin>
 </video-player></media-i18n>
@@ -386,7 +421,7 @@
   </ol>
 </dialog>
 
-<dialog bind:this={dialog} aria-labelledby="danmaku-heading"
+<dialog bind:this={dialog} aria-labelledby="danmaku-heading" ontoggle={event => { danmakuPickerOpen = event.newState === 'open' }}
   onclose={() => dialog?.querySelectorAll<HTMLElement>('.picker-field ul[popover]').forEach(panel => panel.hidePopover())}>
   <form method="dialog" class="mb-5 flex items-center justify-between gap-3">
     <h2 id="danmaku-heading">选择弹幕</h2>

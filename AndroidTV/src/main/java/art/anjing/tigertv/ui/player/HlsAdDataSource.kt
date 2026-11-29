@@ -5,41 +5,60 @@ import art.anjing.tigertv.core.productDefaults
 import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.TransferListener
+import androidx.media3.exoplayer.hls.playlist.HlsMultivariantPlaylist
 import art.anjing.tigertv.core.MediaTimeline
 import art.anjing.tigertv.core.HlsFilterResult
 import art.anjing.tigertv.core.filterSmartHlsAds
 import art.anjing.tigertv.core.hlsVideoVariants
 import java.io.ByteArrayOutputStream
-import java.util.concurrent.ConcurrentHashMap
 
 internal fun mayFilterHls(uri: Uri): Boolean = uri.path?.endsWith(".m3u8", ignoreCase = true) == true
 
+@OptIn(UnstableApi::class)
 internal class HlsPlaybackSession(val uri: Uri, val filterAds: Boolean = productDefaults.filterAds) {
     @Volatile var timeline: MediaTimeline? = null
         private set
     @Volatile var videoVariants: Map<Uri, Boolean> = emptyMap()
         private set
-    private val variantTimelines = ConcurrentHashMap<Uri, MediaTimeline>()
+    private val variantTimelines = mutableMapOf<Uri, MediaTimeline>()
+    private var activeVariant: Uri? = null
 
+    @Synchronized
     fun registerVideoVariants(variants: Map<Uri, Boolean>) {
         variantTimelines.clear()
         videoVariants = variants
+        activeVariant = null
         timeline = null
     }
 
+    @Synchronized
     fun updateTimeline(playlist: Uri, value: MediaTimeline?) {
-        if (videoVariants[playlist] == true) {
+        if (playlist in videoVariants) {
             if (value == null) variantTimelines.remove(playlist) else variantTimelines[playlist] = value
+            if (activeVariant == null) activeVariant = playlist
         }
-        timeline = value
+        if (playlist == uri || playlist == activeVariant) timeline = value
     }
 
+    @Synchronized
     fun selectVideoVariant(playlist: Uri) {
-        if (playlist in videoVariants) timeline = variantTimelines[playlist]
+        if (playlist !in videoVariants) return
+        activeVariant = playlist
+        timeline = variantTimelines[playlist]
+    }
+
+    fun selectVideoVariant(master: HlsMultivariantPlaylist, primary: Uri, format: Format) {
+        val groupFormat = format.buildUpon().setId(null).setMetadata(null).build()
+        val candidates = master.variants.filter {
+            it.url in videoVariants && it.format.buildUpon().setId(null).setMetadata(null).build() == groupFormat
+        }
+        val variant = candidates.singleOrNull() ?: candidates.firstOrNull { it.url == primary }
+        if (variant != null) selectVideoVariant(variant.url)
     }
 }
 
@@ -64,7 +83,7 @@ internal class HlsAdDataSource(
             (dataSpec.uri != current.uri && variant != true) || !fullRequest
         if (delegated) {
             val length = upstream.open(dataSpec)
-            if (variant == false && fullRequest) current.selectVideoVariant(dataSpec.uri)
+            if (variant == false && fullRequest) current.updateTimeline(dataSpec.uri, null)
             return length
         }
         val playback = checkNotNull(current)

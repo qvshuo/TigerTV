@@ -35,19 +35,19 @@ import art.anjing.tigertv.ui.requestFocusSafely
 internal fun DanmakuPlayback(
     controller: Media3Controller, state: DanmakuState, title: String, menuOpen: Boolean, onClose: () -> Unit, onSettings: () -> Unit,
 ) {
-    var timedError by remember(state) { mutableStateOf<String?>(null) }
-    val errorStatus = state.error.takeIf { controller.hasVideoFrame }
-    LaunchedEffect(errorStatus) {
-        timedError = errorStatus
-        if (errorStatus != null) {
+    val errorStatus = state.error
+    var expiredError by remember(state, errorStatus) { mutableStateOf(false) }
+    val showStatus = controller.hasVideoFrame && state.enabled && !menuOpen && !state.hasComments
+    LaunchedEffect(errorStatus, showStatus, state) {
+        if (showStatus && errorStatus != null && !expiredError) {
             delay(danmakuRenderRules.statusDurationMs)
-            timedError = null
+            expiredError = true
         }
     }
     AndroidView(factory = { DanmakuView(it) },
         update = { it.bind(controller.player, state.track, state.enabled,
-            loading = state.loadingStep.takeIf { controller.hasVideoFrame && !menuOpen && !state.hasComments },
-            message = timedError.takeIf { !menuOpen && !state.hasComments }) { controller.playbackTimeline } },
+            loading = state.loadingStep.takeIf { showStatus },
+            message = errorStatus.takeIf { showStatus && !expiredError }) { controller.playbackTimeline } },
         onRelease = { it.release() }, modifier = Modifier.fillMaxSize().testTag("danmaku-overlay"))
     if (!menuOpen) return
     val entry = remember { FocusRequester() }

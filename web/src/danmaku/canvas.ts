@@ -17,7 +17,7 @@ export function fitsDanmaku(width: number, previous: number, incoming: number, e
     width - (1 - phase) * (width + incoming) >= gap
 }
 
-export function drawComments(canvas: HTMLCanvasElement, track: Track | undefined, time: number, font: number, reset = false) {
+export function drawComments(canvas: HTMLCanvasElement, track: Track | undefined, time: number, font: number, reset = false, status?: string) {
   const width = canvas.clientWidth
   const height = canvas.clientHeight
   const scale = Math.min(2, devicePixelRatio)
@@ -27,10 +27,20 @@ export function drawComments(canvas: HTMLCanvasElement, track: Track | undefined
   if (!ctx) return Infinity
   ctx.setTransform(scale, 0, 0, scale, 0, 0)
   ctx.clearRect(0, 0, width, height)
-  if (!track || !width || !height || !font) { layouts.delete(canvas); return Infinity }
+  if (!width || !height || !font) { layouts.delete(canvas); return Infinity }
+  ctx.font = `400 ${font}px system-ui, sans-serif`
+  ctx.lineWidth = 2 * render.stroke
+  ctx.lineJoin = 'round'
+  ctx.strokeStyle = '#000'
+  if (status) {
+    const x = (width - ctx.measureText(status).width) / 2
+    ctx.strokeText(status, x, font * 1.3)
+    ctx.fillStyle = '#fff'
+    ctx.fillText(status, x, font * 1.3)
+  }
+  if (!track) { layouts.delete(canvas); return Infinity }
   const row = font * render.lineHeight
   const lanes = Math.max(1, Math.min(render.lanes, Math.floor(height / row)))
-  ctx.font = `700 ${font}px system-ui, sans-serif`
   let layout = layouts.get(canvas)
   if (!layout || layout.track !== track || layout.width !== width || layout.height !== height || layout.font !== font ||
       reset || time < layout.time || time - layout.time > 1.5) {
@@ -67,9 +77,6 @@ export function drawComments(canvas: HTMLCanvasElement, track: Track | undefined
   }
   state.active = state.active.filter(item => time - item.comment.time < lifetime)
   state.time = time
-  ctx.lineWidth = 2 * render.stroke
-  ctx.lineJoin = 'round'
-  ctx.strokeStyle = '#000'
   for (const item of state.active) {
     const x = width - (time - item.comment.time) / lifetime * (width + item.width)
     const y = font * 1.3 + item.lane * row
