@@ -53,7 +53,7 @@
 docker compose -f web/docker-compose.yml up -d --build
 ```
 
-打开 `http://localhost:18811` 即可使用。如需弹幕，部署 [danmu_api](https://github.com/huangxd-/danmu_api) 后，可通过 `DANMU_API_URL` 环境变量配置服务端默认地址，或在设置页填写自定义地址。更多选项见 [Web 部署](docs/development/web.md)。
+打开 `http://localhost:18811` 即可使用。如需弹幕，部署 [danmu_api](https://github.com/huangxd-/danmu_api) 后，可复制 `web/.env.example` 为 `web/.env` 配置 `DANMU_API_URL` 作为服务端默认地址，或在设置页填写自定义地址。更多选项见 [Web 部署](docs/development/web.md)。
 
 ### Android TV 应用
 
