@@ -32,4 +32,3 @@ artifacts/
 
 /web/.env
 /web/.env.*
-!/web/.env.example

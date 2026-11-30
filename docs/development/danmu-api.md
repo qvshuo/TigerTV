@@ -1,6 +1,6 @@
 # 弹幕开发
 
-服务由用户独立运行。自定义基址可有令牌路径，追加 API 路径时必须保留此前缀。Web 可通过运行时环境变量 `DANMU_API_URL` 由 Gateway 提供同源只读白名单转发（`/api/metadata/danmaku/`），Android TV 发布构建可通过 GitHub Secret `DANMU_API_URL` 编译期注入内置默认地址；两端设置页均只编辑用户自定义覆盖地址、不回显内置地址，自定义地址优先。服务内的作品与剧集 ID 不跨实例复用，来源字段也不代表作品原播平台。评论时间与参考时长以秒计，客户端不重复应用服务端偏移。[上游 danmu_api](https://github.com/huangxd-/danmu_api)
+服务由用户独立运行。自定义基址可有令牌路径，追加 API 路径时必须保留此前缀。Web 可通过运行时环境变量 `DANMU_API_URL` 由 Gateway 提供同源只读白名单转发（`/api/metadata/danmaku/`），Android TV 发布构建可通过 GitHub Secret `DANMU_API_URL` 编译期注入内置默认地址；两端设置页均只编辑用户自定义覆盖地址、不回显默认地址，自定义地址优先。服务内的作品与剧集 ID 不跨实例复用，来源字段也不代表作品原播平台。评论时间与参考时长以秒计，客户端不重复应用服务端偏移。[上游 danmu_api](https://github.com/huangxd-/danmu_api)
 
 `TIGERTV_DANMU_URL` 可向 `./gradlew :core:jvmTest --tests '*DanmakuLiveTest' --rerun-tasks` 提供本机测试地址。调查完整轨道时关闭服务端全量采样限制。
 
