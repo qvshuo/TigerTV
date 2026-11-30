@@ -136,7 +136,9 @@ input::placeholder { color: #a9a9a9; }
 .settings-page .detail-section { border-top: 0; }
 .settings-page .detail-section:first-child { margin-block-start: 0; padding-block-start: 0; }
 .settings-page .catalog-lead { margin-bottom: 1rem; }
-.settings-form .search-form { width: 100%; max-width: none; }
+.settings-form .search-form { width: 100%; max-width: none; flex-wrap: wrap; }
+.settings-form .search-form input { min-width: 12rem; }
+.settings-form .search-form button { flex: none; white-space: nowrap; }
 .setting-row { display: flex; align-items: center; justify-content: space-between; min-height: 44px; gap: 1rem; border-bottom: 1px solid var(--line); cursor: pointer; }
 .setting-row input { width: 1rem; height: 1rem; accent-color: var(--accent); }
 tiger-video-player { display: contents; }

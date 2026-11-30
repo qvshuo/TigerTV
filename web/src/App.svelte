@@ -4,7 +4,7 @@
   import { catalogDetails, sourceKey } from './catalog-details.svelte.ts'
   import Poster from './Poster.svelte'
   import { isCatalogSource } from '../common/source-config.ts'
-  import { cachedHot, catalogSites, categories, displaySourceName, doubanPoster, hot, search, webUrl, type Detail, type Episode, type HotItem, type Site, type Source, type Work } from './api.ts'
+  import { cachedHot, categories, defaultDanmakuUrl, displaySourceName, doubanPoster, gatewayConfig, hot, search, webUrl, type Detail, type Episode, type HotItem, type Site, type Source, type Work } from './api.ts'
   import { getBookmark, getPosition, getRecent, getSettings, read, write, type Bookmark, type PlaybackOptions, type Recent, type Selection } from './storage.ts'
   import snapshot from './douban-snapshot.json'
   import type PlayerComponent from './Player.svelte'
@@ -16,12 +16,18 @@
   let settings = $state(initialSettings)
   let server = $state(initialSettings.danmakuServer)
   let savedAt = $state(0)
+  let savedNotice = $state('')
   $effect(() => {
     if (!savedAt) return
     const timeout = window.setTimeout(() => { savedAt = 0 }, 2500)
     return () => { window.clearTimeout(timeout) }
   })
   let serverError = $state('')
+  let defaultDanmaku = $state(false)
+  const effectiveDanmakuServer = $derived(settings.danmakuServer || (defaultDanmaku ? defaultDanmakuUrl() : ''))
+  const draftServer = $derived(server.trim().replace(/\/+$/, ''))
+  const savedServer = $derived(settings.danmakuServer.trim().replace(/\/+$/, ''))
+  const canSaveServer = $derived(draftServer !== savedServer)
   let category = $state<string>(categories[0][0])
   let hotItems = $state.raw<HotItem[]>([])
   let hotVisit = $state.raw<AbortController>()
@@ -136,7 +142,11 @@
     return () => { searchRequest?.abort(); details.leave() }
   })
   async function refreshCatalog() {
-    try { configuredSites = await catalogSites() } catch { }
+    try {
+      const config = await gatewayConfig()
+      configuredSites = config.sites
+      defaultDanmaku = config.defaultDanmaku
+    } catch { }
   }
   function restorePage(event: PopStateEvent) {
     const next = event.state?.tigerPage as Page | undefined
@@ -383,9 +393,18 @@
     await tick()
     if (page === 'settings') danmakuDraft?.focus()
   }
+  function applyServer(address: string) {
+    settings = { ...settings, danmakuServer: address }
+    write('settings', settings)
+    server = address
+    serverError = ''
+    savedNotice = !address && defaultDanmaku ? '已恢复默认' : '已保存'
+    savedAt = Date.now()
+  }
   function saveServer(event: SubmitEvent) {
     event.preventDefault()
-    const address = server.trim().replace(/\/+$/, '')
+    if (!canSaveServer) return
+    const address = draftServer
     if (address) {
       const valid = webUrl(address)
       if (!valid || new URL(valid).search || new URL(valid).hash) {
@@ -394,11 +413,11 @@
         return
       }
     }
-    settings = { ...settings, danmakuServer: address }
-    write('settings', settings)
-    server = address
-    serverError = ''
-    savedAt = Date.now()
+    applyServer(address)
+  }
+  function resetServer() {
+    applyServer('')
+    danmakuDraft?.focus()
   }
 </script>
 
@@ -572,7 +591,7 @@
     </section>
   {:else if page === 'play' && selection && video}
     {#if Player}
-      <Player {selection} episode={video} {settings} {inherited}
+      <Player {selection} episode={video} {settings} danmakuServer={effectiveDanmakuServer} {inherited}
         playbackEpisodes={line?.episodes ?? []}
         onBack={() => back('detail')} onDanmakuSettings={openDanmakuSettings} onSelectEpisode={play} />
     {:else if playerLoadFailed}
@@ -596,13 +615,16 @@
       <section class="detail-section" aria-labelledby="danmaku-settings-heading">
         <h2 id="danmaku-settings-heading">弹幕</h2>
         <form class="settings-form grid gap-3" onsubmit={saveServer} novalidate>
-          <label for="server">弹幕服务地址</label>
+          <label for="server">{defaultDanmaku ? '自定义服务地址' : '弹幕服务地址'}</label>
           <div class="search-form">
             <input id="server" type="url" inputmode="url" bind:this={danmakuDraft} bind:value={server} placeholder="https://danmu.example.com"
               aria-invalid={!!serverError} aria-describedby="server-status" oninput={() => { savedAt = 0; serverError = '' }} />
-            <button class="primary">保存</button>
+            <button class="primary" disabled={!canSaveServer}>保存</button>
+            {#if defaultDanmaku && savedServer}
+              <button type="button" class="quiet" onclick={resetServer}>恢复默认</button>
+            {/if}
           </div>
-          <p class="muted" role="status" id="server-status">{serverError || (savedAt ? '已保存' : '')}</p>
+          <p class="muted" role="status" id="server-status">{serverError || (savedAt ? savedNotice : defaultDanmaku ? (savedServer ? '当前使用自定义服务' : '当前使用默认服务') : '')}</p>
         </form>
       </section>
     </div>

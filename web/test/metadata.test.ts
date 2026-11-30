@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { createMetadata, loadSources, metadataPrefix } from '../server/metadata.ts'
+import { createMetadata, loadSources, metadataPrefix, parseDanmakuBase } from '../server/metadata.ts'
 
 const sources = loadSources({ api_site: {
   first: { name: '🎬 Alpha', api: 'https://catalog.test/api?ac=list&keep=1', recommendation: 'ad_filter_verified' },
@@ -119,4 +119,53 @@ test('default HTTP and nested metadata endpoints keep a fixed upstream', async (
     expect((await handle(new Request(`http://local/api/metadata/search/${key}?${query}`))).status).toBe(400)
   }
   expect((await handle(new Request('http://local/api/metadata/media/bdzy1.com'))).status).toBe(404)
+})
+
+test('danmaku proxy validates DANMU_API_URL, hides upstream URL and allows only read-only routes', async () => {
+  for (const invalid of ['not-a-url', 'ftp://danmu.example.com', 'https://u:p@danmu.example.com', 'https://danmu.example.com/?k=1', 'https://danmu.example.com/#x']) {
+    expect(() => parseDanmakuBase(invalid)).toThrow('Invalid DANMU_API_URL')
+  }
+  expect(parseDanmakuBase(' https://danmu.example.com/secret-token/ ')).toBe('https://danmu.example.com/secret-token')
+
+  const disabled = createMetadata(sources)
+  const disabledConfig = await (await disabled(new Request('http://localhost' + metadataPrefix + 'config'))).json()
+  expect(disabledConfig.defaultDanmaku).toBe(false)
+  expect((await disabled(new Request('http://localhost' + metadataPrefix + 'danmaku/api/v2/search/anime?keyword=test'))).status).toBe(404)
+
+  const upstream: URL[] = []
+  const enabled = createMetadata(sources, '', async (target, init) => {
+    const url = new URL(String(target))
+    upstream.push(url)
+    expect(init?.redirect).toBe('error')
+    return Response.json({ success: true })
+  }, undefined, 'https://danmu.example.com/secret-token/')
+
+  const configResponse = await enabled(new Request('http://localhost' + metadataPrefix + 'config'))
+  const configText = await configResponse.text()
+  expect(JSON.parse(configText).defaultDanmaku).toBe(true)
+  expect(configText).not.toContain('danmu.example.com')
+  expect(configText).not.toContain('secret-token')
+
+  for (const [route, status] of [
+    ['danmaku/api/v2/other', 404],
+    ['danmaku/api/v2/search/anime?keyword=a&extra=1', 400],
+    ['danmaku/api/v2/bangumi/123?x=1', 400],
+    ['danmaku/api/v2/comment/456?format=xml&duration=true', 400],
+    ['danmaku/api/v2/bangumi/0', 404],
+  ] as const) {
+    expect((await enabled(new Request('http://localhost' + metadataPrefix + route))).status).toBe(status)
+  }
+  expect(upstream).toHaveLength(0)
+
+  expect((await enabled(new Request('http://localhost' + metadataPrefix + 'danmaku/api/v2/search/anime?keyword=%E9%80%90%E7%8E%89'))).status).toBe(200)
+  expect((await enabled(new Request('http://localhost' + metadataPrefix + 'danmaku/api/v2/bangumi/123'))).status).toBe(200)
+  expect((await enabled(new Request('http://localhost' + metadataPrefix + 'danmaku/api/v2/comment/456?format=json&duration=true'))).status).toBe(200)
+  expect(upstream.map(url => url.href)).toEqual([
+    'https://danmu.example.com/secret-token/api/v2/search/anime?keyword=%E9%80%90%E7%8E%89',
+    'https://danmu.example.com/secret-token/api/v2/bangumi/123',
+    'https://danmu.example.com/secret-token/api/v2/comment/456?format=json&duration=true',
+  ])
+
+  const badUpstream = createMetadata(sources, '', async () => new Response('not-json'), undefined, 'https://danmu.example.com/secret-token/')
+  expect((await badUpstream(new Request('http://localhost' + metadataPrefix + 'danmaku/api/v2/bangumi/123'))).status).toBe(502)
 })

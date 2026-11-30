@@ -1,3 +1,4 @@
+import danmakuSelection from '../../shared/danmaku-selection.json' with { type: 'json' }
 import doubanCategories from '../../shared/douban-categories.json' with { type: 'json' }
 import networkTimeouts from '../../shared/network-timeouts.json' with { type: 'json' }
 import { isIP } from 'node:net'
@@ -45,16 +46,31 @@ export function loadSources(raw: unknown, subset = '') {
   return sites
 }
 
+export function parseDanmakuBase(raw = '') {
+  const trimmed = raw.trim()
+  if (!trimmed) return ''
+  let url: URL
+  try { url = new URL(trimmed) } catch { throw new Error('Invalid DANMU_API_URL') }
+  if ((url.protocol !== 'http:' && url.protocol !== 'https:') ||
+    url.username || url.password || url.search || url.hash) {
+    throw new Error('Invalid DANMU_API_URL')
+  }
+  return trimmed.replace(/\/+$/, '')
+}
+
 export async function configuredMetadata() {
   const config = Bun.env.TIGERTV_CONFIG || new URL('../../shared/LunaTV-config.json', import.meta.url)
   const sites = loadSources(await Bun.file(config).json(), Bun.env.TIGERTV_SITES)
-  return createMetadata(sites, Bun.env.TIGERTV_WEB_ORIGIN)
+  return createMetadata(sites, Bun.env.TIGERTV_WEB_ORIGIN, fetch, undefined, Bun.env.DANMU_API_URL)
 }
 
 const validNumber = (value: string, max: number) => /^[1-9]\d*$/.test(value) && Number(value) <= max
 const pick = (value: Record<string, unknown>, fields: string[]) => Object.fromEntries(fields.map(key => [key, value[key]]))
+const badQuery = (search: string) => /;|%(?![0-9a-f]{2})/i.test(search)
+const duplicateParam = (params: URLSearchParams) => new Set(params.keys()).size !== params.size
 
-export function createMetadata(sites: Map<string, Site>, origin = '', requestUpstream = fetch, timeout?: number) {
+export function createMetadata(sites: Map<string, Site>, origin = '', requestUpstream = fetch, timeout?: number, danmakuUrl = '') {
+  const danmakuBase = parseDanmakuBase(danmakuUrl)
   let pending = 0
   return async (request: Request): Promise<Response> => {
     const headers = new Headers({
@@ -71,16 +87,43 @@ export function createMetadata(sites: Map<string, Site>, origin = '', requestUps
     if (request.method !== 'GET') return fail(405, 'GET required')
     const inbound = new URL(request.url)
     const route = inbound.pathname.slice(metadataPrefix.length)
-    if (route === 'config' && !inbound.search) return json({ api_site: Object.fromEntries(sites) })
+    if (route === 'config' && !inbound.search) return json({ api_site: Object.fromEntries(sites), defaultDanmaku: Boolean(danmakuBase) })
 
+    const isDanmaku = Boolean(danmakuBase && route.startsWith('danmaku/'))
     const poster = !inbound.search && posterRoute.exec(route)
     const [operation, key, ...rest] = route.split('/')
-    if (rest.length && !poster) return fail(404, 'Unknown metadata route')
+    if (rest.length && !poster && !isDanmaku) return fail(404, 'Unknown metadata route')
     let target: URL
     let fields: string[] | undefined
+    let upstreamTimeout = operation === 'hot' ? networkTimeouts.recommendationRequestMs : networkTimeouts.catalogRequestMs
     const upstreamHeaders = new Headers({ 'User-Agent': userAgent })
     const site = sites.get(key)
-    if (poster) {
+    if (isDanmaku) {
+      const danmakuRoute = route.slice('danmaku/'.length)
+      const params = inbound.searchParams
+      const bangumi = /^api\/v2\/bangumi\/([1-9]\d{0,15})$/.exec(danmakuRoute)
+      const comment = /^api\/v2\/comment\/([1-9]\d{0,15})$/.exec(danmakuRoute)
+      if (danmakuRoute === 'api/v2/search/anime') {
+        const keyword = params.get('keyword')?.trim()
+        if (badQuery(inbound.search) || duplicateParam(params) || params.size !== 1 || !keyword || keyword.length > 120) {
+          return fail(400, 'Invalid danmaku search')
+        }
+        target = new URL(danmakuBase + '/api/v2/search/anime')
+        target.searchParams.set('keyword', keyword)
+        upstreamTimeout = danmakuSelection.searchTimeoutMs
+      } else if (bangumi) {
+        if (inbound.search) return fail(400, 'Invalid danmaku request')
+        target = new URL(`${danmakuBase}/api/v2/bangumi/${bangumi[1]}`)
+        upstreamTimeout = danmakuSelection.episodesTimeoutMs
+      } else if (comment) {
+        if (badQuery(inbound.search) || duplicateParam(params) || params.size !== 2 ||
+          params.get('format') !== 'json' || params.get('duration') !== 'true') {
+          return fail(400, 'Invalid danmaku comment request')
+        }
+        target = new URL(`${danmakuBase}/api/v2/comment/${comment[1]}?format=json&duration=true`)
+        upstreamTimeout = danmakuSelection.manualTrackTimeoutMs
+      } else return fail(404, 'Unknown metadata route')
+    } else if (poster) {
       target = new URL(`https://${poster[1]}.doubanio.com/view/photo/m_ratio_poster/public/${poster[2]}`)
       upstreamHeaders.set('Referer', 'https://m.douban.com/')
     } else if (operation === 'hot' && categories.has(key)) {
@@ -90,9 +133,9 @@ export function createMetadata(sites: Map<string, Site>, origin = '', requestUps
       target = new URL(`https://m.douban.com/rexxar/api/v2/subject_collection/${key}/items?start=${start}&count=${hotLimit}`)
       upstreamHeaders.set('Referer', 'https://m.douban.com/tv/')
     } else if (site && (operation === 'search' || operation === 'detail')) {
-      if (/;|%(?![0-9a-f]{2})/i.test(inbound.search)) return fail(400, 'Invalid query')
+      if (badQuery(inbound.search)) return fail(400, 'Invalid query')
       const params = inbound.searchParams
-      if (new Set(params.keys()).size !== params.size) return fail(400, 'Duplicate parameter')
+      if (duplicateParam(params)) return fail(400, 'Duplicate parameter')
       target = new URL(site.api)
       const nested = trustedWrappers.has(site.api) ? new URL(target.searchParams.get('url')!) : undefined
       const query = (nested ?? target).searchParams
@@ -121,7 +164,7 @@ export function createMetadata(sites: Map<string, Site>, origin = '', requestUps
     try {
       const response = await requestUpstream(target, {
         headers: upstreamHeaders, redirect: 'error',
-        signal: AbortSignal.any([request.signal, AbortSignal.timeout(timeout ?? (operation === 'hot' ? networkTimeouts.recommendationRequestMs : networkTimeouts.catalogRequestMs))]),
+        signal: AbortSignal.any([request.signal, AbortSignal.timeout(timeout ?? upstreamTimeout)]),
       })
       if (poster) {
         if (response.headers.get('Content-Type')?.split(';', 1)[0].toLowerCase() !== 'image/jpeg') {
@@ -135,6 +178,12 @@ export function createMetadata(sites: Map<string, Site>, origin = '', requestUps
         return new Response(image, { headers })
       }
       const text = await readText(response)
+      if (isDanmaku) {
+        const parsed = JSON.parse(text)
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Invalid danmaku response')
+        headers.set('Content-Type', 'application/json; charset=utf-8')
+        return new Response(text, { headers })
+      }
       if (fields) {
         const data = object(parseJson(text))
         if (data.code == null) throw new Error('Invalid catalog response')

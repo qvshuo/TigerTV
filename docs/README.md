@@ -7,7 +7,7 @@
 | `core/` | Kotlin Domain 保存领域模型。Core 使用 Domain 实现来源、搜索、匹配及业务策略，CoreService 提供公共入口。HistoryStore 拥有搜索历史、书签和播放进度的持久化。搜索、配置、热门推荐和封面缓存各按自己的生命周期管理。 |
 | `AndroidTV/` | Compose TV 和 Media3 依赖 Core。ViewModel 拥有导航关联的搜索、选中项及播放状态，DetailRequests 拥有详情缓存和在途请求，DanmakuState 拥有每次播放的弹幕会话。 |
 | `cli/` | Kotlin/Native 搜索、详情和日志命令，依赖 Core。 |
-| `web/` | Svelte/PWA 页面拥有导航、选中项与搜索状态，详情会话拥有缓存及请求。播放器拥有媒体和时钟，弹幕会话拥有请求、轨道和选择，storage 持久化用户状态。Bun Gateway 提供静态 Web 和白名单元数据，媒体直连。 |
+| `web/` | Svelte/PWA 页面拥有导航、选中项与搜索状态，详情会话拥有缓存及请求。播放器拥有媒体和时钟，弹幕会话拥有请求、轨道和选择，storage 持久化用户状态。Bun Gateway 提供静态 Web、白名单元数据及可选的白名单只读弹幕代理，媒体直连。 |
 | `shared/` | 手动维护的来源配置，以及分类、默认值、HLS、弹幕及超时的权威 JSON 定义。数据行为见[跨端契约](contract.md)及[夹具](fixtures/)。 |
 
 活跃产品为 Android TV、Web/PWA 和 CLI。桌面和移动端使用 Web/PWA。macOS SwiftUI 和专属 bridge 已归档至 `archive/macos/`。CLI 支持 macOS arm64 和 Linux x86_64、arm64。
@@ -56,7 +56,7 @@ Linux 的原生任务为 `:core:linuxX64Test`、`:cli:linkReleaseExecutableLinux
 
 在 [Gradle 版本目录](../gradle/libs.versions.toml)更新 `tigertv` 和 `androidVersionCode`。PR 和推送到 main 时执行检查，确认候选提交后用 `workflow_dispatch` 发布该提交。产物为双 ABI Android APK、Web 镜像归档、macOS arm64 和 Linux x86_64 / arm64 CLI，附 SHA-256。发布前在实体 TV 核对遥控器与播放。
 
-Android 使用 `~/.android/debug.keystore` 的 `androiddebugkey`，CI 从 Android 签名 secrets 恢复同一密钥。证书 SHA-256 为 `0d81ab7cb1a16d58d91a953fe62049eb77fc840cc544a297ae1854f54bc73b96`。发布时提升 versionCode，不生成替代密钥。
+Android 使用 `~/.android/debug.keystore` 的 `androiddebugkey`，CI 从 Android 签名 secrets 恢复同一密钥。证书 SHA-256 为 `0d81ab7cb1a16d58d91a953fe62049eb77fc840cc544a297ae1854f54bc73b96`。发布时提升 versionCode，不生成替代密钥。正式发布构建同时读取可选的 `DANMU_API_URL` secret 注入默认弹幕服务地址（PR 与 debug 构建不注入）。
 
 ### 从 4.4.2 升级到 5.0.0
 

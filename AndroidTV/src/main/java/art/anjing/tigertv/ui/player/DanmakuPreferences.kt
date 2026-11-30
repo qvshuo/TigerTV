@@ -1,5 +1,6 @@
 package art.anjing.tigertv.ui.player
 
+import art.anjing.tigertv.BuildConfig
 import art.anjing.tigertv.core.productDefaults
 
 import android.content.Context
@@ -8,7 +9,7 @@ import art.anjing.tigertv.core.DanmakuChoice
 import art.anjing.tigertv.ui.viewmodel.TigerTVViewModel.PlaybackSession
 import kotlinx.serialization.json.Json
 
-internal const val DEFAULT_DANMAKU_SERVER = ""
+internal val DEFAULT_DANMAKU_SERVER: String = BuildConfig.DEFAULT_DANMAKU_SERVER
 
 /** Length framing avoids collisions; hash keeps the service token out of preference keys. */
 internal fun danmakuPreferenceKey(server: String, workId: String, site: String, vararg episodeIdentity: String): String {
@@ -22,9 +23,15 @@ internal fun danmakuPreferenceKey(server: String, workId: String, site: String, 
 internal class DanmakuPreferences(context: Context) {
     private val store = context.applicationContext.getSharedPreferences("danmaku", Context.MODE_PRIVATE)
 
-    var server: String
-        get() = store.getString("server", DEFAULT_DANMAKU_SERVER).orEmpty()
+    val hasDefaultServer: Boolean
+        get() = DEFAULT_DANMAKU_SERVER.isNotEmpty()
+
+    var customServer: String
+        get() = store.getString("server", "").orEmpty()
         set(value) { store.edit().putString("server", value).apply() }
+
+    val server: String
+        get() = customServer.ifBlank { DEFAULT_DANMAKU_SERVER }
 
     fun observeServer(onChange: (String) -> Unit): () -> Unit {
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->

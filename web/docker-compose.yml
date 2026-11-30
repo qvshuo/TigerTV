@@ -11,5 +11,6 @@ services:
     environment:
       TIGERTV_SITES: "${TIGERTV_SITES:-}"
       TIGERTV_WEB_ORIGIN: "${TIGERTV_WEB_ORIGIN:-}"
+      DANMU_API_URL: "${DANMU_API_URL:-}"
     read_only: true
     restart: unless-stopped

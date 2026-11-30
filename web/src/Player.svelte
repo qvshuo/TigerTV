@@ -14,8 +14,8 @@
   import ChoicePicker from './ChoicePicker.svelte'
 
   type Media = HTMLVideoElement | HlsJsVideoElement
-  let { selection, episode, settings, onBack, onDanmakuSettings, playbackEpisodes, onSelectEpisode, inherited }:
-    { selection: Selection; episode: Episode; settings: Settings; onBack: () => void; playbackEpisodes: Episode[];
+  let { selection, episode, settings, danmakuServer, onBack, onDanmakuSettings, playbackEpisodes, onSelectEpisode, inherited }:
+    { selection: Selection; episode: Episode; settings: Settings; danmakuServer: string; onBack: () => void; playbackEpisodes: Episode[];
       onDanmakuSettings: () => void; onSelectEpisode: (index: number, options?: PlaybackOptions) => void;
       inherited?: PlaybackOptions } = $props()
   let container = $state<TigerVideoSkin>()
@@ -33,7 +33,7 @@
   let muted = $state(false)
   let removed = $state.raw<Interval[]>([])
   const danmaku = danmakuSession(
-    () => selection, () => settings.danmakuServer, () => inherited?.danmakuEnabled,
+    () => selection, () => danmakuServer, () => inherited?.danmakuEnabled,
     () => Boolean(dialog?.open), () => dialog?.close(),
   )
   const danmakuStatus = $derived(hasVideoFrame && danmaku.enabled && !danmakuPickerOpen && !danmaku.track
@@ -429,7 +429,7 @@
     <h2 id="danmaku-heading">选择弹幕</h2>
     <button class="quiet">关闭</button>
   </form>
-  {#if settings.danmakuServer}
+  {#if danmakuServer}
     <form class="search-form" onsubmit={event => {
       event.preventDefault()
       danmaku.search()

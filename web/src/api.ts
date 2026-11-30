@@ -79,13 +79,24 @@ export function parseConfig(raw: unknown): GatewaySite[] {
   return [...sites.values()]
 }
 
-let config: Promise<GatewaySite[]> | undefined
+export type GatewayConfig = { sites: GatewaySite[]; defaultDanmaku: boolean }
+
+let config: Promise<GatewayConfig> | undefined
 let configExpires = 0
-export function catalogSites(): Promise<GatewaySite[]> {
+export function gatewayConfig(): Promise<GatewayConfig> {
   if (config && Date.now() >= configExpires) config = undefined
   if (!config) configExpires = Date.now() + 24 * 3600_000
-  return config ??= getJson(gatewayUrl('config'), undefined, networkTimeouts.configRequestMs).then(parseConfig)
+  return config ??= getJson(gatewayUrl('config'), undefined, networkTimeouts.configRequestMs)
+    .then(raw => ({ sites: parseConfig(raw), defaultDanmaku: object(raw).defaultDanmaku === true }))
     .catch(error => { config = undefined; throw error })
+}
+
+export function catalogSites(): Promise<GatewaySite[]> {
+  return gatewayConfig().then(item => item.sites)
+}
+
+export function defaultDanmakuUrl(): string {
+  return new URL('./api/metadata/danmaku', document.baseURI).href
 }
 
 function sourceFrom(site: Site, value: unknown): Source {

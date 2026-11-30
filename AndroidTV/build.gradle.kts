@@ -1,3 +1,5 @@
+import java.net.URI
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -22,6 +24,21 @@ android {
         ndk {
             abiFilters += listOf("armeabi-v7a", "arm64-v8a")
         }
+
+        val defaultDanmakuServer = System.getenv("DANMU_API_URL")?.trim()?.trimEnd('/').orEmpty()
+        if (defaultDanmakuServer.isNotEmpty()) {
+            val uri = runCatching { URI(defaultDanmakuServer) }.getOrNull()
+            require(
+                uri != null &&
+                    (uri.scheme == "http" || uri.scheme == "https") &&
+                    !uri.host.isNullOrBlank() &&
+                    uri.userInfo == null &&
+                    uri.rawQuery == null &&
+                    uri.rawFragment == null
+            ) { "Invalid DANMU_API_URL" }
+        }
+        val escapedDanmakuServer = defaultDanmakuServer.replace("\\", "\\\\").replace("\"", "\\\"")
+        buildConfigField("String", "DEFAULT_DANMAKU_SERVER", "\"$escapedDanmakuServer\"")
     }
 
     signingConfigs {
@@ -54,6 +71,7 @@ android {
     }
 
     buildFeatures {
+        buildConfig = true
         compose = true
     }
 

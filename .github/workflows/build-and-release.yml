@@ -175,6 +175,7 @@ jobs:
           CI_RELEASE_STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           CI_RELEASE_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           CI_RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          DANMU_API_URL: ${{ secrets.DANMU_API_URL }}
         run: |
           ./AndroidTV/gradlew assembleRelease
       - name: Package universal APK

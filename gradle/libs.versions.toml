@@ -1,6 +1,6 @@
 [versions]
-tigertv = "5.1.0"
-androidVersionCode = "31"
+tigertv = "5.2.0"
+androidVersionCode = "32"
 kotlin = "2.4.21"
 agp = "9.5.2"
 
