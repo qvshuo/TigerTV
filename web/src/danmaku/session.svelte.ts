@@ -3,6 +3,7 @@ import danmakuRules from '../../../shared/danmaku-selection.json' with { type: '
 import productDefaults from '../../../shared/product-defaults.json' with { type: 'json' }
 import { episodeIdentity, read, write, type Selection } from '../storage.ts'
 import { DanmakuClient, danmakuLoading, type DanmakuEpisode, type Title, type Track } from './client.ts'
+import { matchingEpisode, season } from './matching.ts'
 import { autoMatch, type DanmakuMatch, type SavedDanmakuEpisode } from './selection.ts'
 
 export function danmakuSession(
@@ -11,6 +12,7 @@ export function danmakuSession(
   inheritedEnabled: () => boolean | undefined,
   isPickerOpen: () => boolean,
   closePicker: () => void,
+  nextEpisodeName?: () => string | undefined,
 ) {
   const selection = $derived(currentSelection())
   const server = $derived(serverAddress())
@@ -167,11 +169,27 @@ export function danmakuSession(
     manualTitle = 0
     manualEpisode = 0
     episodes = []
-    if (keyword.trim()) void manual(client => client.search(keyword.trim()), value => {
+    if (keyword.trim()) void manual(client => client.search(keyword.trim(), true), value => {
       titles = value
       if (!value.length) manualProblem('未找到本集弹幕')
     })
   }
+
+  $effect(() => {
+    const nextName = nextEpisodeName?.()
+    const match = activeDanmaku
+    if (!enabled || !track || !match || !server || !nextName) return
+    const nextEpisode = matchingEpisode(match.episodes, nextName, season(selection.work.display.title) ?? season(nextName))
+    if (!nextEpisode || nextEpisode.id === match.episode.id) return
+    const controller = new AbortController()
+    const timer = window.setTimeout(() => {
+      void new DanmakuClient(server, controller.signal).track(nextEpisode.id).catch(() => {})
+    }, 5000)
+    return () => {
+      window.clearTimeout(timer)
+      controller.abort()
+    }
+  })
 
   return {
     get track() { return track },

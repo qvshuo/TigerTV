@@ -25,6 +25,7 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -33,12 +34,16 @@ import androidx.media3.ui.PlayerView
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import androidx.tv.material3.Icon
+import art.anjing.tigertv.core.normalizeUrl
 import art.anjing.tigertv.domain.displaySourceName
 import art.anjing.tigertv.ui.components.UiMetrics
 import art.anjing.tigertv.ui.components.LoadingOverlay
 import art.anjing.tigertv.ui.requestFocusSafely
 import art.anjing.tigertv.ui.viewmodel.TigerTVViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(UnstableApi::class)
 @Composable
@@ -243,10 +248,35 @@ fun PlayerScreen(
     }
     LaunchedEffect(controller, lifecycleState) {
         if (!lifecycleState.isAtLeast(Lifecycle.State.RESUMED)) return@LaunchedEffect
+        var preheatedRevision = -1
         while (true) {
             delay(5_000)
             controller.savePosition()
+            val currentSnapshot = controller.snapshot
+            if (preheatedRevision != viewModel.playbackRevision &&
+                playbackPreferences.autoNext &&
+                !currentSnapshot.ended &&
+                currentSnapshot.durationMillis > 0 &&
+                (currentSnapshot.durationMillis - currentSnapshot.positionMillis) <= 30_000L
+            ) {
+                preheatedRevision = viewModel.playbackRevision
+                val nextUrl = viewModel.episodes.getOrNull(viewModel.selectedEpisodeIndex + 1)?.url
+                val nextUri = nextUrl?.let { normalizeUrl(it).toUri() }
+                if (nextUri != null && mayFilterHls(nextUri)) {
+                    launch(Dispatchers.IO) {
+                        HlsPlaylistCache.prefetch(nextUri, playbackPreferences.filterAds)
+                            ?.firstSegmentUri
+                            ?.let { HlsSegmentPrefetch.warmSegment(it) }
+                    }
+                }
+            }
         }
+    }
+    LaunchedEffect(danmakuState.hasComments, danmakuState.enabled, viewModel.playbackRevision) {
+        if (!danmakuState.hasComments || !danmakuState.enabled || !playbackPreferences.autoNext) return@LaunchedEffect
+        val nextEpisode = viewModel.episodes.getOrNull(viewModel.selectedEpisodeIndex + 1) ?: return@LaunchedEffect
+        delay(5_000)
+        danmakuState.prefetchNext(nextEpisode.name)
     }
     val cancelSeekOnBackground by rememberUpdatedState({ finishSeek(false) })
     DisposableEffect(lifecycleOwner) {

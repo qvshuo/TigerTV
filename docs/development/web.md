@@ -23,7 +23,7 @@ docker compose -f web/docker-compose.yml -f web/compose.network.yaml up -d --bui
 
 第一种默认发布到 `0.0.0.0:18811`，可复制 `web/.env.example` 为 `web/.env`（或通过 `--env-file` / 环境变量）配置监听地址、端口、来源子集、`TIGERTV_WEB_ORIGIN` 与 `DANMU_API_URL`；`web/.env` 已被忽略，不会进入仓库或镜像。第二种使用 `TIGERTV_PROXY_NETWORK` 加入现有反代网络，反代访问 `tigertv:8080`，无需发布宿主机端口。域名和 HTTPS 由部署者管理。子目录部署时反代剥离前缀，访问地址保留末尾斜杠。用 `docker load -i <文件>` 导入发布归档，将 `TIGERTV_IMAGE` 设为导入的 `tigertv-web:<版本>`，再按相同配置运行 `up -d --no-build`。
 
-Gateway 限定上游来源、接口及公开豆瓣海报路径。可选的运行时环境变量 `DANMU_API_URL`（可在 `web/.env` 中配置）启用 `/api/metadata/danmaku/` 下 3 个只读弹幕接口的同源白名单转发，不在配置接口或前端暴露上游地址与令牌；用户在设置页填写了自定义弹幕地址时，优先直连自定义地址。默认同源，`TIGERTV_WEB_ORIGIN` 只允许指定 Origin 的元数据客户端。浏览器直连媒体 CDN 和用户自定义的弹幕服务，由这些上游决定 TLS、授权、CORS 及播放兼容性。原生 HLS 在不能安全拦截清单时保留原流。
+Gateway 限定上游来源、接口及公开豆瓣海报路径。可选的运行时环境变量 `DANMU_API_URL`（可在 `web/.env` 中配置）启用 `/api/metadata/danmaku/` 下 3 个只读弹幕接口的同源白名单转发，Gateway 为其提供 64 MiB 内存 LRU 缓存、并发请求合并（Singleflight）与按需 Gzip 响应压缩，不在配置接口或前端暴露上游地址与令牌；用户在设置页填写了自定义弹幕地址时，优先直连自定义地址。前端在详情页后台预加载播放器分块并预热目标集 HLS 清单（及自动连播尾声预热下一集清单与首片）。默认同源，`TIGERTV_WEB_ORIGIN` 只允许指定 Origin 的元数据客户端。浏览器直连媒体 CDN 和用户自定义的弹幕服务，由这些上游决定 TLS、授权、CORS 及播放兼容性。原生 HLS 在不能安全拦截清单时保留原流。
 
 Gateway 允许默认配置里电影天堂的固定 HTTP 端点和百度云zy、艾旦的两个固定嵌套端点。搜索和详情参数写入内层 URL，外层及目标域名由可信配置决定。请求禁止跟随重定向，被拒绝的配置键会写入启动日志。
 

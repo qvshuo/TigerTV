@@ -68,10 +68,69 @@ const validNumber = (value: string, max: number) => /^[1-9]\d*$/.test(value) && 
 const pick = (value: Record<string, unknown>, fields: string[]) => Object.fromEntries(fields.map(key => [key, value[key]]))
 const badQuery = (search: string) => /;|%(?![0-9a-f]{2})/i.test(search)
 const duplicateParam = (params: URLSearchParams) => new Set(params.keys()).size !== params.size
+const encoder = new TextEncoder()
+const maxDanmakuCacheBytes = 64 * 1024 * 1024
+
+type DanmakuCacheEntry = { raw: Uint8Array<ArrayBuffer>; gzip?: Uint8Array<ArrayBuffer>; expiresAt: number; size: number }
+
+function awaitWithSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(signal.reason)
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason)
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      value => { signal.removeEventListener('abort', onAbort); resolve(value) },
+      error => { signal.removeEventListener('abort', onAbort); reject(error) },
+    )
+  })
+}
 
 export function createMetadata(sites: Map<string, Site>, origin = '', requestUpstream = fetch, timeout?: number, danmakuUrl = '') {
   const danmakuBase = parseDanmakuBase(danmakuUrl)
   let pending = 0
+  let danmakuCacheBytes = 0
+  const danmakuCache = new Map<string, DanmakuCacheEntry>()
+  const danmakuInFlight = new Map<string, Promise<Uint8Array<ArrayBuffer>>>()
+
+  function evictDanmaku(now = Date.now()) {
+    for (const [key, entry] of danmakuCache) {
+      if (entry.expiresAt <= now || danmakuCacheBytes > maxDanmakuCacheBytes) {
+        danmakuCache.delete(key)
+        danmakuCacheBytes -= entry.size
+      } else if (danmakuCacheBytes <= maxDanmakuCacheBytes) break
+    }
+  }
+
+  function cacheDanmaku(key: string, entry: DanmakuCacheEntry) {
+    if (entry.size > 12 * 1024 * 1024) return
+    const previous = danmakuCache.get(key)
+    if (previous) {
+      danmakuCache.delete(key)
+      danmakuCacheBytes -= previous.size
+    }
+    danmakuCache.set(key, entry)
+    danmakuCacheBytes += entry.size
+    evictDanmaku()
+  }
+
+  function serveDanmaku(key: string, entry: DanmakuCacheEntry, request: Request, headers: Headers) {
+    headers.append('Vary', 'Accept-Encoding')
+    headers.set('Content-Type', 'application/json; charset=utf-8')
+    if (entry.raw.byteLength >= 1024 && request.headers.get('Accept-Encoding')?.toLowerCase().includes('gzip') && typeof Bun !== 'undefined') {
+      if (!entry.gzip) {
+        entry.gzip = Bun.gzipSync(entry.raw)
+        if (danmakuCache.get(key) === entry) {
+          entry.size += entry.gzip.byteLength
+          danmakuCacheBytes += entry.gzip.byteLength
+          evictDanmaku()
+        }
+      }
+      headers.set('Content-Encoding', 'gzip')
+      return new Response(entry.gzip as BodyInit, { headers })
+    }
+    return new Response(entry.raw as BodyInit, { headers })
+  }
+
   return async (request: Request): Promise<Response> => {
     const headers = new Headers({
       'Cache-Control': 'no-store',
@@ -96,6 +155,8 @@ export function createMetadata(sites: Map<string, Site>, origin = '', requestUps
     let target: URL
     let fields: string[] | undefined
     let upstreamTimeout = operation === 'hot' ? networkTimeouts.recommendationRequestMs : networkTimeouts.catalogRequestMs
+    let danmakuTtl = 0
+    let danmakuTrack = false
     const upstreamHeaders = new Headers({ 'User-Agent': userAgent })
     const site = sites.get(key)
     if (isDanmaku) {
@@ -111,10 +172,12 @@ export function createMetadata(sites: Map<string, Site>, origin = '', requestUps
         target = new URL(danmakuBase + '/api/v2/search/anime')
         target.searchParams.set('keyword', keyword)
         upstreamTimeout = danmakuSelection.searchTimeoutMs
+        danmakuTtl = 600_000
       } else if (bangumi) {
         if (inbound.search) return fail(400, 'Invalid danmaku request')
         target = new URL(`${danmakuBase}/api/v2/bangumi/${bangumi[1]}`)
         upstreamTimeout = danmakuSelection.episodesTimeoutMs
+        danmakuTtl = 1_800_000
       } else if (comment) {
         if (badQuery(inbound.search) || duplicateParam(params) || params.size !== 2 ||
           params.get('format') !== 'json' || params.get('duration') !== 'true') {
@@ -122,7 +185,61 @@ export function createMetadata(sites: Map<string, Site>, origin = '', requestUps
         }
         target = new URL(`${danmakuBase}/api/v2/comment/${comment[1]}?format=json&duration=true`)
         upstreamTimeout = danmakuSelection.manualTrackTimeoutMs
+        danmakuTtl = 21_600_000
+        danmakuTrack = true
       } else return fail(404, 'Unknown metadata route')
+
+      const cacheKey = target.href
+      const cached = danmakuCache.get(cacheKey)
+      if (cached) {
+        danmakuCache.delete(cacheKey)
+        if (cached.expiresAt > Date.now()) {
+          danmakuCache.set(cacheKey, cached)
+          return serveDanmaku(cacheKey, cached, request, headers)
+        }
+        danmakuCacheBytes -= cached.size
+      }
+
+      let flight = danmakuInFlight.get(cacheKey)
+      if (!flight) {
+        if (pending >= 20) return fail(503, 'Metadata busy')
+        const ttl = danmakuTtl
+        const isTrack = danmakuTrack
+        const requestTimeout = timeout ?? upstreamTimeout
+        flight = (async () => {
+          pending++
+          try {
+            const response = await requestUpstream(target, {
+              headers: upstreamHeaders, redirect: 'error',
+              signal: AbortSignal.timeout(requestTimeout),
+            })
+            const text = await readText(response)
+            const parsed = JSON.parse(text)
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Invalid danmaku response')
+            const raw = encoder.encode(text)
+            const record = parsed as Record<string, unknown>
+            const eligible = isTrack
+              ? Array.isArray(record.comments) && record.comments.length > 0
+              : record.success === true
+            if (eligible) {
+              cacheDanmaku(cacheKey, { raw, expiresAt: Date.now() + ttl, size: raw.byteLength })
+            }
+            return raw
+          } finally {
+            pending--
+            danmakuInFlight.delete(cacheKey)
+          }
+        })()
+        flight.catch(() => {})
+        danmakuInFlight.set(cacheKey, flight)
+      }
+      try {
+        const raw = await awaitWithSignal(flight, request.signal)
+        const entry = danmakuCache.get(cacheKey) ?? { raw, expiresAt: 0, size: 0 }
+        return serveDanmaku(cacheKey, entry, request, headers)
+      } catch {
+        return fail(502, 'Upstream metadata unavailable')
+      }
     } else if (poster) {
       target = new URL(`https://${poster[1]}.doubanio.com/view/photo/m_ratio_poster/public/${poster[2]}`)
       upstreamHeaders.set('Referer', 'https://m.douban.com/')
@@ -178,12 +295,6 @@ export function createMetadata(sites: Map<string, Site>, origin = '', requestUps
         return new Response(image, { headers })
       }
       const text = await readText(response)
-      if (isDanmaku) {
-        const parsed = JSON.parse(text)
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Invalid danmaku response')
-        headers.set('Content-Type', 'application/json; charset=utf-8')
-        return new Response(text, { headers })
-      }
       if (fields) {
         const data = object(parseJson(text))
         if (data.code == null) throw new Error('Invalid catalog response')

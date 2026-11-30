@@ -21,6 +21,12 @@ export function shouldUpgrade(current: Track, next: Track) {
     Math.abs(currentMs - nextMs) <= tolerance && scrollingCount(next) >= currentCount * minimumCountRatio
 }
 
+export function shouldReplace(current: Track | undefined, currentPriority: number, incoming: Track, incomingPriority: number) {
+  if (!current) return true
+  if (shouldUpgrade(current, incoming)) return true
+  return incomingPriority < currentPriority && !shouldUpgrade(incoming, current)
+}
+
 export async function autoMatch(client: DanmakuClient, query: string, year: string, episodeName: string,
   memory: { title?: number; episode?: SavedDanmakuEpisode }, publish: (track: Track, match: DanmakuMatch) => void,
   signal: AbortSignal, onTitles?: (titles: Title[]) => void) {
@@ -82,30 +88,47 @@ export async function autoMatch(client: DanmakuClient, query: string, year: stri
       return true
     }), year, expectedSeason).sort((a, b) => a.rank - b.rank || priority(a.item.source) - priority(b.item.source))
     let best: Track | undefined
+    let bestPriority = Number.POSITIVE_INFINITY
     let bestRank: number | undefined
     let index = 0
     while (index < candidates.length && budget && !blocked) {
       const { rank } = candidates[index]
       if (bestRank !== undefined && rank > bestRank) break
-      let publishOrder = Promise.resolve()
+      const tasks: Promise<void>[] = []
       let downloads = 0
-      // Only matching episodes occupy download slots. Consume results in source priority order.
       while (downloads < 2 && budget && !blocked && candidates[index]?.rank === rank) {
-        const match = await resolveEpisode(candidates[index++].item)
+        const wave: typeof candidates = []
+        while (wave.length < 2 - downloads && budget && candidates[index]?.rank === rank) {
+          budget--
+          wave.push(candidates[index++])
+        }
+        const resolved = await Promise.all(wave.map(async candidate => ({
+          candidate,
+          match: await client.episodes(candidate.item.id).then(episodes => {
+            const episode = matchingEpisode(episodes, episodeName, expectedSeason)
+            return episode ? { title: candidate.item, episode, episodes } satisfies DanmakuMatch : undefined
+          }).catch(error => {
+            failed(error)
+            return undefined
+          }),
+        })))
         signal.throwIfAborted()
-        if (!match || !budget || blocked) continue
-        downloads++
-        const fetched = loadTrack(match.episode.id)
-        publishOrder = publishOrder.then(async () => {
-          const track = await fetched
-          if (!signal.aborted && track && (!best || shouldUpgrade(best, track))) {
-            best = track
-            bestRank = rank
-            publish(track, match)
-          }
-        })
+        for (const { candidate, match } of resolved) {
+          if (!match || !budget || (blocked && (downloads > 0 || best !== undefined))) continue
+          downloads++
+          const candidatePriority = priority(candidate.item.source)
+          tasks.push(loadTrack(match.episode.id).then(track => {
+            if (!signal.aborted && track && shouldReplace(best, bestPriority, track, candidatePriority)) {
+              best = track
+              bestPriority = candidatePriority
+              bestRank = rank
+              publish(track, match)
+            }
+          }))
+          if (downloads >= 2) break
+        }
       }
-      await publishOrder
+      await Promise.allSettled(tasks)
       signal.throwIfAborted()
     }
     if (best) return

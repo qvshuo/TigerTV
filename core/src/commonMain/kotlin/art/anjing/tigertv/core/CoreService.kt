@@ -21,7 +21,13 @@ class CoreService(
     historyDirectory: String = directory
 ) {
     private val network = Network(client)
-    private val danmakuTracks = DanmakuTrackCache(clock)
+    private val danmakuTracks = DanmakuTrackCache(
+        clock = clock,
+        ttlMillis = 86_400_000L,
+        maxMemoryEntries = 12,
+        storage = storage,
+        directory = "$directory/danmaku",
+    )
 
     fun danmakuClient(baseUrl: String): DanmakuClient = DanmakuClient(network, baseUrl, danmakuTracks)
     private val configMutex = Mutex()

@@ -3,6 +3,7 @@ package art.anjing.tigertv.ui.player
 import art.anjing.tigertv.core.productDefaults
 
 import android.net.Uri
+import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.Format
@@ -13,11 +14,106 @@ import androidx.media3.datasource.TransferListener
 import androidx.media3.exoplayer.hls.playlist.HlsMultivariantPlaylist
 import art.anjing.tigertv.core.MediaTimeline
 import art.anjing.tigertv.core.HlsFilterResult
+import art.anjing.tigertv.core.USER_AGENT
 import art.anjing.tigertv.core.filterSmartHlsAds
 import art.anjing.tigertv.core.hlsVideoVariants
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.Request
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.TimeUnit
 
 internal fun mayFilterHls(uri: Uri): Boolean = uri.path?.endsWith(".m3u8", ignoreCase = true) == true
+
+internal data class CachedHlsPlaylist(
+    val uri: Uri,
+    val bytes: ByteArray,
+    val isMaster: Boolean,
+    val videoVariants: Map<Uri, Boolean>,
+    val timeline: MediaTimeline?,
+    val firstSegmentUri: Uri?,
+    val expiresAt: Long,
+)
+
+@OptIn(UnstableApi::class)
+internal object HlsPlaylistCache {
+    private val client = PlaybackHttp.client.newBuilder().callTimeout(8, TimeUnit.SECONDS).build()
+    private val entries = LinkedHashMap<Pair<Uri, Boolean>, CachedHlsPlaylist>()
+
+    @Synchronized
+    fun get(uri: Uri, filterAds: Boolean): CachedHlsPlaylist? {
+        val key = uri to filterAds
+        val entry = entries.remove(key) ?: return null
+        if (entry.expiresAt <= SystemClock.elapsedRealtime()) return null
+        entries[key] = entry
+        return entry
+    }
+
+    @Synchronized
+    private fun put(uri: Uri, filterAds: Boolean, value: CachedHlsPlaylist) {
+        val key = uri to filterAds
+        entries.remove(key)
+        entries[key] = value
+        if (entries.size > 4) entries.remove(entries.keys.first())
+    }
+
+    private fun firstWholeSegment(text: String, base: Uri): Uri? {
+        var skipNext = false
+        for (rawLine in text.lineSequence()) {
+            val line = rawLine.trim()
+            if (line.isEmpty()) continue
+            if (line.startsWith("#")) {
+                if (line.startsWith("#EXT-X-BYTERANGE:")) skipNext = true
+                continue
+            }
+            if (skipNext) { skipNext = false; continue }
+            val resolved = androidx.media3.common.util.UriUtil.resolveToUri(base.toString(), line)
+            return if (resolved.scheme == "http" || resolved.scheme == "https") resolved else null
+        }
+        return null
+    }
+
+    fun prefetch(uri: Uri, filterAds: Boolean): CachedHlsPlaylist? {
+        get(uri, filterAds)?.let { return it }
+        val url = uri.toString().toHttpUrlOrNull() ?: return null
+        return runCatching {
+            val request = Request.Builder().url(url).header("User-Agent", USER_AGENT).build()
+            client.newCall(request).execute().use { response ->
+                val body = response.body ?: return null
+                if (!response.isSuccessful) return null
+                val limit = 10 * 1024 * 1024
+                if (body.contentLength() > limit) return null
+                val buffer = ByteArray(8192)
+                val out = ByteArrayOutputStream()
+                body.byteStream().use { input ->
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        if (out.size() + count > limit) return null
+                        out.write(buffer, 0, count)
+                    }
+                }
+                val original = out.toByteArray()
+                val text = original.toString(Charsets.UTF_8)
+                val resolved = Uri.parse(response.request.url.toString())
+                val isMaster = text.lineSequence().any { it.startsWith("#EXT-X-STREAM-INF:") }
+                val variants = if (isMaster) hlsVideoVariants(text, resolved.toString()).mapKeys { Uri.parse(it.key) } else emptyMap()
+                val filtered = if (isMaster || !filterAds) null else runCatching { filterSmartHlsAds(text, resolved.toString()) }.getOrNull()
+                val finalText = filtered?.playlist ?: text
+                val entry = CachedHlsPlaylist(
+                    uri = resolved,
+                    bytes = filtered?.playlist?.toByteArray(Charsets.UTF_8) ?: original,
+                    isMaster = isMaster,
+                    videoVariants = variants,
+                    timeline = filtered?.timeline,
+                    firstSegmentUri = if (isMaster) null else firstWholeSegment(finalText, resolved),
+                    expiresAt = SystemClock.elapsedRealtime() + 120_000,
+                )
+                put(uri, filterAds, entry)
+                entry
+            }
+        }.getOrNull()
+    }
+}
 
 @OptIn(UnstableApi::class)
 internal class HlsPlaybackSession(val uri: Uri, val filterAds: Boolean = productDefaults.filterAds) {
@@ -87,6 +183,16 @@ internal class HlsAdDataSource(
             return length
         }
         val playback = checkNotNull(current)
+        if (filter == null) {
+            HlsPlaylistCache.get(dataSpec.uri, playback.filterAds)?.let { hit ->
+                resolved = hit.uri
+                if (hit.isMaster && dataSpec.uri == playback.uri) playback.registerVideoVariants(hit.videoVariants)
+                else if (!hit.isMaster) playback.updateTimeline(dataSpec.uri, hit.timeline)
+                bytes = hit.bytes
+                position = 0
+                return hit.bytes.size.toLong()
+            }
+        }
         upstream.open(dataSpec)
         resolved = upstream.uri ?: dataSpec.uri
         val collected = ByteArrayOutputStream()

@@ -27,6 +27,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -34,10 +35,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
 import androidx.tv.material3.*
 import coil3.compose.AsyncImage
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import art.anjing.tigertv.R
+import art.anjing.tigertv.core.normalizeUrl
 import art.anjing.tigertv.domain.EpisodeLink
 import art.anjing.tigertv.domain.FetchResponse
 import art.anjing.tigertv.domain.SearchResult
@@ -51,6 +56,9 @@ import art.anjing.tigertv.ui.components.ErrorMessage
 import art.anjing.tigertv.ui.components.ActionButton
 import art.anjing.tigertv.ui.components.primaryActionColors
 import art.anjing.tigertv.ui.components.LoadingIndicator
+import art.anjing.tigertv.ui.player.HlsPlaylistCache
+import art.anjing.tigertv.ui.player.PlaybackPreferences
+import art.anjing.tigertv.ui.player.mayFilterHls
 import art.anjing.tigertv.ui.requestFocusSafely
 import art.anjing.tigertv.ui.viewmodel.TigerTVViewModel
 import art.anjing.tigertv.data.normalizeCoverUrl
@@ -69,6 +77,15 @@ fun DetailScreen(viewModel: TigerTVViewModel, onBack: () -> Unit, onPlay: (Int) 
     val currentEpisode = episodes.getOrNull(preferredEpisode)
     val selectedEpisode = viewModel.selectedEpisodeIndex
     val hasResumePosition = viewModel.resumePositionMillis > 0
+    val context = LocalContext.current
+    val playbackPreferences = remember(context) { PlaybackPreferences(context) }
+    LaunchedEffect(response?.site, response?.vodId, currentEpisode?.url) {
+        val episodeUrl = currentEpisode?.url ?: return@LaunchedEffect
+        val uri = normalizeUrl(episodeUrl).toUri()
+        if (mayFilterHls(uri)) {
+            withContext(Dispatchers.IO) { HlsPlaylistCache.prefetch(uri, playbackPreferences.filterAds) }
+        }
+    }
     var retainedDetail by remember { mutableStateOf(response) }
     var retainedEpisode by remember { mutableStateOf(currentEpisode) }
     LaunchedEffect(response, currentEpisode) {

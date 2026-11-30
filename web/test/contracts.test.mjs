@@ -316,8 +316,9 @@ test('automatic danmaku uses a same-date fallback while the preferred track is p
   }
   const matching = autoMatch(client, '日期综艺', '2026', '第20261119期上', {}, track => received.push(track), signal)
   await fallbackStarted.promise
+  await new Promise(resolve => setTimeout(resolve, 0))
   assert.deepEqual(requested, [1, 3])
-  assert.deepEqual(received, [])
+  assert.deepEqual(received, [fallback])
   preferred.reject(new DOMException('首选超时', 'TimeoutError'))
   await matching
   assert.deepEqual(received, [fallback])

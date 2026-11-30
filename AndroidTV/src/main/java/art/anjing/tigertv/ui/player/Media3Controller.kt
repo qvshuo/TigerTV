@@ -16,7 +16,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import art.anjing.tigertv.core.USER_AGENT
 import art.anjing.tigertv.core.normalizeUrl
@@ -47,15 +47,15 @@ class Media3Controller(context: Context) {
     private val appContext = context.applicationContext
     @Volatile private var hlsSession: HlsPlaybackSession? = null
     private var hlsPrefetch: HlsSegmentPrefetch? = null
-    private val upstream = DefaultDataSource.Factory(appContext, DefaultHttpDataSource.Factory().setUserAgent(USER_AGENT))
+    private val upstream = DefaultDataSource.Factory(appContext, OkHttpDataSource.Factory(PlaybackHttp.client).setUserAgent(USER_AGENT))
     val player = ExoPlayer.Builder(appContext)
         .setLoadControl(
             DefaultLoadControl.Builder()
                 .setBufferDurationsMsForStreaming(
                     100_000,
                     100_000,
-                    DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_MS,
-                    DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS,
+                    1_000,
+                    2_000,
                 )
                 .build()
         )
@@ -161,7 +161,15 @@ class Media3Controller(context: Context) {
         try {
             val metadata = MediaMetadata.Builder().setTitle(title).build()
             val item = MediaItem.Builder().setUri(uri).setMediaMetadata(metadata).build()
-            val startPosition = if (mayFilter) 0 else positionMillis.coerceAtLeast(0)
+            val cachedPlaylist = if (mayFilter && positionMillis > 0) HlsPlaylistCache.get(uri, true)?.takeIf { !it.isMaster } else null
+            val startPosition = when {
+                !mayFilter -> positionMillis.coerceAtLeast(0)
+                cachedPlaylist != null -> {
+                    restoring = false
+                    (cachedPlaylist.timeline?.videoToEffective(positionMillis)?.timeMs ?: positionMillis).coerceAtLeast(0)
+                }
+                else -> 0L
+            }
             if (mayFilterHls(uri)) {
                 val prefetch = HlsSegmentPrefetch(upstream)
                 hlsPrefetch = prefetch

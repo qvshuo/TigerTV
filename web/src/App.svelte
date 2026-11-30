@@ -312,14 +312,18 @@
       const directLine = loaded.lines.findIndex(item => item.episodes.every(episode => /\.(?:m3u8|mp4)$/i.test(episode.url.split(/[?#]/, 1)[0])))
       selectedLine = Math.max(0, directLine)
       const bookmark = resume ?? (selected && getBookmark(selected.id, nextSource))
+      let targetIndex = 0
       if (bookmark) {
         const lineIndex = loaded.lines.findIndex(item => item.id === bookmark.line)
         if (lineIndex >= 0) {
           selectedLine = lineIndex
           const index = episodeIndex(loaded.lines[lineIndex].episodes, bookmark)
+          if (index >= 0) targetIndex = index
           if (resume && index >= 0) play(index)
         }
       }
+      const targetEpisode = loaded.lines[selectedLine]?.episodes[targetIndex]
+      if (targetEpisode) preheatEpisode(targetEpisode.url)
     } catch (error) {
       if (!visit.signal.aborted && attempt === detailSelection) {
         console.info('详情读取失败', nextSource.site.name, error)
@@ -338,7 +342,38 @@
     const matches = items.map((item, index) => item.name === bookmark.episode ? index : -1).filter(index => index >= 0)
     return matches.length === 1 ? matches[0] : -1
   }
+  let playerModulePromise: Promise<typeof import('./Player.svelte')> | undefined
+  const preconnectedOrigins = new Set<string>()
+  function preloadPlayer() {
+    playerModulePromise ??= import('./Player.svelte').catch(error => {
+      playerModulePromise = undefined
+      throw error
+    })
+    void playerModulePromise.catch(() => {})
+    void import('@videojs/html/media/hlsjs-video').catch(() => {})
+    void import('./hls-loader.ts').catch(() => {})
+    void import('./hls-prefetch.ts').catch(() => {})
+  }
+  function preheatEpisode(rawUrl: string) {
+    const targetUrl = webUrl(rawUrl)
+    if (!targetUrl) return
+    try {
+      const origin = new URL(targetUrl).origin
+      if (origin && origin !== location.origin && !preconnectedOrigins.has(origin) && preconnectedOrigins.size < 4) {
+        preconnectedOrigins.add(origin)
+        const link = document.createElement('link')
+        link.rel = 'preconnect'
+        link.crossOrigin = 'anonymous'
+        link.href = origin
+        document.head.appendChild(link)
+      }
+      if (/\.m3u8$/i.test(new URL(targetUrl).pathname)) {
+        void import('./hls-loader.ts').then(mod => mod.prefetchPlaylist(targetUrl, settings.filterAds)).catch(() => {})
+      }
+    } catch { }
+  }
   function open(work: Work, resume?: Recent) {
+    preloadPlayer()
     selected = work
     detailFromResults = !resume
     detail = undefined
@@ -367,10 +402,12 @@
     show('play')
     if (!Player) {
       playerLoadFailed = false
-      void import('./Player.svelte').then(module => {
+      playerModulePromise ??= import('./Player.svelte')
+      void playerModulePromise.then(module => {
         try { sessionStorage.removeItem(playerReloadKey) } catch { }
         Player = module.default
       }).catch(() => {
+        playerModulePromise = undefined
         if (navigator.onLine) {
           try {
             if (!sessionStorage.getItem(playerReloadKey)) {

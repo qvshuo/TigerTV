@@ -25,6 +25,7 @@ internal class DanmakuState(
     val busy: Boolean get() = loadingStep != null
     var error by mutableStateOf<String?>(null); private set
     private var job: Job? = null
+    private var prefetchJob: Job? = null
     private var automaticRequest = false
     private var base by mutableStateOf("")
     private var configuredClient: DanmakuClient? = null
@@ -32,11 +33,14 @@ internal class DanmakuState(
     private var generation = 0
 
     private fun cancelRequest() {
-        ++generation; job?.cancel(); job = null; automaticRequest = false; loadingStep = null
+        ++generation; job?.cancel(); job = null; prefetchJob?.cancel(); prefetchJob = null; automaticRequest = false; loadingStep = null
     }
     fun toggleEnabled() {
         enabled = !enabled
-        if (!enabled && automaticRequest) cancelRequest()
+        if (!enabled) {
+            prefetchJob?.cancel(); prefetchJob = null
+            if (automaticRequest) cancelRequest()
+        }
     }
     private fun request(message: String, step: DanmakuPhase, automatic: Boolean = false, block: suspend () -> Unit) {
         cancelRequest()
@@ -75,7 +79,7 @@ internal class DanmakuState(
         val query = keyword.trim()
         if (!useSaved) {
             request("无法加载弹幕", DanmakuPhase.Search) {
-                titles = api.search(query)
+                titles = api.search(query, fresh = true)
                 if (titles.isEmpty()) error = "未找到本集弹幕"
             }
             return
@@ -131,6 +135,18 @@ internal class DanmakuState(
             selectedTitle?.let { activeChoice = DanmakuMatch(it, episodes, episode, data) }
             rememberSelection()
             onSelected()
+        }
+    }
+    fun prefetchNext(nextEpisodeLabel: String) {
+        val api = configuredClient ?: return
+        val match = activeChoice ?: return
+        if (!enabled || nextEpisodeLabel.isBlank()) return
+        val nextSeason = danmakuSeason(match.title.title) ?: danmakuSeason(nextEpisodeLabel)
+        val nextEpisode = matchingDanmakuEpisode(match.episodes, nextEpisodeLabel, nextSeason) ?: return
+        if (nextEpisode.id == match.episode.id) return
+        prefetchJob?.cancel()
+        prefetchJob = scope.launch {
+            runCatching { api.comments(nextEpisode.id) }
         }
     }
     fun close() { cancelRequest() }

@@ -35,6 +35,7 @@
   const danmaku = danmakuSession(
     () => selection, () => danmakuServer, () => inherited?.danmakuEnabled,
     () => Boolean(dialog?.open), () => dialog?.close(),
+    () => settings.autoNext ? playbackEpisodes[selection.index + 1]?.name : undefined,
   )
   const danmakuStatus = $derived(hasVideoFrame && danmaku.enabled && !danmakuPickerOpen && !danmaku.track
     ? danmaku.status : undefined)
@@ -142,7 +143,10 @@
     let cleanupMedia = () => {}
 
     let hlsLoader: typeof import('./hls-loader.ts').playlistLoader | undefined
+    let cachedIntervals: typeof import('./hls-loader.ts').cachedRemovedIntervals | undefined
+    let prefetchPlaylistFn: typeof import('./hls-loader.ts').prefetchPlaylist | undefined
     let prefetch: typeof import('./hls-prefetch.ts').fragmentLoader | undefined
+    let warmSegmentFn: typeof import('./hls-prefetch.ts').warmSegment | undefined
     const install = () => {
       const el = hls && !nativeFallback ? document.createElement('hlsjs-video') as HlsJsVideoElement : document.createElement('video')
       media = el
@@ -152,6 +156,7 @@
       const events = new AbortController()
       let playedHere = false
       let failed = false
+      let preheatedNext = false
       function save() {
         if (!playedHere || ended || el.seeking || !Number.isFinite(el.currentTime)) return
         livePosition = originalTime(el.currentTime, removed)
@@ -159,6 +164,17 @@
           savePosition(session, livePosition, Number.isFinite(el.duration) && el.duration > 0
             ? Math.round(el.currentTime / el.duration * 100) : undefined)
           lastSaved = livePosition
+        }
+        const remaining = Number.isFinite(el.duration) && el.duration > 0 ? el.duration - el.currentTime : Infinity
+        if (!preheatedNext && settings.autoNext && !ended && remaining <= 30) {
+          preheatedNext = true
+          const nextEp = playbackEpisodes[session.index + 1]
+          const nextUrl = nextEp ? webUrl(nextEp.url) : ''
+          if (nextUrl && /\.m3u8$/i.test(new URL(nextUrl).pathname) && prefetchPlaylistFn) {
+            void prefetchPlaylistFn(nextUrl, prefs.filterAds, events.signal).then(entry => {
+              if (!events.signal.aborted && entry?.firstSegmentUrl) warmSegmentFn?.(entry.firstSegmentUrl, events.signal)
+            })
+          }
         }
       }
       flush = save
@@ -207,7 +223,9 @@
       on('loadedmetadata', () => {
         placeDanmaku()
         const resume = effectiveTime(livePosition, removed)
-        if (resume > 0 && (!Number.isFinite(el.duration) || resume < el.duration - 0.25)) el.currentTime = resume
+        if (resume > 0 && Math.abs(el.currentTime - resume) > 1.5 && (!Number.isFinite(el.duration) || resume < el.duration - 0.25)) {
+          el.currentTime = resume
+        }
         duration = Number.isFinite(el.duration) ? el.duration : 0
         el.playbackRate = speed
         if (!attemptedPlay) void el.play().catch(() => {})
@@ -292,13 +310,17 @@
             removed = intervals
             if (changed) wakeDanmaku(true)
           }
-        })
-        if (filtering) el.addEventListener('loadedmetadata', () => {
+        }, prefs.filterAds)
+        if (filtering && prefs.filterAds) el.addEventListener('loadedmetadata', () => {
           if (el.engine) events.signal.addEventListener('abort', filtering.bind(el.engine), { once: true })
         }, { once: true, signal: events.signal })
+        const initialRemoved = (prefs.filterAds ? cachedIntervals?.(url, true) : undefined) ?? []
+        if (initialRemoved.length) removed = initialRemoved
+        const startPosition = livePosition > 0 ? effectiveTime(livePosition, initialRemoved) : -1
         el.source = {
           src: url, type: 'application/vnd.apple.mpegurl', preferPlayback: 'mse',
           engine: { hlsJs: {
+            startPosition,
             pLoader: filtering?.pLoader,
             fLoader: prefetch?.(() => el.engine, el, events.signal),
           } },
@@ -308,14 +330,23 @@
     if (hls) {
       void Promise.all([
         import('@videojs/html/media/hlsjs-video'),
-        prefs.filterAds ? import('./hls-loader.ts') : null,
+        import('./hls-loader.ts'),
         import('./hls-prefetch.ts'),
       ])
-        .then(([, adapter, fragments]) => {
+        .then(async ([, loaderMod, fragments]) => {
           if (!active) return
-          hlsLoader = adapter?.playlistLoader
+          hlsLoader = loaderMod.playlistLoader
+          cachedIntervals = loaderMod.cachedRemovedIntervals
+          prefetchPlaylistFn = loaderMod.prefetchPlaylist
           prefetch = fragments.fragmentLoader
-          install()
+          warmSegmentFn = fragments.warmSegment
+          if (livePosition > 0 && prefs.filterAds && !loaderMod.cachedRemovedIntervals(url, true)) {
+            await Promise.race([
+              loaderMod.prefetchPlaylist(url, true),
+              new Promise(resolve => window.setTimeout(resolve, 2000)),
+            ])
+          }
+          if (active) install()
         })
         .catch(() => {
           if (!active) return

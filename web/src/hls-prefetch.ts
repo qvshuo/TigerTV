@@ -48,14 +48,37 @@ function wholeFragment(frag: Fragment | undefined): frag is Fragment & { sn: num
     (!frag.encrypted || frag.decryptdata?.method === 'AES-128') && /^https?:\/\//i.test(frag.url)
 }
 
+type WarmedSegment = {
+  controller: AbortController
+  progress: Progress
+  result: Promise<{ data: ArrayBuffer; url: string; end: number } | undefined>
+  expiresAt: number
+}
+const warmedSegments = new Map<string, WarmedSegment>()
+
+export function warmSegment(url: string, signal?: AbortSignal) {
+  if (!/^https?:\/\//i.test(url)) return
+  const existing = warmedSegments.get(url)
+  if (existing && existing.expiresAt > Date.now()) return
+  for (const [, entry] of warmedSegments) entry.controller.abort()
+  warmedSegments.clear()
+  const controller = new AbortController()
+  const onAbort = () => controller.abort()
+  signal?.addEventListener('abort', onAbort, { once: true })
+  const progress: Progress = { start: performance.now(), first: 0, loaded: 0, total: 0 }
+  const result = download(url, controller, progress).finally(() => signal?.removeEventListener('abort', onAbort))
+  warmedSegments.set(url, { controller, progress, result, expiresAt: Date.now() + 60_000 })
+}
+
 export function fragmentLoader(engine: () => Hls | null, media: EventTarget, signal: AbortSignal) {
   const Base = Hls.DefaultConfig.loader as NonNullable<HlsConfig['fLoader']>
   type Prefetch = { url: string; level: number; sn: number; controller: AbortController; progress: Progress; result: ReturnType<typeof download> }
-  let pending: Prefetch | undefined
+  const pending = new Map<string, Prefetch>()
   let inFlight = 0
+  const keyOf = (level: number, sn: number, url: string) => `${level}:${sn}:${url}`
   function cancelPending() {
-    pending?.controller.abort()
-    pending = undefined
+    for (const entry of pending.values()) entry.controller.abort()
+    pending.clear()
   }
   media.addEventListener('seeking', cancelPending, { signal })
   signal.addEventListener('abort', cancelPending, { once: true })
@@ -71,17 +94,30 @@ export function fragmentLoader(engine: () => Hls | null, media: EventTarget, sig
         cancelPending()
         return super.load(context, config, callbacks)
       }
-      const cached = pending?.sn === frag.sn && pending.level === frag.level && pending.url === context.url ? pending : undefined
-      if (cached) pending = undefined
-      else cancelPending()
+      const key = keyOf(frag.level, frag.sn, context.url)
+      let cached: { controller: AbortController; progress: Progress; result: ReturnType<typeof download> } | undefined = pending.get(key)
+      if (cached) {
+        pending.delete(key)
+      } else {
+        cancelPending()
+        const warmed = warmedSegments.get(context.url)
+        if (warmed) {
+          warmedSegments.delete(context.url)
+          if (warmed.expiresAt > Date.now()) cached = warmed
+          else warmed.controller.abort()
+        }
+      }
 
-      const next = details.fragments[frag.sn - details.startSN + 1]
-      if (wholeFragment(next) && next.url !== context.url && inFlight < (cached ? 2 : 1)) {
+      for (const offset of [1, 2]) {
+        const next = details.fragments[frag.sn - details.startSN + offset]
+        if (!wholeFragment(next) || next.url === context.url) continue
+        const nextKey = keyOf(frag.level, next.sn, next.url)
+        if (pending.has(nextKey) || pending.size >= 2 || inFlight >= (cached ? 3 : 2)) continue
         const controller = new AbortController()
         const progress: Progress = { start: performance.now(), first: 0, loaded: 0, total: 0 }
         inFlight++
         const result = download(next.url, controller, progress).finally(() => inFlight--)
-        pending = { url: next.url, sn: next.sn, level: frag.level, controller, progress, result }
+        pending.set(nextKey, { url: next.url, sn: next.sn, level: frag.level, controller, progress, result })
       }
       if (!cached) return super.load(context, config, callbacks)
 
