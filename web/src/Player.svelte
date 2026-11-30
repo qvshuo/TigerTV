@@ -1,10 +1,8 @@
 <script lang="ts">
   import { untrack } from 'svelte'
   import danmakuRules from '../../shared/danmaku-selection.json' with { type: 'json' }
-  import '@videojs/html/video/player'
-  import type { VideoPlayerElement } from '@videojs/html/video'
   import './player-skin.ts'
-  import type { TigerVideoSkin } from './player-skin.ts'
+  import type { TigerVideoPlayer, TigerVideoSkin } from './player-skin.ts'
   import '@videojs/html/i18n'
   import '@videojs/html/i18n/locales/zh-CN/register'
   import type { HlsJsVideoElement } from '@videojs/html/media/hlsjs-video'
@@ -21,7 +19,7 @@
       onDanmakuSettings: () => void; onSelectEpisode: (index: number, options?: PlaybackOptions) => void;
       inherited?: PlaybackOptions } = $props()
   let container = $state<TigerVideoSkin>()
-  let player = $state<VideoPlayerElement>()
+  let player = $state<TigerVideoPlayer>()
   let danmakuLayer = $state<HTMLDivElement>()
   let danmakuFontSize = 0
   let canvas = $state<HTMLCanvasElement>()
@@ -74,6 +72,9 @@
   function exit(action: () => void) {
     flush()
     media?.pause()
+    if (player?.store?.isFullscreen && !document.fullscreenElement) {
+      void player.store.exitFullscreen().catch(() => {})
+    }
     action()
   }
   function showPicker(trigger: HTMLButtonElement, picker?: HTMLDialogElement) {
@@ -197,6 +198,7 @@
       layout.observe(el)
       layout.observe(mount)
       on('resize', placeDanmaku)
+      window.visualViewport?.addEventListener('resize', placeDanmaku, { signal: events.signal })
       for (const event of ['waiting', 'seeking']) on(event, () => { buffering = true; wakeDanmaku(event === 'seeking') })
       on('playing', () => { buffering = false; wakeDanmaku() })
       on('seeked', () => { buffering = el.readyState < 3; wakeDanmaku(true) })
@@ -378,14 +380,14 @@
 <div class="mb-5 flex flex-wrap items-center gap-3">
   <button class="quiet" onclick={() => exit(onBack)}>← 返回</button>
 </div>
-<media-i18n lang="zh-CN"><video-player bind:this={player}>
+<media-i18n lang="zh-CN"><tiger-video-player bind:this={player}>
   <tiger-video-skin bind:this={container} class="video-surface" onkeydowncapture={seekSliderShortcut}>
     <div class="danmaku-layer" bind:this={danmakuLayer}>
       <canvas bind:this={canvas} class="danmaku" aria-hidden="true"></canvas>
       <p class="sr-only" role="status">{danmakuStatus?.message ?? ''}</p>
     </div>
   </tiger-video-skin>
-</video-player></media-i18n>
+</tiger-video-player></media-i18n>
 
 <div class="player-meta">
   <div>

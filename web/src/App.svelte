@@ -344,6 +344,8 @@
     show('detail')
     if (choice) void loadDetail(choice, resume)
   }
+  const playerReloadKey = 'tigertv:player-reload'
+
   function play(index: number, options?: PlaybackOptions) {
     const currentLine = detail?.lines[selectedLine]
     const nextEpisode = currentLine?.episodes[index]
@@ -355,7 +357,21 @@
     show('play')
     if (!Player) {
       playerLoadFailed = false
-      void import('./Player.svelte').then(module => { Player = module.default }).catch(() => { playerLoadFailed = true })
+      void import('./Player.svelte').then(module => {
+        try { sessionStorage.removeItem(playerReloadKey) } catch { }
+        Player = module.default
+      }).catch(() => {
+        if (navigator.onLine) {
+          try {
+            if (!sessionStorage.getItem(playerReloadKey)) {
+              sessionStorage.setItem(playerReloadKey, '1')
+              location.reload()
+              return
+            }
+          } catch { }
+        }
+        playerLoadFailed = true
+      })
     }
   }
   function editSetting(key: typeof playbackSettings[number][0], value: boolean) {
@@ -561,7 +577,10 @@
         onBack={() => back('detail')} onDanmakuSettings={openDanmakuSettings} onSelectEpisode={play} />
     {:else if playerLoadFailed}
       <p role="alert">播放器加载失败</p>
-      <button class="quiet mt-4" onclick={() => back('detail')}>← 返回</button>
+      <div class="mt-4 flex flex-wrap gap-2">
+        <button class="primary" onclick={() => location.reload()}>刷新页面</button>
+        <button class="quiet" onclick={() => back('detail')}>← 返回</button>
+      </div>
     {:else}<div class="video-surface" aria-busy="true"></div>{/if}
   {:else if page === 'settings'}
     <div class="settings-page">

@@ -58,10 +58,18 @@ const name = prefix + '${revision}';
 const shell = new URL('index.html', self.registration.scope).href;
 const files = ${JSON.stringify(files)}.map(path => new URL(path, self.registration.scope).href);
 self.addEventListener('install', event => {
-  event.waitUntil(caches.open(name).then(cache => cache.addAll(files.map(url => new Request(url, { cache: 'reload' })))));
+  event.waitUntil(
+    caches.open(name)
+      .then(cache => cache.addAll(files.map(url => new Request(url, { cache: 'reload' }))))
+      .then(() => self.skipWaiting())
+  );
 });
 self.addEventListener('activate', event => {
-  event.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(key => key.startsWith(prefix) && key !== name).map(key => caches.delete(key)))));
+  event.waitUntil(
+    caches.keys()
+      .then(keys => Promise.all(keys.filter(key => key.startsWith(prefix) && key !== name).map(key => caches.delete(key))))
+      .then(() => self.clients.claim())
+  );
 });
 self.addEventListener('fetch', event => {
   const { request } = event;
@@ -70,7 +78,18 @@ self.addEventListener('fetch', event => {
   const scope = new URL(self.registration.scope);
   if (url.origin !== scope.origin) return;
   if (request.mode === 'navigate' && (url.pathname === scope.pathname || request.url === shell)) {
-    event.respondWith(caches.open(name).then(cache => cache.match(shell)).then(response => response || fetch(request)));
+    event.respondWith(
+      fetch(request).then(response => {
+        if (response.ok) {
+          const copy = response.clone();
+          void caches.open(name).then(cache => cache.put(shell, copy));
+        }
+        return response;
+      }).catch(error => caches.open(name).then(cache => cache.match(shell)).then(cached => {
+        if (cached) return cached;
+        throw error;
+      }))
+    );
   } else if (files.includes(request.url)) {
     event.respondWith(caches.open(name).then(cache => cache.match(request)).then(response => response || fetch(request)));
   }
