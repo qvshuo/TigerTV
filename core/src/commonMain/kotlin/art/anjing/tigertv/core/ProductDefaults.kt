@@ -9,6 +9,9 @@ data class ProductDefaults(
     val filterAds: Boolean,
     val danmakuEnabled: Boolean,
     val searchHistoryLimit: Int,
+    val hlsPrefetchSegments: Int,
+    val hlsPrefetchConcurrency: Int,
+    val forwardBufferSeconds: Int,
 )
 
-val productDefaults = wireJson.decodeFromString<ProductDefaults>(productDefaultsJson)
+val productDefaults by lazy { wireJson.decodeFromString<ProductDefaults>(productDefaultsJson) }

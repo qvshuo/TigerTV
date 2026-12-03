@@ -4,13 +4,13 @@
 
 | 模块 | 职责与依赖 |
 |---|---|
-| `core/` | Kotlin Domain 保存领域模型。Core 使用 Domain 实现来源、搜索、匹配及业务策略，CoreService 提供公共入口。HistoryStore 拥有搜索历史、书签和播放进度的持久化。搜索、配置、热门推荐和封面缓存各按自己的生命周期管理。 |
-| `AndroidTV/` | Compose TV 和 Media3 依赖 Core。ViewModel 拥有导航关联的搜索、选中项及播放状态，DetailRequests 拥有详情缓存和在途请求，DanmakuState 拥有每次播放的弹幕会话。 |
+| `core/` | Kotlin Domain 保存领域模型。Core 使用 Domain 实现来源、搜索、匹配及业务策略，CoreService 提供公共入口。HistoryStore 拥有搜索历史、书签和播放进度，目录查询独立于用户记录。搜索、配置、热门推荐和封面缓存各按自己的生命周期管理。 |
+| `AndroidTV/` | Compose TV 和 Media3 依赖 Core。ViewModel 拥有当前搜索、详情选择及播放入口，DetailRequests 拥有详情缓存和在途请求，DanmakuState 拥有每次播放的弹幕会话。 |
 | `cli/` | Kotlin/Native 搜索、详情和日志命令，依赖 Core。 |
-| `web/` | Svelte/PWA 页面拥有导航、选中项与搜索状态，详情会话拥有缓存及请求。播放器拥有媒体和时钟，弹幕会话拥有请求、轨道和选择，storage 持久化用户状态。Bun Gateway 提供静态 Web、白名单元数据及可选的白名单只读弹幕代理，媒体直连。 |
+| `web/` | 浏览器历史记录导航身份和返回焦点，搜索会话拥有结果和来源进度，详情会话拥有选择及请求。播放器拥有媒体和时钟，弹幕会话拥有请求、轨道和选择，storage 持久化用户状态。Bun Gateway 提供静态 Web、白名单元数据及可选的白名单只读弹幕代理，媒体直连。 |
 | `shared/` | 手动维护的来源配置，以及分类、默认值、HLS、弹幕及超时的权威 JSON 定义。数据行为见[跨端契约](contract.md)及[夹具](fixtures/)。 |
 
-活跃产品为 Android TV、Web/PWA 和 CLI。桌面和移动端使用 Web/PWA。macOS SwiftUI 和专属 bridge 已归档至 `archive/macos/`。CLI 支持 macOS arm64 和 Linux x86_64、arm64。
+活跃产品为 Android TV、Web/PWA 和 CLI。桌面和移动端使用 Web/PWA。CLI 支持 macOS arm64 和 Linux x86_64、arm64。
 
 ## CLI 使用
 
@@ -27,11 +27,11 @@ tigertv --config shared/LunaTV-config.json search '两京十五日'
 tigertv logs
 ```
 
-无参数与 `--help` 显示同一份帮助。`fetch` 使用搜索结果中的完整来源名和 `vod_id`。搜索和详情输出 JSON，详情保留播放和下载线路。
+无参数与 `--help` 显示同一份帮助。`fetch --site-key` 使用搜索结果中的 `site_key`，`--video-id` 使用 `vod_id`。完整站名唯一时也可用 `--site`。搜索和详情输出 JSON，详情保留播放和下载线路。CLI 使用当前用户的缓存和状态目录，Linux 支持 `XDG_CACHE_HOME` 和 `XDG_STATE_HOME`。
 
 ## 来源维护
 
-来源配置的启用条件见[跨端契约](contract.md#来源与搜索)。直接编辑 [LunaTV-config.json](../shared/LunaTV-config.json)，修改后检查 API 和详情返回的播放线路。历史检查记录见[默认来源检查](../experiments/source-config/validation-2026-11-28.md)。
+来源配置的启用条件见[跨端契约](contract.md#来源与搜索)。直接编辑 [LunaTV-config.json](../shared/LunaTV-config.json)，修改后检查 API 和详情返回的播放线路。
 
 Web 镜像打包这份文件，修改默认名单后重新构建镜像。CLI 指定 `--config` 时读取本地文件；Core 的远程加载与缓存行为见[跨端契约](contract.md#来源与搜索)。
 

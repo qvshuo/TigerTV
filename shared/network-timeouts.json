@@ -2,5 +2,7 @@
   "catalogRequestMs": 20000,
   "searchSiteMs": 60000,
   "recommendationRequestMs": 8000,
-  "configRequestMs": 10000
+  "configRequestMs": 10000,
+  "searchConcurrency": 12,
+  "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15"
 }

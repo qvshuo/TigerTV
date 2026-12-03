@@ -3,32 +3,36 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import Hls from 'hls.js'
 import { integer, parseConfig, parseJson, parseLines, webUrl, workId } from '../src/api.ts'
-import { hlsVideoVariants, playlistLoader } from '../src/hls-loader.ts'
+import { hlsVideoVariants, playlistLoader, rateAwareAbr } from '../src/hls-loader.ts'
 import { fragmentLoader } from '../src/hls-prefetch.ts'
 import { filterPlaylist, effectiveTime, originalTime } from '../src/hls.ts'
 import { autoMatch, shouldUpgrade } from '../src/danmaku/selection.ts'
 import { DanmakuClient } from '../src/danmaku/client.ts'
 import { drawComments, fitsDanmaku } from '../src/danmaku/canvas.ts'
 import { matchingEpisode, titleCandidates, titleRank } from '../src/danmaku/matching.ts'
-import { getBookmark, getPosition, getRecent, getSettings, getSpeed, getVolume, recordStarted, savePosition, saveSpeed, saveVolume, write } from '../src/storage.ts'
+import { getBookmark, getDanmakuChoice, getPosition, getRecent, getSavedDanmakuEnabled, getSettings, getSpeed, getVolume, recordStarted, saveDanmakuChoice, saveDanmakuEnabled, savePosition, saveSpeed, saveVolume } from '../src/storage.ts'
 
 const fixture = name => readFileSync(new URL(`../../docs/fixtures/${name}.sample.json`, import.meta.url), 'utf8')
 const json = name => JSON.parse(fixture(name))
 
-test('an adopted HLS prefetch reports live progress and can restart on the stock loader', async () => {
-  const fragments = [0, 1].map(sn => ({
-    sn, level: 0, type: 'main', byteRange: [], url: `https://fixtures.example/${sn}.ts`,
+test.each([0.5, 1, 2])('%sx HLS uses the same prefetch window and can restart on the stock loader', async rate => {
+  const fragments = Array.from({ length: 10 }, (_, sn) => ({
+    sn, level: 0, type: 'main', byteRange: [], url: `https://fixtures.example/${sn}.m4s`,
+    initSegment: { sn: 'initSegment' },
   }))
   const lifecycle = new AbortController()
   const Loader = fragmentLoader(
     () => ({ levels: [{ details: { live: false, startSN: 0, fragments } }] }),
-    new EventTarget(), lifecycle.signal,
+    Object.assign(new EventTarget(), { playbackRate: rate }), lifecycle.signal,
   )
   let body
   let reads = 0
   const requested = Promise.withResolvers()
   const consumed = Promise.withResolvers()
-  const transport = spyOn(globalThis, 'fetch').mockImplementation((_url, options) => {
+  const downloads = []
+  const transport = spyOn(globalThis, 'fetch').mockImplementation((url, options) => {
+    downloads.push(url)
+    if (url !== fragments[1].url) return Promise.resolve(new Response(new Uint8Array(1)))
     const stream = new ReadableStream({
       start(controller) {
         body = controller
@@ -51,7 +55,11 @@ test('an adopted HLS prefetch reports live progress and can restart on the stock
     const context = frag => ({ frag, url: frag.url, part: null })
     const active = new Loader(Hls.DefaultConfig)
     new Loader(Hls.DefaultConfig).load(context(fragments[0]), {}, {})
+    assert.deepEqual(downloads, fragments.slice(1, 6).map(frag => frag.url))
     active.load(context(fragments[1]), {}, {})
+    assert.deepEqual(downloads, fragments.slice(1, 7).map(frag => frag.url))
+    assert.equal(rateAwareAbr(2).abrBandWidthFactor * 2, rateAwareAbr(1).abrBandWidthFactor)
+    assert.equal(rateAwareAbr(2).abrBandWidthUpFactor * 2, rateAwareAbr(1).abrBandWidthUpFactor)
     assert.ok(active.stats.loading.start > 0)
     await requested.promise
     body.enqueue(new Uint8Array(8))
@@ -84,13 +92,12 @@ test('MacCMS input, first-arrival identity, preserved parameters and playback gr
     { id: '1', name: 'B', episodes: [{ name: '第二集', url: 'https://example.test/a?q=$1' }] },
   ])
   const config = parseConfig({ api_site: {
-    a: { name: '🎬A', api: 'https://a.example' },
-    b: { name: '🎬B', api: 'https://a.example' },
-    c: { name: '🎬C', api: 'https://c.example', _comment: null },
+    a: { name: '🎬A', recommendation: 'ad_filter_verified' },
+    b: { name: '🎬A' },
   } })
-  assert.deepEqual(config, [{ name: '🎬A', api: 'https://a.example', gateway: 'a' }])
-  assert.deepEqual(parseConfig(json('config')).map(({ name, recommendation }) => [name, recommendation]), [
-    ['🎬-爱奇艺-', 'ad_filter_verified'], ['🎬金鹰点播', undefined], ['🎬抽样来源', 'no_gambling_in_samples'],
+  assert.deepEqual(config, [
+    { name: '🎬A', gateway: 'a', recommendation: 'ad_filter_verified', ambiguousName: true },
+    { name: '🎬A', gateway: 'b', ambiguousName: true },
   ])
   assert.equal(webUrl('https://media.example/剧集%2F/第一集.m3u8?token=猫+2'),
     'https://media.example/%E5%89%A7%E9%9B%86%2F/%E7%AC%AC%E4%B8%80%E9%9B%86.m3u8?token=%E7%8C%AB+2')
@@ -147,7 +154,7 @@ test('only a known unfilterable video variant clears the active HLS intervals', 
     const { pLoader: Loader, bind } = playlistLoader(intervals => published.push(intervals))
     function load(type, path) {
       let data
-      new Loader(Hls.DefaultConfig).load({ type, url: base + path }, {}, {
+      new Loader(Hls.DefaultConfig).load({ type, url: base + path }, { loadPolicy: Hls.DefaultConfig.manifestLoadPolicy.default }, {
         onSuccess(response) { data = response.data },
       })
       return data
@@ -324,7 +331,15 @@ test('automatic danmaku uses a same-date fallback while the preferred track is p
   assert.deepEqual(received, [fallback])
 })
 
-test('duplicate episode labels and source IDs keep separate positions', () => {
+test('duplicate episode labels, separate positions and hashed danmaku server keys', () => {
+  const store = new Map()
+  globalThis.localStorage = {
+    get length() { return store.size },
+    key: index => [...store.keys()][index] ?? null,
+    getItem: key => store.get(key) ?? null,
+    setItem: (key, value) => store.set(key, value),
+    removeItem: key => store.delete(key),
+  }
   const source = { id: 1, site: { name: 'same site' } }
   const selection = { work: { id: 'duplicate-test' }, source, line: 'first', episode: 'Episode', index: 0 }
   const anotherIndex = { ...selection, index: 1 }
@@ -335,6 +350,17 @@ test('duplicate episode labels and source IDs keep separate positions', () => {
   savePosition(anotherSource, 30)
   savePosition(otherLine, 40)
   assert.deepEqual([selection, anotherIndex, anotherSource, otherLine].map(getPosition), [10, 20, 30, 40])
+
+  assert.equal(getSavedDanmakuEnabled(selection), undefined)
+  saveDanmakuEnabled(selection, false)
+  assert.equal(getSavedDanmakuEnabled(selection), false)
+  assert.equal(getSavedDanmakuEnabled(anotherIndex), undefined)
+  saveDanmakuChoice(selection, 'https://danmu.example.com/secret-token', { title: 42, id: 99 })
+  assert.equal(getDanmakuChoice(selection, 'https://danmu.example.com/secret-token').title, 42)
+  for (const key of store.keys()) {
+    assert.equal(key.includes('secret-token'), false)
+    assert.equal(key.includes('danmu.example.com'), false)
+  }
 })
 
 test('lane collision checks entry and catch-up, and a seek redraws the active window', () => {

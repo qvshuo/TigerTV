@@ -1,11 +1,11 @@
 package art.anjing.tigertv.ui.player
 
-import art.anjing.tigertv.BuildConfig
-import art.anjing.tigertv.core.productDefaults
-
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.core.content.edit
+import art.anjing.tigertv.BuildConfig
 import art.anjing.tigertv.core.DanmakuChoice
+import art.anjing.tigertv.core.productDefaults
 import art.anjing.tigertv.ui.viewmodel.TigerTVViewModel.PlaybackSession
 import kotlinx.serialization.json.Json
 
@@ -19,7 +19,6 @@ internal fun danmakuPreferenceKey(server: String, workId: String, site: String, 
         .digest(value.toByteArray()).joinToString("") { "%02x".format(it) }
 }
 
-
 internal class DanmakuPreferences(context: Context) {
     private val store = context.applicationContext.getSharedPreferences("danmaku", Context.MODE_PRIVATE)
 
@@ -28,7 +27,7 @@ internal class DanmakuPreferences(context: Context) {
 
     var customServer: String
         get() = store.getString("server", "").orEmpty()
-        set(value) { store.edit().putString("server", value).apply() }
+        set(value) { store.edit { putString("server", value) } }
 
     val server: String
         get() = customServer.ifBlank { DEFAULT_DANMAKU_SERVER }
@@ -50,31 +49,39 @@ internal class DanmakuPreferences(context: Context) {
         private val line = session?.line.orEmpty()
         private val name = session?.episode.orEmpty()
         private val index = session?.index.toString()
-        private val enabledKey = enabledKey(sourceKey, line, name, index)
+        private val enabledKey = "enabled:" + listOf(workId, sourceKey, line, name, index)
+            .joinToString("") { "${it.length}:$it" }
 
-        private fun enabledKey(vararg identity: String) = "enabled:" +
-            (listOf(workId) + identity).joinToString("") { "${it.length}:$it" }
+        fun hasSavedEnabled(): Boolean = store.contains(enabledKey)
 
         var enabled: Boolean
             get() = store.getBoolean(enabledKey, productDefaults.danmakuEnabled)
-            set(value) { store.edit().putBoolean(enabledKey, value).apply() }
+            set(value) { store.edit { putBoolean(enabledKey, value) } }
 
         private fun titleKey(server: String) = danmakuPreferenceKey(server, workId, sourceKey)
         private fun episodeKey(server: String) = danmakuPreferenceKey(server, workId, sourceKey, line, name, index)
 
         fun rememberTitle(server: String, id: Long) {
-            store.edit().putLong(titleKey(server), id).apply()
+            store.edit { putLong(titleKey(server), id) }
         }
 
         fun preferredTitle(server: String): Long? =
             store.getLong(titleKey(server), -1).takeIf { it > 0 }
 
         fun rememberEpisode(server: String, choice: DanmakuChoice) {
-            store.edit().putString(episodeKey(server), Json.encodeToString(choice)).apply()
+            store.edit { putString(episodeKey(server), Json.encodeToString(choice)) }
         }
 
-        fun preferredEpisode(server: String): DanmakuChoice? =
-            store.getString(episodeKey(server), null)
-                ?.let { runCatching { Json.decodeFromString<DanmakuChoice>(it) }.getOrNull() }
+        fun preferredEpisode(server: String): DanmakuChoice? {
+            val saved = store.getString(episodeKey(server), null) ?: return null
+            return runCatching { Json.decodeFromString<DanmakuChoice>(saved) }.getOrNull()
+        }
+    }
+
+    companion object {
+        @Volatile private var instance: DanmakuPreferences? = null
+        fun of(context: Context): DanmakuPreferences = instance ?: synchronized(this) {
+            instance ?: DanmakuPreferences(context).also { instance = it }
+        }
     }
 }

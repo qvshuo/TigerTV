@@ -15,7 +15,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.coroutineContext
 
 const val MAX_RESPONSE_SIZE = 10 * 1024 * 1024
-const val USER_AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15"
+private val redirectStatuses = setOf(301, 302, 303, 307, 308)
 
 fun configureClient(client: HttpClient) = client.config {
     followRedirects = false
@@ -24,9 +24,15 @@ fun configureClient(client: HttpClient) = client.config {
 
 @Serializable
 internal data class NetworkTimeouts(
-    val catalogRequestMs: Long, val searchSiteMs: Long, val recommendationRequestMs: Long, val configRequestMs: Long,
+    val catalogRequestMs: Long,
+    val searchSiteMs: Long,
+    val recommendationRequestMs: Long,
+    val configRequestMs: Long,
+    val searchConcurrency: Int,
+    val userAgent: String,
 )
 internal val networkTimeouts by lazy { Json.decodeFromString<NetworkTimeouts>(networkTimeoutsJson) }
+val USER_AGENT: String get() = networkTimeouts.userAgent
 
 class Network(private val client: HttpClient) {
     suspend fun get(
@@ -35,27 +41,33 @@ class Network(private val client: HttpClient) {
     ): String = withTimeoutOrNull(timeoutMillis) {
         val socketDeadline = socketTimeoutMillis
         val connectDeadline = minOf(5_000, timeoutMillis)
-        var current = normalizeUrl(url)
+        val initial = normalizeUrl(url)
+        val initialOrigin = originKey(initial)
+        var current = initial
         repeat(11) { hop ->
             var redirect: String? = null
+            val sendExtra = extraHeaders.isNotEmpty() && originKey(current) == initialOrigin
             val result = client.prepareRequest(current) {
                 header(HttpHeaders.UserAgent, USER_AGENT)
-                extraHeaders.forEach { (name, value) -> header(name, value) }
+                if (sendExtra) extraHeaders.forEach { (name, value) -> header(name, value) }
                 timeout {
                     requestTimeoutMillis = timeoutMillis
                     connectTimeoutMillis = connectDeadline
                     this.socketTimeoutMillis = socketDeadline
                 }
             }.execute { response ->
-                if (response.status.value in listOf(301, 302, 303, 307, 308)) {
+                if (response.status.value in redirectStatuses) {
                     redirect = resolveUrl(current, response.headers[HttpHeaders.Location] ?: error("Missing redirect location"))
                     check(hop < 10) { "Too many redirects" }
                     null
                 } else {
                     check(response.status.isSuccess()) { "HTTP ${response.status.value}" }
-                    check((response.headers[HttpHeaders.ContentLength]?.toLongOrNull() ?: 0) <= MAX_RESPONSE_SIZE) { "Response exceeds 10 MiB limit" }
+                    val contentLength = response.headers[HttpHeaders.ContentLength]?.toLongOrNull()
+                    check((contentLength ?: 0L) <= MAX_RESPONSE_SIZE) { "Response exceeds 10 MiB limit" }
+                    if (contentLength == 0L) return@execute ""
+                    val initialCapacity = contentLength?.takeIf { it > 0L }?.toInt()?.plus(1)?.coerceAtMost(MAX_RESPONSE_SIZE + 1) ?: 8192
                     val channel = response.bodyAsChannel()
-                    var bytes = ByteArray(8192)
+                    var bytes = ByteArray(initialCapacity)
                     var size = 0
                     while (true) {
                         coroutineContext.ensureActive()
@@ -75,20 +87,37 @@ class Network(private val client: HttpClient) {
     } ?: error("Request exceeded ${timeoutMillis}ms")
 }
 
-/** Encode Unicode only; preserve existing escapes, plus signs and URL delimiters. */
-fun normalizeUrl(raw: String): String = buildString {
-    for (byte in raw.trim().encodeToByteArray()) {
-        val value = byte.toInt() and 255
-        if (value < 128) append(value.toChar())
-        else { append('%'); append("0123456789ABCDEF"[value shr 4]); append("0123456789ABCDEF"[value and 15]) }
+private fun originKey(url: String): String = runCatching {
+    val parsed = Url(url)
+    "${parsed.protocol.name}://${parsed.host.lowercase()}:${parsed.port}"
+}.getOrDefault("")
+
+/** Encode Unicode, spaces, and control characters; preserve existing escapes, plus signs and URL delimiters. */
+fun normalizeUrl(raw: String): String {
+    val trimmed = raw.trim()
+    var asciiOnly = true
+    for (i in 0 until trimmed.length) {
+        if (trimmed[i].code !in 33..126) {
+            asciiOnly = false
+            break
+        }
+    }
+    if (asciiOnly) return trimmed
+    return buildString(trimmed.length + 16) {
+        for (byte in trimmed.encodeToByteArray()) {
+            val value = byte.toInt() and 255
+            if (value in 33..126) append(value.toChar())
+            else { append('%'); append("0123456789ABCDEF"[value shr 4]); append("0123456789ABCDEF"[value and 15]) }
+        }
     }
 }
 
-fun apiUrl(api: String, parameters: Map<String, String>): String {
+internal fun apiUrl(api: String, parameters: Map<String, String>, depth: Int = 0): String {
+    check(depth < 8) { "代理层级过深" }
     val builder = URLBuilder(normalizeUrl(api))
     val nested = builder.parameters["url"]
     if (nested != null && (nested.startsWith("http://") || nested.startsWith("https://"))) {
-        builder.parameters["url"] = apiUrl(nested, parameters)
+        builder.parameters["url"] = apiUrl(nested, parameters, depth + 1)
     } else {
         listOf("ac", "wd", "ids", "pg", "pagesize").forEach { builder.parameters.remove(it) }
         parameters.forEach { (key, value) -> builder.parameters[key] = value }
@@ -96,6 +125,6 @@ fun apiUrl(api: String, parameters: Map<String, String>): String {
     return builder.buildString()
 }
 
-fun resolveUrl(base: String, relative: String): String = URLBuilder(normalizeUrl(base)).apply {
+internal fun resolveUrl(base: String, relative: String): String = URLBuilder(normalizeUrl(base)).apply {
     takeFrom(normalizeUrl(relative))
 }.buildString()

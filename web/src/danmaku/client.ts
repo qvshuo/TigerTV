@@ -1,6 +1,7 @@
+import { dedupeRequest } from '../lib/in-flight.ts'
 import selectionRules from '../../../shared/danmaku-selection.json' with { type: 'json' }
 import { getJson, object, scalar } from '../api.ts'
-import { cachedEpisodes, cachedSearch, cachedTrack, dedupeRequest, putEpisodes, putSearch, putTrackMemory, readStoredTrack, writeStoredTrack } from './cache.ts'
+import { cachedEpisodes, cachedSearch, cachedTrack, putEpisodes, putSearch, putTrackMemory, readStoredTrack, writeStoredTrack } from './cache.ts'
 import { season } from './matching.ts'
 
 export type Title = { id: number; title: string; source: string }

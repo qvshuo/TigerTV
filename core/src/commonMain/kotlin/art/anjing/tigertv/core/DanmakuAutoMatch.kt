@@ -1,6 +1,7 @@
 package art.anjing.tigertv.core
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -44,6 +45,12 @@ suspend fun DanmakuClient.autoMatch(
         var budget = selectionRules.requestBudget
         var lastError: Exception? = null
         var blocked = false
+        suspend fun takeBudget(allowWhenBlocked: Boolean = false): Boolean = stateLock.withLock {
+            if (budget <= 0 || (!allowWhenBlocked && blocked)) return@withLock false
+            budget--
+            true
+        }
+        suspend fun canContinue(): Boolean = stateLock.withLock { budget > 0 && !blocked }
         suspend fun <T> attempt(call: suspend () -> T): T? = try {
             call()
         } catch (error: CancellationException) {
@@ -57,19 +64,18 @@ suspend fun DanmakuClient.autoMatch(
         }
         val season = danmakuSeason(query) ?: danmakuSeason(episodeLabel)
         suspend fun resolve(title: DanmakuTitle): EpisodeMatch? {
-            if (budget <= 0 || blocked) return null
-            budget--
+            if (!takeBudget()) return null
             onPhase(DanmakuPhase.Episodes)
             val episodes = attempt { episodes(title.id) } ?: return null
             val episode = matchingDanmakuEpisode(episodes, episodeLabel, season) ?: return null
             return EpisodeMatch(title, episodes, episode)
         }
         suspend fun readTrack(id: Long): DanmakuTrack? =
-            attempt { comments(id) }?.takeIf { track -> track.comments.any { it.mode == 1 } }
+            attempt { comments(id) }?.takeIf { it.comments.isNotEmpty() }
 
         if (savedEpisode != null) {
             val (title, episode) = savedEpisode
-            budget--
+            takeBudget()
             onPhase(DanmakuPhase.Track)
             val track = readTrack(episode.id)
             if (track != null) {
@@ -80,8 +86,7 @@ suspend fun DanmakuClient.autoMatch(
         }
         if (savedTitle != null) {
             val match = resolve(DanmakuTitle(savedTitle, query, ""))
-            if (match != null && budget > 0 && !blocked) {
-                budget--
+            if (match != null && takeBudget()) {
                 onPhase(DanmakuPhase.Track)
                 val track = readTrack(match.episode.id)
                 if (track != null) {
@@ -95,8 +100,7 @@ suspend fun DanmakuClient.autoMatch(
         val seen = mutableSetOf<Long>()
         if (savedTitle != null) seen.add(savedTitle)
         for (keyword in listOf(query, danmakuSearchKeyword(query)).filter(String::isNotBlank).distinct()) {
-            if (budget <= 0 || blocked) break
-            budget--
+            if (!takeBudget()) break
             onPhase(DanmakuPhase.Search)
             val titles = attempt { search(keyword) }.orEmpty()
             onTitles(titles)
@@ -106,15 +110,15 @@ suspend fun DanmakuClient.autoMatch(
             var bestPriority = Int.MAX_VALUE
             var bestRank: Int? = null
             var index = 0
-            while (index < candidates.size && budget > 0 && !blocked) {
+            while (index < candidates.size && canContinue()) {
                 val rank = candidates[index].first
-                if (bestRank?.let { rank > it } == true) break
+                val currentBestRank = stateLock.withLock { bestRank }
+                if (currentBestRank != null && rank > currentBestRank) break
                 var downloads = 0
-                val trackTasks = mutableListOf<kotlinx.coroutines.Deferred<Unit>>()
-                while (downloads < 2 && budget > 0 && !blocked && candidates.getOrNull(index)?.first == rank) {
+                val trackTasks = mutableListOf<Deferred<Unit>>()
+                while (downloads < 2 && canContinue() && candidates.getOrNull(index)?.first == rank) {
                     val wave = mutableListOf<DanmakuTitle>()
-                    while (wave.size < 2 - downloads && budget > 0 && !blocked && candidates.getOrNull(index)?.first == rank) {
-                        budget--
+                    while (wave.size < 2 - downloads && candidates.getOrNull(index)?.first == rank && takeBudget()) {
                         wave += candidates[index++].second
                     }
                     if (wave.isEmpty()) break
@@ -127,9 +131,14 @@ suspend fun DanmakuClient.autoMatch(
                         }
                     }.awaitAll()
                     for (candidate in resolved) {
-                        if (candidate == null || budget <= 0 || (blocked && (downloads > 0 || best != null))) continue
-                        budget--
-                        downloads++
+                        if (candidate == null) continue
+                        val shouldLaunch = stateLock.withLock {
+                            if (budget <= 0 || (blocked && (downloads > 0 || best != null))) return@withLock false
+                            budget--
+                            downloads++
+                            true
+                        }
+                        if (!shouldLaunch) continue
                         onPhase(DanmakuPhase.Track)
                         val candidatePriority = danmakuProbePriority(candidate.title.source)
                         trackTasks += async {
@@ -148,8 +157,8 @@ suspend fun DanmakuClient.autoMatch(
                 }
                 trackTasks.awaitAll()
             }
-            if (best != null) return@coroutineScope
+            if (stateLock.withLock { best != null }) return@coroutineScope
         }
-        lastError?.let { throw it }
+        stateLock.withLock { lastError }?.let { throw it }
     }
 }

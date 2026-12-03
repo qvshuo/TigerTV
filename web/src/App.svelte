@@ -2,99 +2,94 @@
   import productDefaults from '../../shared/product-defaults.json' with { type: 'json' }
   import { onMount, tick, untrack } from 'svelte'
   import { catalogDetails, sourceKey } from './catalog-details.svelte.ts'
-  import Poster from './Poster.svelte'
-  import { isCatalogSource } from '../common/source-config.ts'
-  import { cachedHot, categories, defaultDanmakuUrl, displaySourceName, doubanPoster, gatewayConfig, hot, search, webUrl, type Detail, type Episode, type HotItem, type Site, type Source, type Work } from './api.ts'
+  import { shellUpdate } from './shell-update.svelte.ts'
+  import { cachedHot, categories, defaultDanmakuUrl, gatewayConfig, hot, search, webUrl, workId, type Detail, type Episode, type HotItem, type Site, type Source, type Work } from './api.ts'
   import { getBookmark, getPosition, getRecent, getSettings, read, write, type Bookmark, type PlaybackOptions, type Recent, type Selection } from './storage.ts'
-  import snapshot from './douban-snapshot.json'
+  import { historyRoute, newRouteId, rememberEntry, routePath, type DetailRoute, type Playback, type PlayRoute, type Route, type SearchRoute } from './router.svelte.ts'
+  import HomeView from './views/HomeView.svelte'
+  import SearchView from './views/SearchView.svelte'
+  import DetailView from './views/DetailView.svelte'
+  import SettingsView from './views/SettingsView.svelte'
+  import DanmakuServerForm from './views/DanmakuServerForm.svelte'
   import type PlayerComponent from './Player.svelte'
 
+  const update = shellUpdate()
   const { searchHistoryLimit } = productDefaults
-  type Page = 'home' | 'search' | 'detail' | 'play' | 'settings'
-  let page = $state<Page>('home')
+  let route = $state.raw<Route>({ page: 'home', id: '' })
+  const page = $derived(route.page)
+  const detailWorks = new Map<string, Work>()
+  const playbacks = new Map<string, Playback>()
+  let playback = $state.raw<Playback>()
+  let playerView = $state<{ closeAttempt(): void }>()
+  let playbackSettingsDialog = $state<HTMLDialogElement>()
+  let settingsDialogTrigger: HTMLElement | null = null
+  let pendingFocus = $state<string>()
+  let main = $state<HTMLElement>()
+
   const initialSettings = getSettings()
   let settings = $state(initialSettings)
-  let server = $state(initialSettings.danmakuServer)
-  let savedAt = $state(0)
-  let savedNotice = $state('')
-  $effect(() => {
-    if (!savedAt) return
-    const timeout = window.setTimeout(() => { savedAt = 0 }, 2500)
-    return () => { window.clearTimeout(timeout) }
-  })
-  let serverError = $state('')
   let defaultDanmaku = $state(false)
   const effectiveDanmakuServer = $derived(settings.danmakuServer || (defaultDanmaku ? defaultDanmakuUrl() : ''))
-  const draftServer = $derived(server.trim().replace(/\/+$/, ''))
-  const savedServer = $derived(settings.danmakuServer.trim().replace(/\/+$/, ''))
-  const canSaveServer = $derived(draftServer !== savedServer)
+
   let category = $state<string>(categories[0][0])
   let hotItems = $state.raw<HotItem[]>([])
-  let hotVisit = $state.raw<AbortController>()
-  const hotReady = new Map<string, HotItem[]>()
-  const hotRequests = new Map<string, Promise<HotItem[]>>()
   let hotVisible = $state(20)
-  let hotSentinel = $state<HTMLElement>()
   let hotError = $state(false)
   let hotAttempt = $state(0)
   let recent = $state.raw<Recent[]>(getRecent())
+  const recentById = $derived(new Map(recent.map(item => [item.work.id, item])))
   let query = $state('')
-  let submitted = $state('')
   let historyItems = $state(read<string[]>('search-history', []).slice(0, searchHistoryLimit))
   let workPosters = $state.raw(read<Record<string, string>>('work-posters', {}))
-  let searchBusy = $state(false)
+
+  type SearchState =
+    | { kind: 'loading'; works: Work[]; settled: Set<string> }
+    | { kind: 'ready'; works: Work[]; settled: Set<string>; failed: number }
+    | { kind: 'failed'; works: Work[]; settled: Set<string>; message: string }
+  let searchVisit = $state.raw<SearchRoute>()
+  let searchState = $state.raw<SearchState>()
+  const submitted = $derived(searchVisit?.query ?? '')
+  const results = $derived(searchState?.works ?? [])
+  const searchBusy = $derived(searchState?.kind === 'loading')
+  let searchRequest: AbortController | undefined
   let configuredSites = $state.raw<Site[]>([])
-  let settledSearchSites = $state.raw(new Set<string>())
   let resultLimit = $state(16)
-  let resultSentinel = $state<HTMLElement>()
-  let searchStatus = $state('')
-  let results = $state.raw<Work[]>([])
+
+  type DetailState =
+    | { kind: 'loading' | 'failed'; source?: Source; previous?: Detail }
+    | { kind: 'ready'; value: Detail; line?: string }
+  let detailVisitId = $state<string>()
+  const activeDetail = $derived(route.page === 'detail' ? route : route.page === 'play' ? route.detail : undefined)
   let selected = $state.raw<Work>()
-  let detailFromResults = $state(false)
-  let source = $state.raw<Source>()
-  let detail = $state.raw<Detail>()
-  let detailBusy = $state(false)
-  let detailError = $state('')
-  let selectedLine = $state(0)
+  let detailState = $state.raw<DetailState>()
+  const source = $derived(detailState?.kind === 'ready' ? detailState.value.source : detailState?.source)
+  const detail = $derived(detailState?.kind === 'ready' ? detailState.value : detailState?.previous)
+  const detailBusy = $derived(detailState?.kind === 'loading')
+  const detailError = $derived(detailState?.kind === 'failed')
   const details = catalogDetails()
   let detailSelection = 0
-  let selection = $state.raw<Selection>()
-  let video = $state.raw<Episode>()
-  let inherited = $state.raw<PlaybackOptions>()
   let Player = $state<typeof PlayerComponent>()
   let playerLoadFailed = $state(false)
-  let searchRequest: AbortController | undefined
   let detailHeading = $state<HTMLElement>()
   let resultsHeading = $state<HTMLElement>()
   let searchInput = $state<HTMLInputElement>()
   let searchPanel = $state<HTMLElement>()
-  let danmakuDraft = $state<HTMLInputElement>()
-  const line = $derived(detail?.lines[selectedLine])
-  const visibleWork = $derived(results.find(work => work.id === selected?.id) ?? selected)
-  const detailSites = $derived.by(() => {
-    const sites = new Map<string, Site>()
-    for (const site of configuredSites) if (!sites.has(site.name)) sites.set(site.name, site)
-    if (!sites.size) {
-      for (const { site } of visibleWork?.sources ?? []) {
-        if (isCatalogSource(site.name) && !sites.has(site.name)) sites.set(site.name, site)
-      }
-    }
-    return [...sites.values()]
-  })
+
+  const readyDetail = $derived(detailState?.kind === 'ready' ? detailState.value : undefined)
+  const selectedLine = $derived(detailState?.kind === 'ready' ? detailState.line : undefined)
+  const line = $derived(readyDetail?.lines.find(item => item.id === selectedLine))
+  const visibleWork = $derived((activeDetail?.search?.id === searchVisit?.id
+    ? results.find(work => work.id === selected?.id) : undefined) ?? selected)
   const sourceGroups = $derived([
-    { title: '推荐资源', sites: detailSites.filter(site => site.recommendation) },
-    { title: '其他资源', sites: detailSites.filter(site => !site.recommendation) },
+    { title: '推荐资源', sources: visibleWork?.sources.filter(item => item.site.recommendation) ?? [] },
+    { title: '其他资源', sources: visibleWork?.sources.filter(item => !item.site.recommendation) ?? [] },
   ])
-  const matchedSources = $derived.by(() => {
-    const bySite = new Map<string, Source>()
-    for (const item of visibleWork?.sources ?? []) {
-      if (!bySite.has(item.site.name) || sameSource(item, source)) bySite.set(item.site.name, item)
-    }
-    return bySite
-  })
+  const pendingSources = $derived(!!activeDetail?.search && activeDetail.search.id === searchVisit?.id &&
+    searchState?.kind === 'loading' && configuredSites.some(site => !searchState?.settled.has(site.gateway ?? site.name)))
   const bookmark = $derived.by(() => {
-    const saved = recent.find(item => item.work.id === visibleWork?.id && source && sameSource(source, item.source))
-    return saved ?? (visibleWork && source && getBookmark(visibleWork.id, source))
+    const saved = visibleWork ? recentById.get(visibleWork.id) : undefined
+    const matched = saved && source && sameSource(source, saved.source) ? saved : undefined
+    return matched ?? (visibleWork && source && getBookmark(visibleWork.id, source))
   })
   const resumeIndex = $derived(line && bookmark?.line === line.id && bookmark ? episodeIndex(line.episodes, bookmark) : -1)
   const resumeSelection = $derived(selected && source && line && resumeIndex >= 0
@@ -103,44 +98,110 @@
   const matchingHistory = $derived(historyItems.filter(item => item.includes(query.trim())))
   const asset = import.meta.env.BASE_URL + 'icon-192.png'
 
-  const playbackSettings = [
-    ['autoNext', '自动连播'], ['rememberSpeed', '记忆倍速'],
-    ['rememberVolume', '记忆音量'], ['filterAds', '去除广告'],
-  ] as const
-
-  function show(next: Page, push = true) {
-    if (page === next) return
-    const returningWork = !push && next === 'search' && page === 'detail' ? selected?.id : undefined
-    if (page === 'play' && next !== 'play') recent = getRecent()
-    if (next !== 'detail' && next !== 'play') details.leave()
-    if (next === 'home') searchRequest?.abort()
-    page = next
-    if (next === 'detail') void refreshCatalog()
-    if (push) window.history.pushState({ tigerPage: next }, '', next === 'home' ? location.pathname : '#' + next)
-    if (!returningWork) window.scrollTo({ top: 0 })
-    void tick().then(() => {
-      if (next === 'detail') {
-        detailHeading?.focus({ preventScroll: true })
-      } else if (returningWork && page === 'search') {
-        const result = document.getElementById('result-' + returningWork)
-        result?.focus({ preventScroll: true })
-        result?.scrollIntoView({ block: 'nearest' })
+  function focusAfterNavigation(id: string, allowFallback = false) {
+    if (route.id !== id) return
+    const focus = pendingFocus
+    if (page === 'search' && focus) {
+      const index = results.findIndex(work => 'result-' + work.id === focus)
+      if (index >= resultLimit) {
+        resultLimit = index + 1
+        void tick().then(() => focusAfterNavigation(id))
+        return
       }
-    })
+    }
+    const target = focus ? document.getElementById(focus) : undefined
+    if (target) {
+      pendingFocus = undefined
+      target.focus({ preventScroll: true })
+      target.scrollIntoView({ block: 'nearest' })
+    } else if (allowFallback) {
+      const fallback = page === 'detail' ? detailHeading : page === 'search' ? resultsHeading : main
+      fallback?.focus({ preventScroll: true })
+    }
   }
-  function back(fallback: Page) {
-    if (window.history.state?.tigerPage && page !== 'home') window.history.back()
-    else show(fallback)
+
+  function transition(next: Route, historyMode: 'push' | 'replace' | 'restore' = 'push', resume?: Recent) {
+    if (historyMode !== 'restore') {
+      const path = routePath(next)
+      if (historyMode === 'push') window.history.pushState(next, '', path)
+      else window.history.replaceState(next, '', path)
+    }
+    const previous = route
+    if (previous.page === 'play' && (next.page !== 'play' || next.id !== previous.id)) {
+      playerView?.closeAttempt()
+      playback = undefined
+      recent = getRecent()
+    }
+    route = next
+    const nextDetail = next.page === 'detail' ? next : next.page === 'play' ? next.detail : undefined
+    if (nextDetail?.id !== detailVisitId || !nextDetail) {
+      details.leave()
+      detailVisitId = undefined
+      selected = undefined
+      detailState = undefined
+    }
+    if (next.page === 'home') {
+      category = categories.find(([id]) => id === next.category)?.[0] ?? categories[0][0]
+      searchRequest?.abort()
+    }
+    if (next.page === 'search') startSearch(next)
+    if (next.page === 'detail' && !detailVisitId) void restoreDetail(next, resume)
+    if (next.page === 'play') {
+      const saved = playbacks.get(next.id)
+      if (saved) {
+        playback = saved
+        loadPlayer(next.id)
+      } else {
+        transition(next.detail, 'replace')
+        return
+      }
+    }
+    const focus = historyMode === 'restore' ? next.focus : undefined
+    pendingFocus = focus
+    if (!focus) window.scrollTo({ top: 0 })
+    void tick().then(() => { if (pendingFocus === focus) focusAfterNavigation(next.id, true) })
+  }
+
+  function rememberFocus(focus: string) {
+    route = { ...route, focus }
+    window.history.replaceState(route, '')
+  }
+
+  function show(targetPage: 'home' | 'settings') {
+    if (route.page === targetPage) return
+    const id = newRouteId()
+    transition(targetPage === 'home' ? { page: targetPage, id, category } : { page: targetPage, id })
+  }
+
+  function chooseCategory(id: string) {
+    if (route.page !== 'home' || category === id) return
+    category = id
+    route = { page: 'home', id: route.id, category }
+    window.history.replaceState(route, '')
+  }
+
+  function back() {
+    window.history.back()
+  }
+
+  function restorePage(event: PopStateEvent) {
+    const next = historyRoute(event.state)
+    transition(next ?? { page: 'home', id: newRouteId() }, 'restore')
   }
 
   onMount(() => {
     void refreshCatalog()
-    const initial = location.hash === '#settings' ? 'settings' : location.hash === '#search' ? 'search' : 'home'
-    window.history.replaceState({ tigerPage: 'home' }, '', location.pathname + location.search)
-    if (initial === 'search') void tick().then(() => searchPanel?.showPopover())
-    else if (initial !== 'home') show(initial)
+    const saved = historyRoute(window.history.state)
+    const initial = location.hash
+    if (saved) transition(saved, 'restore')
+    else {
+      transition({ page: 'home', id: newRouteId() }, 'replace')
+      if (initial === '#search') void tick().then(() => searchPanel?.showPopover())
+      else if (initial === '#settings') show('settings')
+    }
     return () => { searchRequest?.abort(); details.leave() }
   })
+
   async function refreshCatalog() {
     try {
       const config = await gatewayConfig()
@@ -148,83 +209,50 @@
       defaultDanmaku = config.defaultDanmaku
     } catch { }
   }
-  function restorePage(event: PopStateEvent) {
-    const next = event.state?.tigerPage as Page | undefined
-    if (next === 'play' && selection && video) show(next, false)
-    else if (next === 'detail' && selected) {
-      show(next, false)
-      details.enter()
-      if (source && !detail) void loadDetail(source)
-    } else if (next === 'search' || next === 'settings') show(next, false)
-    else show('home', false)
-  }
+
   $effect(() => {
     if (page !== 'home') return
-    const visit = new AbortController()
-    hotVisit = visit
-    hotRequests.clear()
-    hotReady.clear()
-    const first = untrack(() => category)
-    void loadRecommendations(first, visit).then(async items => {
-      if (!items.length) return
-      for (const [id] of categories) {
-        if (visit.signal.aborted) break
-        if (id !== first) await loadRecommendations(id, visit).catch(() => {})
-      }
-    }).catch(() => {})
-    return () => visit.abort()
-  })
-  function loadRecommendations(id: string, visit: AbortController): Promise<HotItem[]> {
-    const pending = hotRequests.get(id)
-    if (pending) return pending
-    const request = hot(id, visit.signal, items => {
-      if (!visit.signal.aborted && category === id) hotItems = items
-    }).then(items => {
-      if (!visit.signal.aborted && items.length) hotReady.set(id, items)
-      return items
-    }).finally(() => {
-      if (hotRequests.get(id) === request) hotRequests.delete(id)
-    })
-    hotRequests.set(id, request)
-    return request
-  }
-  $effect(() => {
-    if (page !== 'home' || !hotVisit) return
     const id = category
     const attempt = hotAttempt
-    const visit = hotVisit
-    let active = true
-    const ready = hotReady.get(id)
+    const visit = new AbortController()
     hotVisible = 20
-    hotItems = ready ?? cachedHot(id) ?? snapshot.categories[id as keyof typeof snapshot.categories] ?? []
-    hotError = false
-    if (ready) return
-    void loadRecommendations(id, visit)
-      .then(items => { if (active && !visit.signal.aborted && items.length) hotItems = items })
-      .catch(error => {
-        if (active && !visit.signal.aborted) {
-          hotError = true
-          console.info('豆瓣推荐读取失败', id, attempt, error)
+    const cached = cachedHot(id)
+    hotItems = cached ?? []
+    if (!cached) {
+      void import('./douban-snapshot.json').then(({ default: data }) => {
+        if (!visit.signal.aborted && !hotItems.length) {
+          hotItems = data.categories[id as keyof typeof data.categories] ?? []
         }
-      })
-    return () => { active = false }
+      }).catch(() => {})
+    }
+    hotError = false
+    const publish = (items: HotItem[]) => {
+      if (!visit.signal.aborted && items.length) hotItems = items
+    }
+    void hot(id, visit.signal, publish).then(async items => {
+      publish(items)
+      if (!items.length) return
+      for (const [other] of categories) {
+        if (visit.signal.aborted) break
+        if (other !== id) await hot(other, visit.signal, () => {}, 'low').catch(() => {})
+      }
+    }).catch(error => {
+      if (!visit.signal.aborted) {
+        hotError = true
+        console.info('豆瓣推荐读取失败', id, attempt, error)
+      }
+    })
+    return () => visit.abort()
   })
 
   $effect(() => {
-    if (!hotSentinel || hotVisible >= hotItems.length) return
-    const observer = new IntersectionObserver(([entry]) => {
-      if (entry.isIntersecting) hotVisible += 20
-    }, { rootMargin: '200px' })
-    observer.observe(hotSentinel)
-    return () => observer.disconnect()
-  })
-  $effect(() => {
-    if (!resultSentinel || resultLimit >= results.length) return
-    const observer = new IntersectionObserver(([entry]) => {
-      if (entry.isIntersecting) resultLimit += 16
-    }, { rootMargin: '150px' })
-    observer.observe(resultSentinel)
-    return () => observer.disconnect()
+    if (page !== 'home' || !hotItems.length || !pendingFocus?.startsWith('hot-')) return
+    const index = hotItems.findIndex(item => 'hot-' + item.id === pendingFocus)
+    if (index >= 0) {
+      hotVisible = Math.max(untrack(() => hotVisible), index + 1)
+      const id = route.id
+      void tick().then(() => focusAfterNavigation(id))
+    }
   })
 
   function clearHistory() {
@@ -235,8 +263,9 @@
   function cardMetadata(work: Work) {
     return recent.find(item => item.work.id === work.id)?.work.display ?? work.display
   }
-  function posterCandidates(work: Work) {
+  function posterCandidates(work: Work): string[] {
     return [workPosters[work.id], cardMetadata(work).poster, work.display.poster, ...work.sources.map(item => item.poster)]
+      .filter((url): url is string => Boolean(url))
   }
   function rememberPoster(work: Work, url: string) {
     if (workPosters[work.id] === url) return
@@ -245,92 +274,140 @@
     write('work-posters', workPosters)
   }
 
-  async function runSearch(value = query) {
+  function runSearch(value = query, trigger?: string) {
     const keyword = value.trim()
     if (!keyword) { searchInput?.focus(); return }
     searchPanel?.hidePopover()
     query = keyword
-    submitted = keyword
-    results = []
-    resultLimit = 16
-    settledSearchSites = new Set()
-    searchStatus = ''
+    historyItems = [keyword, ...historyItems.filter(item => item !== keyword)].slice(0, searchHistoryLimit)
+    write('search-history', historyItems)
+    if (trigger) rememberFocus(trigger)
+    if (route.page === 'search' && route.query === keyword) startSearch(route, true)
+    else transition({ page: 'search', id: newRouteId(), query: keyword })
+  }
+
+  function startSearch(visit: SearchRoute, retry = false) {
+    if (!retry && searchVisit?.id === visit.id && searchState &&
+        (searchState.kind !== 'loading' || !searchRequest?.signal.aborted)) return
     searchRequest?.abort()
     const request = new AbortController()
     searchRequest = request
-    searchBusy = true
-    historyItems = [keyword, ...historyItems.filter(item => item !== keyword)].slice(0, searchHistoryLimit)
-    write('search-history', historyItems)
-    show('search')
-    await tick()
-    if (request.signal.aborted) return
-    if (page === 'search') {
-      window.scrollTo({ top: 0 })
-      resultsHeading?.focus({ preventScroll: true })
-    }
-    try {
-      void refreshCatalog()
-      const report = await search(keyword, request.signal, (works, settled) => {
-        results = works
-        settledSearchSites = settled
-      })
-      if (!results.length && report.failed === report.total) searchStatus = '资源暂不可用'
-      else if (!results.length) searchStatus = '未找到相关作品'
-    } catch (error) {
-      if (!request.signal.aborted) {
-        console.info('搜索失败', error)
-        searchStatus = '搜索失败'
-      }
-    } finally { if (searchRequest === request) searchBusy = false }
+    searchVisit = visit
+    const works: Work[] = []
+    const settled = new Set<string>()
+    searchState = { kind: 'loading', works, settled }
+    resultLimit = 16
+    void refreshCatalog()
+    void search(visit.query, request.signal, (works, settled) => {
+      if (request.signal.aborted) return
+      searchState = { kind: 'loading', works, settled }
+      if (route.id === visit.id && pendingFocus) void tick().then(() => focusAfterNavigation(visit.id))
+    }).then(report => {
+      if (request.signal.aborted) return
+      const { works, settled } = searchState!
+      searchState = !works.length && report.failed === report.total
+        ? { kind: 'failed', works, settled, message: '资源暂不可用' }
+        : { kind: 'ready', works, settled, failed: report.failed }
+    }).catch(error => {
+      if (request.signal.aborted) return
+      console.info('搜索失败', error)
+      const { works, settled } = searchState!
+      searchState = { kind: 'failed', works, settled, message: '搜索失败' }
+    })
   }
 
   $effect(() => {
-    if (page !== 'detail' || !visibleWork || !details.visit) return
+    if (page !== 'detail' || detailBusy || !visibleWork || !details.visit) return
     const visit = details.visit
-    const items = visibleWork.sources
+    const items = visibleWork.sources.filter(item => !sameSource(item, source))
     let active = true
-    void (async () => {
-      for (let index = 0; active && !visit.signal.aborted && index < items.length; index += 3) {
-        await Promise.allSettled(items.slice(index, index + 3).map(item => details.request(item, visit)))
+    void untrack(async () => {
+      for (const item of items) {
+        if (!active || visit.signal.aborted) break
+        await details.request(item, visit).catch(() => {})
       }
-    })()
+    })
     return () => { active = false }
   })
 
-  async function loadDetail(nextSource: Source, resume?: Recent) {
+  async function restoreDetail(entry: DetailRoute, resume?: Recent) {
+    detailVisitId = entry.id
+    const work = detailWorks.get(entry.id) ?? recentById.get(entry.workId)?.work
+    if (entry.search) startSearch(entry.search)
+    const expected = work?.sources.find(item => item.site.gateway === entry.source.gateway && item.id === entry.source.id)
+    if (work && expected) {
+      selected = work
+      void loadDetail(expected, { line: entry.line, resume, refresh: !!resume })
+      return
+    }
+    detailState = { kind: 'loading' }
+    try {
+      const catalog = await gatewayConfig()
+      if (detailVisitId !== entry.id) return
+      const site = catalog.sites.find(item => item.gateway === entry.source.gateway)
+      if (!site) {
+        detailState = { kind: 'failed' }
+        return
+      }
+      const resource = { site, id: entry.source.id, title: '', year: '', poster: '', remarks: '' }
+      selected = work ?? { id: entry.workId, display: resource, sources: [resource] }
+      void loadDetail(resource, { line: entry.line, resume, refresh: !!resume })
+    } catch {
+      if (detailVisitId === entry.id) detailState = { kind: 'failed' }
+    }
+  }
+
+  async function loadDetail(nextSource: Source, options: { resume?: Recent; refresh?: boolean; line?: string } = {}) {
     const visit = details.enter()
     const attempt = ++detailSelection
-    source = nextSource
-    selectedLine = 0
-    const cached = details.cached(sourceKey(nextSource))
-    detailBusy = !cached
-    detailError = ''
+    const previous = detail
+    detailState = { kind: 'loading', source: nextSource, previous }
     try {
-      const loaded = cached ?? await details.request(nextSource, visit)
+      const response = await details.request(nextSource, visit, options.refresh)
       if (visit.signal.aborted || attempt !== detailSelection) return
-      detail = loaded
-      const directLine = loaded.lines.findIndex(item => item.episodes.every(episode => /\.(?:m3u8|mp4)$/i.test(episode.url.split(/[?#]/, 1)[0])))
-      selectedLine = Math.max(0, directLine)
-      const bookmark = resume ?? (selected && getBookmark(selected.id, nextSource))
-      let targetIndex = 0
-      if (bookmark) {
-        const lineIndex = loaded.lines.findIndex(item => item.id === bookmark.line)
-        if (lineIndex >= 0) {
-          selectedLine = lineIndex
-          const index = episodeIndex(loaded.lines[lineIndex].episodes, bookmark)
-          if (index >= 0) targetIndex = index
-          if (resume && index >= 0) play(index)
-        }
+      const loaded = { ...response, source: { ...response.source,
+        title: response.source.title || nextSource.title,
+        year: /^(19|20)\d{2}$/.test(response.source.year) ? response.source.year : nextSource.year,
+      } }
+      if (selected && !selected.display.title) {
+        const id = workId(loaded.source)
+        selected = { id, display: loaded.source, sources: [loaded.source] }
+        if (route.page === 'detail' && route.workId !== id) replaceDetail({ ...route, workId: id })
       }
-      const targetEpisode = loaded.lines[selectedLine]?.episodes[targetIndex]
-      if (targetEpisode) preheatEpisode(targetEpisode.url)
+      const bookmark = options.resume ?? (selected && getBookmark(selected.id, nextSource))
+      const rememberedLine = loaded.lines.find(item => item.id === (options.line ?? bookmark?.line))
+      const directLine = loaded.lines.find(item => item.episodes.every(episode => /\.(?:m3u8|mp4)$/i.test(episode.url.split(/[?#]/, 1)[0])))
+      const targetLine = rememberedLine ?? directLine ?? loaded.lines[0]
+      detailState = { kind: 'ready', value: loaded, line: targetLine?.id }
+      const index = targetLine && targetLine.id === bookmark?.line ? episodeIndex(targetLine.episodes, bookmark) : -1
+      if (options.resume && index >= 0) play(index, undefined, true)
+      if (page === 'detail' && pendingFocus) {
+        const id = route.id
+        void tick().then(() => focusAfterNavigation(id))
+      }
     } catch (error) {
       if (!visit.signal.aborted && attempt === detailSelection) {
         console.info('详情读取失败', nextSource.site.name, error)
-        detail = undefined
-        detailError = '资源加载失败'
+        detailState = { kind: 'failed', source: nextSource, previous }
       }
-    } finally { if (attempt === detailSelection) detailBusy = false }
+    }
+  }
+
+  function chooseSource(item: Source) {
+    if (route.page !== 'detail' || !item.site.gateway) return
+    replaceDetail({ ...route, source: { gateway: item.site.gateway, id: item.id }, line: undefined })
+    void loadDetail(item)
+  }
+
+  function chooseLine(value: string) {
+    if (route.page !== 'detail' || detailState?.kind !== 'ready') return
+    detailState = { ...detailState, line: value }
+    replaceDetail({ ...route, line: value })
+  }
+
+  function replaceDetail(entry: DetailRoute) {
+    window.history.replaceState(entry, '')
+    route = entry
   }
   function sameSource(a: Source, b?: Source) { return b !== undefined && sourceKey(a) === sourceKey(b) }
   function identifyEpisode(work: Work, source: Source, line: Detail['lines'][number], index: number): Selection {
@@ -342,6 +419,7 @@
     const matches = items.map((item, index) => item.name === bookmark.episode ? index : -1).filter(index => index >= 0)
     return matches.length === 1 ? matches[0] : -1
   }
+
   let playerModulePromise: Promise<typeof import('./Player.svelte')> | undefined
   const preconnectedOrigins = new Set<string>()
   function preloadPlayer() {
@@ -350,11 +428,9 @@
       throw error
     })
     void playerModulePromise.catch(() => {})
-    void import('@videojs/html/media/hlsjs-video').catch(() => {})
-    void import('./hls-loader.ts').catch(() => {})
-    void import('./hls-prefetch.ts').catch(() => {})
+    void import('./hls-prefetch-playlist.ts').catch(() => {})
   }
-  function preheatEpisode(rawUrl: string) {
+  function preheatEpisode(rawUrl: string, filterAds: boolean, signal: AbortSignal) {
     const targetUrl = webUrl(rawUrl)
     if (!targetUrl) return
     try {
@@ -368,103 +444,97 @@
         document.head.appendChild(link)
       }
       if (/\.m3u8$/i.test(new URL(targetUrl).pathname)) {
-        void import('./hls-loader.ts').then(mod => mod.prefetchPlaylist(targetUrl, settings.filterAds)).catch(() => {})
+        void import('./hls-prefetch-playlist.ts').then(mod => mod.prefetchPlaylist(targetUrl, filterAds, signal)).catch(() => {})
       }
     } catch { }
   }
-  function open(work: Work, resume?: Recent) {
+  const warmupUrl = $derived(page === 'detail' ? line?.episodes[Math.max(resumeIndex, 0)]?.url : undefined)
+  $effect(() => {
+    const url = warmupUrl
+    const filterAds = settings.filterAds
+    if (!url || untrack(() => page) !== 'detail') return
+    const warmup = new AbortController()
+    preheatEpisode(url, filterAds, warmup.signal)
+    return () => warmup.abort()
+  })
+
+  function open(work: Work, trigger: string, resume?: Recent) {
     preloadPlayer()
-    selected = work
-    detailFromResults = !resume
-    detail = undefined
-    const previous = resume ?? getRecent().find(item => item.work.id === work.id)
+    const previous = resume ?? recentById.get(work.id)
     const available = work.sources.filter(item => {
       const key = sourceKey(item)
-      return details.state(key) !== 'empty' && details.state(key) !== 'failed' && details.cached(key)?.lines.length !== 0
+      return details.state(key) !== 'failed' && details.cached(key)?.lines.length !== 0
     })
-    const last = getRecent()[0]
-    const choice = (previous && (resume ? work.sources : available).find(item => sameSource(item, previous.source))) ??
-      (last && available.find(item => item.site.name === last.source.site.name)) ??
+    const last = recent[0]
+    const choice = resume?.source ??
+      (previous && available.find(item => sameSource(item, previous.source))) ??
+      (last && available.find(item => item.site.gateway === last.source.site.gateway)) ??
       available[0] ?? work.sources[0]
-    show('detail')
-    if (choice) void loadDetail(choice, resume)
+    const gateway = choice?.site.gateway ?? configuredSites.find(site => site.name === choice?.site.name && !site.ambiguousName)?.gateway
+    if (!choice || !gateway) return
+    rememberFocus(trigger)
+    const entry: DetailRoute = { page: 'detail', id: newRouteId(), workId: work.id,
+      source: { gateway, id: choice.id }, search: route.page === 'search' ? route : undefined }
+    rememberEntry(detailWorks, entry.id, work)
+    transition(entry, 'push', resume)
   }
-  const playerReloadKey = 'tigertv:player-reload'
 
-  function play(index: number, options?: PlaybackOptions) {
-    const currentLine = detail?.lines[selectedLine]
-    const nextEpisode = currentLine?.episodes[index]
-    if (!selected || !source || !currentLine || !nextEpisode) return
-    const work = visibleWork ?? selected
-    selection = identifyEpisode({ ...work, display: cardMetadata(work) }, detail?.source ?? source, currentLine, index)
-    video = nextEpisode
-    inherited = options
-    show('play')
-    if (!Player) {
-      playerLoadFailed = false
-      playerModulePromise ??= import('./Player.svelte')
-      void playerModulePromise.then(module => {
-        try { sessionStorage.removeItem(playerReloadKey) } catch { }
-        Player = module.default
-      }).catch(() => {
-        playerModulePromise = undefined
-        if (navigator.onLine) {
-          try {
-            if (!sessionStorage.getItem(playerReloadKey)) {
-              sessionStorage.setItem(playerReloadKey, '1')
-              location.reload()
-              return
-            }
-          } catch { }
-        }
-        playerLoadFailed = true
-      })
-    }
+  function choosePlaybackSource() {
+    if (route.page === 'play' && route.fromRecent) transition(route.detail, 'replace')
+    else back()
   }
-  function editSetting(key: typeof playbackSettings[number][0], value: boolean) {
+
+  function play(index: number, options?: PlaybackOptions, fromRecent = false) {
+    if (route.page === 'play' && playback) {
+      const episode = playback.episodes[index]
+      if (!episode) return
+      playerView?.closeAttempt()
+      playback = { ...playback, options, selection: { ...playback.selection, episode: episode.name, index } }
+      rememberEntry(playbacks, route.id, playback)
+      return
+    }
+    const work = visibleWork
+    const currentLine = line
+    const episode = currentLine?.episodes[index]
+    if (route.page !== 'detail' || !work || !currentLine || !episode || !readyDetail) return
+    const detailRoute = { ...route, line: currentLine.id, focus: 'episode-' + index }
+    const entry: PlayRoute = { page: 'play', id: newRouteId(), detail: detailRoute, fromRecent }
+    const selection = identifyEpisode({ ...work, display: cardMetadata(work) }, readyDetail.source, currentLine, index)
+    rememberEntry(playbacks, entry.id, { selection, episodes: currentLine.episodes, options })
+    replaceDetail(detailRoute)
+    transition(entry, fromRecent ? 'replace' : 'push')
+  }
+
+  function loadPlayer(id: string) {
+    if (Player) return
+    playerLoadFailed = false
+    preloadPlayer()
+    void playerModulePromise!.then(module => { Player = module.default }).catch(() => {
+      if (route.id === id) playerLoadFailed = true
+    })
+  }
+  function editSetting(key: 'autoNext' | 'rememberSpeed' | 'rememberVolume' | 'filterAds', value: boolean) {
     settings = { ...settings, [key]: value }
     write('settings', settings)
   }
-  async function openDanmakuSettings() {
-    show('settings')
-    await tick()
-    if (page === 'settings') danmakuDraft?.focus()
+  function openDanmakuSettings(trigger: HTMLElement) {
+    settingsDialogTrigger = trigger
+    playbackSettingsDialog?.showModal()
   }
   function applyServer(address: string) {
     settings = { ...settings, danmakuServer: address }
     write('settings', settings)
-    server = address
-    serverError = ''
-    savedNotice = !address && defaultDanmaku ? '已恢复默认' : '已保存'
-    savedAt = Date.now()
-  }
-  function saveServer(event: SubmitEvent) {
-    event.preventDefault()
-    if (!canSaveServer) return
-    const address = draftServer
-    if (address) {
-      const valid = webUrl(address)
-      if (!valid || new URL(valid).search || new URL(valid).hash) {
-        serverError = '请输入有效的弹幕服务地址'
-        danmakuDraft?.focus()
-        return
-      }
-    }
-    applyServer(address)
-  }
-  function resetServer() {
-    applyServer('')
-    danmakuDraft?.focus()
   }
 </script>
 
-<svelte:window onpopstate={restorePage} />
+<svelte:window onpopstate={restorePage} onkeydown={() => { pendingFocus = undefined }}
+  onpointerdown={() => { pendingFocus = undefined }} />
 <header class="site-header">
   <div class="shell header-inner">
     <a class="brand" href="./" aria-current={page === 'home' ? 'page' : undefined} onclick={event => { event.preventDefault(); show('home') }}>
       <img src={asset} alt="" width="36" height="36" /><span>小老虎爱看剧</span>
     </a>
-    <nav aria-label="主导航" class="flex items-center gap-1">
+    <nav aria-label="主导航" class="site-nav">
       <button type="button" class="nav-link" aria-label="搜索" popovertarget="catalog-search">
         <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
           <circle cx="11" cy="11" r="6" /><path d="m16 16 4 4" />
@@ -501,169 +571,97 @@
   </div>
 </header>
 
-<main class="shell page">
-  {#if page === 'home'}
-    {#if recent.length}
-      <section aria-labelledby="recent-heading" class="mb-6">
-        <h2 id="recent-heading" class="catalog-lead">继续观看</h2>
-        <ul class="recent-strip">
-          {#each recent.slice(0, 4) as item (item.work.id)}
-            <li>
-              <button class="recent-card" onclick={() => open(item.work, item)}>
-                <Poster title={item.work.display.title} candidates={posterCandidates(item.work)} recent
-                  onShown={url => rememberPoster(item.work, url)} />
-                <span class="min-w-0">
-                  <strong>{item.work.display.title}</strong>
-                  <small>{item.episode || `第 ${item.index + 1} 集`}</small>
-                  <progress class="recent-progress" aria-label="观看进度" max="100" value={item.progress ?? 0}></progress>
-                </span>
-              </button>
-            </li>
-          {/each}
-        </ul>
-      </section>
-    {/if}
-    <section aria-labelledby="hot-heading">
-      <h2 id="hot-heading" class="catalog-lead">热门推荐</h2>
-      <div class="choices mb-3" aria-label="热门分类">
-        {#each categories as [id, name] (id)}
-          <button class="choice" aria-pressed={category === id} onclick={() => { category = id }}>{name}</button>
-        {/each}
-      </div>
-      <ul class="poster-grid">
-        {#each hotItems.slice(0, hotVisible) as item, index (item.id)}
-          <li>
-            <button class="poster-card" onclick={() => void runSearch(item.title)}>
-              <Poster title={item.title} candidates={[doubanPoster(item.poster), item.poster]} eager={index < 5} priority={index === 0} />
-              <strong>{item.title}</strong>
-              <small>{item.year}{item.rating ? ` · ${item.rating.toFixed(1)}` : ''}</small>
-            </button>
-          </li>
-        {/each}
-      </ul>
-      {#if hotVisible < hotItems.length}<div bind:this={hotSentinel} aria-hidden="true"></div>{/if}
-      {#if hotError}
-        <button class="quiet mt-4" onclick={() => { hotAttempt += 1 }}>重试</button>
-      {/if}
-    </section>
-  {:else if page === 'search'}
-    {#if submitted}
-      <h1 class="catalog-lead search-results-title" bind:this={resultsHeading} tabindex="-1">
-        <span>“{submitted}”的搜索结果</span>
-        {#if searchBusy}<span class="spinner" role="status" aria-label="正在搜索"></span>{/if}
-      </h1>
-      {#if searchStatus && !searchBusy}<p class="muted mb-4" role="status">{searchStatus}</p>{/if}
-      <ul class="poster-grid">
-        {#each results.slice(0, resultLimit) as work, index (work.id)}
-          {@const display = cardMetadata(work)}
-          <li>
-            <button class="poster-card" id={'result-' + work.id} onclick={() => open(work)}>
-              <Poster title={display.title} candidates={posterCandidates(work)} eager={index < 4} priority={index === 0}
-                onShown={url => rememberPoster(work, url)} />
-              <strong>{display.title || '未命名作品'}</strong>
-              <small>{display.year === '0' ? '' : display.year} {display.remarks}</small>
-            </button>
-          </li>
-        {/each}
-      </ul>
-      {#if resultLimit < results.length}<div bind:this={resultSentinel} aria-hidden="true"></div>{/if}
-    {/if}
-  {:else if page === 'detail' && visibleWork && source}
-    {@const detailPoster = !detailBusy && detail ? detail.source.poster : ''}
-    {@const year = detail?.source.year && detail.source.year !== '0' ? detail.source.year : source.year}
-    {@const metadata = [year === '0' ? '' : year, detail?.source.category || source.category, detail?.source.area].filter(Boolean).join(' · ')}
-    <div class="catalog-lead"><button class="quiet" onclick={() => back('search')}>← 返回</button></div>
-    <div class="work-overview">
-      {#key sourceKey(source)}
-        <Poster title={source.title} candidates={[detailPoster, source.poster]} eager priority />
-      {/key}
-      <div class="min-w-0 self-center">
-        <h1 bind:this={detailHeading} tabindex="-1">{detail?.source.title || source.title}</h1>
-        {#if metadata}<p class="muted mt-3">{metadata}</p>{/if}
-        {#if detail?.overview}<p class="synopsis">{detail.overview}</p>{/if}
-        <button class="primary hero-play" disabled={detailBusy || !line} onclick={() => play(Math.max(0, resumeIndex))}>
-          {resumesPlayback ? '继续播放' : '播放'}{line ? ' · ' + (line.episodes[Math.max(0, resumeIndex)]?.name.trim() || '第一集') : ''}
-        </button>
-      </div>
+<main class="shell page" bind:this={main} tabindex="-1">
+  {#if page !== 'play' && update.available}
+    <div class="update-banner">
+      <p role="status">新版本已就绪</p>
+      <button class="quiet" disabled={update.applying} onclick={update.apply}>更新并重新加载</button>
     </div>
-    <section class="detail-section" aria-labelledby="resources-heading">
-      <h2 id="resources-heading">资源</h2>
-      {#each sourceGroups as group (group.title)}
-        <div class="source-group">
-          <h3>{group.title}</h3>
-          <div class="source-grid">
-            {#each group.sites as site (site.name)}
-              {@const item = matchedSources.get(site.name)}
-              {@const active = !!item && sameSource(item, source)}
-              {@const key = item ? sourceKey(item) : ''}
-              {@const cached = item && details.cached(key)}
-              {@const busy = item ? (active && detailBusy) || (!cached && !details.state(key))
-                : detailFromResults && searchBusy && !settledSearchSites.has(site.name)}
-              <button class="choice source-choice" aria-pressed={active}
-                aria-busy={busy}
-                disabled={!item || (cached ? !cached.lines.length : details.state(key) === 'empty')}
-                onclick={() => { if (item && !active) void loadDetail(item) }}>
-                <span>{displaySourceName(site.name)}</span>
-                {#if busy}<span class="spinner" aria-hidden="true"></span>{/if}
-              </button>
-            {/each}
-          </div>
-        </div>
-      {/each}
-    </section>
-    <section class="detail-section" aria-labelledby="episode-heading">
-      <h2 id="episode-heading">选集</h2>
-      {#if !detailBusy && detailError}
-        <p class="muted mb-3" role="alert">{detailError}</p>
-        <button class="quiet" onclick={() => source && void loadDetail(source)}>重试</button>
-      {:else if !detailBusy && !line}
-        <p class="muted">暂无剧集</p>
-      {:else if !detailBusy && line}
-        <div class="choices">
-          {#each line.episodes as item, index (index)}
-            <button class="choice" onclick={() => play(index)}>{item.name || `第 ${index + 1} 集`}</button>
-          {/each}
-        </div>
-      {/if}
-    </section>
-  {:else if page === 'play' && selection && video}
+  {/if}
+  {#if page === 'home'}
+    <HomeView
+      {recent}
+      {hotItems}
+      bind:hotVisible
+      {hotError}
+      {category}
+      {posterCandidates}
+      onRememberPoster={rememberPoster}
+      onOpenRecent={item => open(item.work, 'recent-' + item.work.id, item)}
+      onChooseCategory={chooseCategory}
+      onSelectHot={item => runSearch(item.title, 'hot-' + item.id)}
+      onRetryHot={() => { hotAttempt += 1 }}
+    />
+  {:else if page === 'search'}
+    <SearchView
+      {submitted}
+      {searchBusy}
+      errorMessage={searchState?.kind === 'failed' ? searchState.message : undefined}
+      failedSites={searchState?.kind === 'ready' ? searchState.failed : 0}
+      {results}
+      bind:resultLimit
+      bind:resultsHeading
+      {cardMetadata}
+      {posterCandidates}
+      onRememberPoster={rememberPoster}
+      onRetry={() => { if (searchVisit) startSearch(searchVisit, true) }}
+      onOpen={work => open(work, 'result-' + work.id)}
+    />
+  {:else if page === 'detail'}
+    <DetailView
+      {visibleWork}
+      {source}
+      {detail}
+      {readyDetail}
+      {line}
+      {selectedLine}
+      {detailBusy}
+      {detailError}
+      {pendingSources}
+      {sourceGroups}
+      {resumeIndex}
+      {resumesPlayback}
+      bind:detailHeading
+      cachedDetail={details.cached}
+      sourceState={details.state}
+      onBack={back}
+      onPlay={index => play(index)}
+      onChooseSource={chooseSource}
+      onChooseLine={chooseLine}
+      onRetryDetail={() => { if (source) void loadDetail(source, { refresh: true }) }}
+      onRetryRestore={() => { if (route.page === 'detail') void restoreDetail(route) }}
+    />
+  {:else if page === 'play' && playback}
     {#if Player}
-      <Player {selection} episode={video} {settings} danmakuServer={effectiveDanmakuServer} {inherited}
-        playbackEpisodes={line?.episodes ?? []}
-        onBack={() => back('detail')} onDanmakuSettings={openDanmakuSettings} onSelectEpisode={play} />
+      <Player bind:this={playerView} selection={playback.selection} episode={playback.episodes[playback.selection.index]} {settings} danmakuServer={effectiveDanmakuServer}
+        inherited={playback.options} playbackEpisodes={playback.episodes}
+        onBack={back} onChooseSource={choosePlaybackSource} onDanmakuSettings={openDanmakuSettings} onSelectEpisode={play} />
+      <dialog class="settings-page" bind:this={playbackSettingsDialog} aria-labelledby="player-settings-heading"
+        onclose={() => { settingsDialogTrigger?.focus({ preventScroll: true }); settingsDialogTrigger = null }}>
+        <form method="dialog" class="dialog-header">
+          <h2 id="player-settings-heading">弹幕设置</h2>
+          <button class="quiet">关闭</button>
+        </form>
+        <DanmakuServerForm
+          inPlayer={true}
+          {defaultDanmaku}
+          savedServer={settings.danmakuServer}
+          onSave={applyServer}
+        />
+      </dialog>
     {:else if playerLoadFailed}
       <p role="alert">播放器加载失败</p>
-      <div class="mt-4 flex flex-wrap gap-2">
+      <div class="error-actions">
         <button class="primary" onclick={() => location.reload()}>刷新页面</button>
-        <button class="quiet" onclick={() => back('detail')}>← 返回</button>
+        <button class="quiet" onclick={back}>← 返回</button>
       </div>
     {:else}<div class="video-surface" aria-busy="true"></div>{/if}
   {:else if page === 'settings'}
-    <div class="settings-page">
-      <section class="detail-section" aria-labelledby="playback-heading">
-        <h2 id="playback-heading" class="catalog-lead">播放</h2>
-        {#each playbackSettings as [key, label] (key)}
-          <label class="setting-row">
-            <span>{label}</span>
-            <input type="checkbox" role="switch" checked={settings[key]} onchange={event => editSetting(key, event.currentTarget.checked)} />
-          </label>
-        {/each}
-      </section>
-      <section class="detail-section" aria-labelledby="danmaku-settings-heading">
-        <h2 id="danmaku-settings-heading">弹幕</h2>
-        <form class="settings-form grid gap-3" onsubmit={saveServer} novalidate>
-          <label for="server">{defaultDanmaku ? '自定义服务地址' : '弹幕服务地址'}</label>
-          <div class="search-form">
-            <input id="server" type="url" inputmode="url" bind:this={danmakuDraft} bind:value={server} placeholder="https://danmu.example.com"
-              aria-invalid={!!serverError} aria-describedby="server-status" oninput={() => { savedAt = 0; serverError = '' }} />
-            <button class="primary" disabled={!canSaveServer}>保存</button>
-            {#if defaultDanmaku && savedServer}
-              <button type="button" class="quiet" onclick={resetServer}>恢复默认</button>
-            {/if}
-          </div>
-          <p class="muted" role="status" id="server-status">{serverError || (savedAt ? savedNotice : defaultDanmaku ? (savedServer ? '当前使用自定义服务' : '当前使用默认服务') : '')}</p>
-        </form>
-      </section>
-    </div>
+    <SettingsView
+      {settings}
+      {defaultDanmaku}
+      onToggleSetting={editSetting}
+      onSaveServer={applyServer}
+    />
   {/if}
 </main>

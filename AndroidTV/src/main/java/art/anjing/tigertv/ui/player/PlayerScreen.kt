@@ -22,7 +22,6 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalWindowInfo
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.net.toUri
@@ -36,11 +35,12 @@ import androidx.tv.material3.Text
 import androidx.tv.material3.Icon
 import art.anjing.tigertv.core.normalizeUrl
 import art.anjing.tigertv.domain.displaySourceName
+import art.anjing.tigertv.ui.components.ActionButton
+import art.anjing.tigertv.ui.components.ErrorMessage
 import art.anjing.tigertv.ui.components.UiMetrics
 import art.anjing.tigertv.ui.components.LoadingOverlay
 import art.anjing.tigertv.ui.requestFocusSafely
 import art.anjing.tigertv.ui.viewmodel.TigerTVViewModel
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -51,6 +51,7 @@ fun PlayerScreen(
     viewModel: TigerTVViewModel,
     onSettings: () -> Unit = {},
     onExitCleanup: () -> Unit = viewModel::clearPlayback,
+    onChooseSource: (() -> Unit)? = null,
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -60,7 +61,8 @@ fun PlayerScreen(
     val activity = context as? Activity
     val controller = remember { Media3Controller(context) }
     val snapshot = controller.snapshot
-    val url = viewModel.playbackUrl
+    val session = viewModel.playbackSession
+    val url = session?.url
     val playbackError = viewModel.playbackErrorMessage
     val blocked = playbackError != null || url == null
     var controls by remember { mutableStateOf(PlaybackControlsState()) }
@@ -70,24 +72,30 @@ fun PlayerScreen(
     var showBuffering by remember { mutableStateOf(false) }
     var exiting by remember { mutableStateOf(false) }
     val danmakuScope = rememberCoroutineScope()
-    val preferences = remember(context) { DanmakuPreferences(context) }
-    val playbackPreferences = remember { PlaybackPreferences(context) }
-    var automaticOptions by remember { mutableStateOf<AutomaticPlaybackOptions?>(null) }
-    val inheritedOptions = automaticOptions?.takeIf { it.revision == viewModel.playbackRevision }
+    val preferences = remember(context) { DanmakuPreferences.of(context) }
+    val playbackPreferences = remember(context) { PlaybackPreferences.of(context) }
+    val playbackSettings by playbackPreferences.settings.collectAsState()
+    var automaticOptions by remember { mutableStateOf<Pair<Int, Boolean>?>(null) }
+    val inheritedDanmaku = automaticOptions?.takeIf { it.first == session?.attempt }?.second
+    val naturallyEnded = viewModel.endedPlaybackAttempt
     var configuredServer by remember(preferences) { mutableStateOf(preferences.server) }
     DisposableEffect(preferences) {
         val unsubscribe = preferences.observeServer { configuredServer = it }
         onDispose { unsubscribe() }
     }
-    val session = viewModel.playbackSession
-    val workTitle = viewModel.fetchResponse?.vodName.orEmpty().ifBlank { viewModel.selectedResult?.vodName.orEmpty() }
-    val workYear = viewModel.fetchResponse?.vodYear.orEmpty().takeIf { it.toIntOrNull() in 1900..2099 }
-        ?: viewModel.selectedResult?.vodYear.orEmpty()
-    val episodePreferences = remember(preferences, session?.copy(positionMillis = 0, revision = 0)) {
+    val workTitle = session?.title.orEmpty()
+    val workYear = session?.year.orEmpty()
+    val nextEpisode = session?.episodes?.getOrNull(session.index + 1)
+    val episodePreferences = remember(preferences, session?.copy(positionMillis = 0, attempt = 0)) {
         preferences.forEpisode(session)
     }
-    val danmakuState = remember(episodePreferences, viewModel.playbackRevision) {
-        DanmakuState(danmakuScope, viewModel::danmakuClient, inheritedOptions?.danmakuEnabled ?: episodePreferences.enabled,
+    val initialDanmakuEnabled = if (episodePreferences.hasSavedEnabled()) {
+        episodePreferences.enabled
+    } else {
+        inheritedDanmaku ?: episodePreferences.enabled
+    }
+    val danmakuState = remember(episodePreferences, session?.attempt) {
+        DanmakuState(danmakuScope, viewModel::danmakuClient, initialDanmakuEnabled,
             rememberTitle = episodePreferences::rememberTitle,
             preferredTitle = episodePreferences::preferredTitle,
             workYear = workYear, episodeLabel = session?.episode.orEmpty(),
@@ -131,18 +139,18 @@ fun PlayerScreen(
         onBack()
     }
     fun switchEpisode(offset: Int) {
-        val index = viewModel.selectedEpisodeIndex + offset
-        if (index !in viewModel.episodes.indices) return
+        val active = session ?: return
+        val index = active.index + offset
+        if (index !in active.episodes.indices) return
         finishSeek(false)
         controller.unload()
-        controls = PlaybackControlsState()
-        viewModel.selectEpisode(index)
+        viewModel.switchEpisode(active, index)
     }
     fun togglePlayback() {
         if (controls.seek != null) {
             finishSeek(true)
         } else {
-            controller.togglePlayback()
+            if (snapshot.ended && session != null) viewModel.retryPlayback(session) else controller.togglePlayback()
             controls = controls.returnToControls(SystemClock.elapsedRealtime())
         }
         showControls(PlayerFocusArea.Actions)
@@ -167,10 +175,10 @@ fun PlayerScreen(
     LaunchedEffect(windowFocused) {
         if (!windowFocused) finishSeek(false)
     }
-    LaunchedEffect(focusRequest, blocked, playbackError, controls.overlay, windowFocused, lifecycleState) {
+    LaunchedEffect(focusRequest, blocked, playbackError, windowFocused, lifecycleState) {
         if (!windowFocused || lifecycleState != Lifecycle.State.RESUMED) return@LaunchedEffect
         if (blocked) {
-            requestFocusSafely(surfaceFocus)
+            if (playbackError == null) requestFocusSafely(surfaceFocus)
             return@LaunchedEffect
         }
         when (controls.overlay) {
@@ -191,7 +199,7 @@ fun PlayerScreen(
         showBuffering = false
         if (snapshot.buffering && !blocked) { delay(500); showBuffering = true }
     }
-    LaunchedEffect(url, viewModel.playbackRevision) {
+    LaunchedEffect(url, session?.attempt) {
         controls = PlaybackControlsState()
         consumedCenter = false
         requestFocus(PlayerFocusArea.Surface)
@@ -202,11 +210,11 @@ fun PlayerScreen(
             showControls(PlayerFocusArea.Actions)
         }
     }
-    LaunchedEffect(snapshot.ended) {
-        if (!snapshot.ended || blocked || exiting || controls.seek != null) return@LaunchedEffect
-        if (playbackPreferences.autoNext && viewModel.selectedEpisodeIndex in 0 until viewModel.episodes.lastIndex) {
+    LaunchedEffect(naturallyEnded) {
+        if (naturallyEnded == null || naturallyEnded != session?.attempt || blocked || exiting || controls.seek != null) return@LaunchedEffect
+        if (playbackSettings.autoNext && nextEpisode != null) {
             switchEpisode(1)
-            automaticOptions = AutomaticPlaybackOptions(viewModel.playbackRevision, danmakuState.enabled)
+            viewModel.playbackSession?.let { automaticOptions = it.attempt to danmakuState.enabled }
         } else showControls(PlayerFocusArea.Actions)
     }
     LaunchedEffect(controls.lastInteractionMillis, controls.overlay, snapshot.playWhenReady, blocked) {
@@ -225,56 +233,52 @@ fun PlayerScreen(
             if (exiting) onExitCleanup()
         }
     }
-    DisposableEffect(url, viewModel.playbackRevision) {
-        val session = viewModel.playbackSession
-        if (url != null && session != null) {
-            val title = listOfNotNull(viewModel.fetchResponse?.vodName, session.episode).joinToString(" · ")
+    DisposableEffect(url, session?.attempt) {
+        if (url != null) {
+            val title = listOf(session.title, session.episode).filter { it.isNotBlank() }.joinToString(" · ")
             controller.load(url, session.positionMillis, title,
                 onStarted = { viewModel.playbackDidStart(session) },
                 onPosition = { viewModel.savePlaybackPosition(session, it, controller.playbackProgressPercent(it)) },
-                onError = viewModel::setPlaybackError,
-                filterAds = playbackPreferences.filterAds,
-                speed = playbackPreferences.speed(session.workId))
+                onError = { viewModel.playbackDidFail(session, it) },
+                onEnded = { viewModel.playbackDidEnd(session) },
+                filterAds = playbackSettings.filterAds,
+                speed = playbackPreferences.speed(session.workId),
+                onPositionForce = { pos, force -> viewModel.savePlaybackPosition(session, pos, controller.playbackProgressPercent(pos), force = force) })
             controller.play()
         }
         onDispose { controller.unload() }
     }
     LaunchedEffect(controller, controls.visible, blocked, lifecycleState) {
         if (!controls.visible || blocked || !lifecycleState.isAtLeast(Lifecycle.State.RESUMED)) return@LaunchedEffect
+        controller.refresh()
         while (true) {
-            controller.refresh()
             delay(250)
+            controller.refreshProgress()
         }
     }
-    LaunchedEffect(controller, lifecycleState) {
-        if (!lifecycleState.isAtLeast(Lifecycle.State.RESUMED)) return@LaunchedEffect
-        var preheatedRevision = -1
+    LaunchedEffect(session?.attempt, lifecycleState, blocked, playbackSettings.autoNext, playbackSettings.filterAds) {
+        if (blocked || !lifecycleState.isAtLeast(Lifecycle.State.RESUMED)) return@LaunchedEffect
+        var preheated = false
         while (true) {
             delay(5_000)
             controller.savePosition()
-            val currentSnapshot = controller.snapshot
-            if (preheatedRevision != viewModel.playbackRevision &&
-                playbackPreferences.autoNext &&
-                !currentSnapshot.ended &&
-                currentSnapshot.durationMillis > 0 &&
-                (currentSnapshot.durationMillis - currentSnapshot.positionMillis) <= 30_000L
-            ) {
-                preheatedRevision = viewModel.playbackRevision
-                val nextUrl = viewModel.episodes.getOrNull(viewModel.selectedEpisodeIndex + 1)?.url
-                val nextUri = nextUrl?.let { normalizeUrl(it).toUri() }
-                if (nextUri != null && mayFilterHls(nextUri)) {
-                    launch(Dispatchers.IO) {
-                        HlsPlaylistCache.prefetch(nextUri, playbackPreferences.filterAds)
-                            ?.firstSegmentUri
-                            ?.let { HlsSegmentPrefetch.warmSegment(it) }
-                    }
+            if (preheated || !playbackSettings.autoNext || nextEpisode == null) continue
+            controller.refresh()
+            val current = controller.snapshot
+            if (!current.ended && current.durationMillis > 0 && current.durationMillis - current.positionMillis <= 30_000L &&
+                (current.bufferedMillis >= (current.durationMillis - 2_000L).coerceAtLeast(0L) ||
+                    current.bufferedMillis - current.positionMillis >= 15_000L)) {
+                preheated = true
+                val nextUri = normalizeUrl(nextEpisode.url).toUri()
+                if (mayFilterHls(nextUri)) launch {
+                    HlsPlaylistCache.prefetch(nextUri, playbackSettings.filterAds)?.firstSegmentUri
+                        ?.let { HlsSegmentPrefetch.warmSegment(it) }
                 }
             }
         }
     }
-    LaunchedEffect(danmakuState.hasComments, danmakuState.enabled, viewModel.playbackRevision) {
-        if (!danmakuState.hasComments || !danmakuState.enabled || !playbackPreferences.autoNext) return@LaunchedEffect
-        val nextEpisode = viewModel.episodes.getOrNull(viewModel.selectedEpisodeIndex + 1) ?: return@LaunchedEffect
+    LaunchedEffect(danmakuState.hasComments, danmakuState.enabled, session?.attempt, playbackSettings.autoNext) {
+        if (!danmakuState.hasComments || !danmakuState.enabled || !playbackSettings.autoNext || nextEpisode == null) return@LaunchedEffect
         delay(5_000)
         danmakuState.prefetchNext(nextEpisode.name)
     }
@@ -283,7 +287,10 @@ fun PlayerScreen(
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_PAUSE -> { cancelSeekOnBackground(); controller.onBackground() }
-                Lifecycle.Event.ON_RESUME -> controller.onForeground()
+                Lifecycle.Event.ON_RESUME -> {
+                    controller.onForeground()
+                    if (controls.visible) controls = controls.show(SystemClock.elapsedRealtime())
+                }
                 else -> Unit
             }
         }
@@ -338,9 +345,9 @@ fun PlayerScreen(
                     finishSeek(false)
                     if (controls.speedMenuOpen || controls.danmakuQuickOpen) controls = controls.returnToControls(SystemClock.elapsedRealtime())
                     when (code) {
-                        KeyEvent.KEYCODE_MEDIA_PLAY -> { if (snapshot.ended) controller.togglePlayback() else controller.play() }
+                        KeyEvent.KEYCODE_MEDIA_PLAY -> { if (snapshot.ended) togglePlayback() else controller.play() }
                         KeyEvent.KEYCODE_MEDIA_PAUSE -> controller.pause()
-                        else -> controller.togglePlayback()
+                        else -> togglePlayback()
                     }
                     showControls(PlayerFocusArea.Actions)
                 }
@@ -373,11 +380,13 @@ fun PlayerScreen(
             }
         }, onRelease = { it.player = null }, modifier = Modifier.fillMaxSize())
 
-        key(url, viewModel.playbackRevision) {
+        key(url, session?.attempt) {
             if (!blocked) DanmakuPlayback(controller, danmakuState, workTitle, controls.danmakuPickerOpen,
                 onClose = {
-                    controls = controls.closeDanmakuPicker(SystemClock.elapsedRealtime())
-                    showControls(PlayerFocusArea.Danmaku)
+                    if (controls.danmakuPickerOpen) {
+                        controls = controls.closeDanmakuPicker(SystemClock.elapsedRealtime())
+                        showControls(PlayerFocusArea.Danmaku)
+                    }
                 },
                 onSettings = {
                     controls = controls.closeDanmakuPicker(SystemClock.elapsedRealtime())
@@ -386,11 +395,14 @@ fun PlayerScreen(
                 })
         }
         if (!blocked && controls.visible) {
-            val episode = viewModel.episodes.getOrNull(viewModel.selectedEpisodeIndex)
+            val episode = session.episodes.getOrNull(session.index)
             PlaybackControls(
-                title = listOfNotNull(viewModel.fetchResponse?.vodName, episode?.name).joinToString(" · "),
-                resource = displaySourceName(viewModel.selectedResult?.site.orEmpty()),
-                snapshot = snapshot, controls = controls, timelineFocus = timelineFocus, playFocus = playFocus,
+                title = listOfNotNull(session.title, episode?.name).filter { it.isNotBlank() }.joinToString(" · "),
+                resource = displaySourceName(session.site),
+                snapshot = snapshot, controls = controls,
+                positionProvider = { controller.livePositionMillis },
+                bufferedProvider = { controller.liveBufferedMillis },
+                timelineFocus = timelineFocus, playFocus = playFocus,
                 speedFocus = speedFocus, speedOptionFocus = speedOptionFocus, danmakuFocus = danmakuFocus,
                 danmakuOptionFocus = danmakuOptionFocus, danmakuEnabled = danmakuState.enabled,
                 onDanmakuMenu = {
@@ -412,9 +424,15 @@ fun PlayerScreen(
                         }
                     }
                 },
-                canPrevious = viewModel.selectedEpisodeIndex > 0,
-                canNext = viewModel.selectedEpisodeIndex in 0 until viewModel.episodes.lastIndex,
-                onFocus = { focusArea = it }, onPrevious = { switchEpisode(-1) }, onNext = { switchEpisode(1) },
+                canPrevious = session.index > 0,
+                canNext = nextEpisode != null,
+                onFocus = { area ->
+                    focusArea = area
+                    if ((controls.speedMenuOpen && area != PlayerFocusArea.Speed && area != PlayerFocusArea.SpeedButton) ||
+                        (controls.danmakuQuickOpen && area != PlayerFocusArea.DanmakuOption && area != PlayerFocusArea.Danmaku)) {
+                        controls = controls.returnToControls(SystemClock.elapsedRealtime())
+                    }
+                }, onPrevious = { switchEpisode(-1) }, onNext = { switchEpisode(1) },
                 onTogglePlayback = ::togglePlayback,
                 onSpeedMenu = {
                     finishSeek(false)
@@ -423,7 +441,7 @@ fun PlayerScreen(
                 },
                 onSpeed = {
                     controller.setSpeed(it)
-                    session?.let { session -> playbackPreferences.saveSpeed(session.workId, it) }
+                    playbackPreferences.saveSpeed(session.workId, it)
                     controls = controls.returnToControls(SystemClock.elapsedRealtime())
                     requestFocus(PlayerFocusArea.SpeedButton)
                 }, onSeekTo = { controller.seekTo(it); interact() }
@@ -433,14 +451,18 @@ fun PlayerScreen(
             LoadingOverlay("缓冲中…")
         }
         playbackError?.let { error ->
-            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.9f))
-                .padding(horizontal = UiMetrics.pageHorizontalPadding, vertical = UiMetrics.pageVerticalPadding),
-                contentAlignment = Alignment.Center) {
-                Text(error, style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center)
-            }
+            ErrorMessage(error, Modifier.background(Color.Black.copy(alpha = 0.9f)),
+                onRetry = session?.let { active -> { viewModel.retryPlayback(active) } },
+                extraAction = {
+                    ActionButton(onClick = {
+                        if (onChooseSource == null) exitPlayer()
+                        else {
+                            controller.unload()
+                            viewModel.clearPlayback()
+                            onChooseSource()
+                        }
+                    }) { Text("返回选源") }
+                })
         }
     }
 }
-
-private data class AutomaticPlaybackOptions(val revision: Int, val danmakuEnabled: Boolean)

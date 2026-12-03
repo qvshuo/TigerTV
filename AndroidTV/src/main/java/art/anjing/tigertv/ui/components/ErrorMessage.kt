@@ -4,7 +4,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
@@ -26,7 +25,8 @@ fun ErrorMessage(
     modifier: Modifier = Modifier,
     onRetry: (() -> Unit)? = null,
     compact: Boolean = false,
-    focusRetry: Boolean = true
+    focusRetry: Boolean = true,
+    extraAction: @Composable (() -> Unit)? = null
 ) {
     val retryFocus = remember { FocusRequester() }
     LaunchedEffect(message) { if (focusRetry && onRetry != null) requestFocusSafely(retryFocus) }
@@ -47,10 +47,12 @@ fun ErrorMessage(
         }
     } else {
         Column(modifier = modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center) {
+            verticalArrangement = Arrangement.spacedBy(UiSpacing.md, Alignment.CenterVertically)) {
             Text(message, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.error)
-            if (onRetry != null) Spacer(Modifier.height(UiSpacing.md))
-            retry()
+            Row(horizontalArrangement = Arrangement.spacedBy(UiSpacing.sm)) {
+                retry()
+                extraAction?.invoke()
+            }
         }
     }
 }

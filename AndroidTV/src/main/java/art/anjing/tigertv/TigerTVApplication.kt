@@ -10,29 +10,15 @@ import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import art.anjing.tigertv.core.CoreService
 import art.anjing.tigertv.core.USER_AGENT
-import art.anjing.tigertv.data.TigerTVRepository
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.launch
-import art.anjing.tigertv.data.CoverDiskCachePruner
 import okio.Path.Companion.toPath
 
 class TigerTVApplication : Application(), SingletonImageLoader.Factory {
 
-    val repository: TigerTVRepository by lazy {
-        TigerTVRepository(CoreService(
+    val core: CoreService by lazy {
+        CoreService(
             cacheDir.resolve("shared-v1").absolutePath,
             historyDirectory = filesDir.resolve("shared-v1").absolutePath,
-        ))
-    }
-
-    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-
-    override fun onCreate() {
-        super.onCreate()
-        val dir = cacheDir.resolve("cover_images")
-        appScope.launch { runCatching { CoverDiskCachePruner.prune(dir) } }
+        )
     }
 
     override fun newImageLoader(context: PlatformContext): ImageLoader =

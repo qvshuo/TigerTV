@@ -21,10 +21,17 @@ internal data class DanmakuSelectionRules(
     val manualTrackTimeoutMs: Long,
     val autoTimeoutMs: Long,
     val requestBudget: Int,
+    val directoryTtlMs: Long,
+    val trackTtlMs: Long,
+    val directoryCacheEntries: Int,
+    val trackMemoryCacheEntries: Int,
+    val diskCacheEntries: Int,
     val textPatterns: DanmakuTextPatterns,
 )
 @Serializable
 internal data class DanmakuTextPatterns(
+    val titleSpacing: String,
+    val ambiguousPart: String,
     val numericSeparator: String,
     val season: String,
     val ordinal: String,
@@ -42,18 +49,32 @@ internal data class DanmakuTextPatterns(
     val alias: String,
 )
 internal val selectionRules by lazy { Json.decodeFromString<DanmakuSelectionRules>(danmakuSelectionJson) }
+private val platformPriorityMap by lazy {
+    buildMap {
+        selectionRules.platformPriority.forEachIndexed { index, group ->
+            for (name in group) put(name, index)
+        }
+    }
+}
 
 /** Probe order only; this does not identify a show's distributor. */
-fun danmakuProbePriority(source: String): Int {
-    val platforms = selectionRules.platformPriority
-    val normalized = source.lowercase()
-    return platforms.indexOfFirst { normalized in it }.takeIf { it >= 0 } ?: platforms.size
+fun danmakuProbePriority(source: String): Int =
+    platformPriorityMap[source.lowercase()] ?: selectionRules.platformPriority.size
+
+private fun scrollingCommentCount(comments: List<DanmakuComment>): Int {
+    var count = 0
+    for (i in 0 until comments.size) {
+        if (comments[i].mode == 1) count++
+    }
+    return count
 }
 
 /** Compare counts only after title/episode matching; duration guards against different cuts. */
-fun shouldUpgradeDanmaku(current: DanmakuTrack, next: DanmakuTrack,
-    currentCount: Int = current.comments.count { it.mode == 1 },
-    nextCount: Int = next.comments.count { it.mode == 1 },
+fun shouldUpgradeDanmaku(
+    current: DanmakuTrack,
+    next: DanmakuTrack,
+    currentCount: Int = scrollingCommentCount(current.comments),
+    nextCount: Int = scrollingCommentCount(next.comments),
 ): Boolean {
     val oldDuration = current.referenceDurationMs ?: return false
     val newDuration = next.referenceDurationMs ?: return false

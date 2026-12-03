@@ -3,6 +3,7 @@ package art.anjing.tigertv.ui.viewmodel
 import androidx.compose.runtime.mutableStateMapOf
 import art.anjing.tigertv.data.Result
 import art.anjing.tigertv.domain.FetchResponse
+import art.anjing.tigertv.domain.ResourceId
 import art.anjing.tigertv.domain.SearchResult
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -13,48 +14,78 @@ import kotlin.time.Duration.Companion.minutes
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 
-internal class DetailRequests(private val scope: CoroutineScope, private val fetch: suspend (SearchResult) -> Result<FetchResponse>) {
-    private val detailCache = mutableStateMapOf<String, Pair<TimeMark, FetchResponse>>()
-    private val detailLoads = mutableMapOf<String, Deferred<Result<FetchResponse>>>()
-    private val checkedDetails = mutableStateMapOf<String, Boolean>()
+internal class DetailRequests(
+    private val scope: CoroutineScope,
+    private val fetch: suspend (SearchResult) -> Result<FetchResponse>,
+) {
+    private sealed interface Entry {
+        class Loading(val result: Deferred<Result<FetchResponse>>) : Entry
+        class Ready(val at: TimeMark, val detail: FetchResponse) : Entry
+        data object Failed : Entry
+    }
 
-    fun cachedDetail(source: SearchResult): FetchResponse? = detailCache[source.coverKey]
-        ?.takeIf { it.first.elapsedNow() < 5.minutes }?.second
+    private val entries = mutableStateMapOf<ResourceId, Entry>()
 
-    fun isDetailLoading(source: SearchResult): Boolean = cachedDetail(source) == null && checkedDetails[source.coverKey] != true
+    fun cachedDetail(source: SearchResult): FetchResponse? {
+        val entry = entries[source.resourceId] as? Entry.Ready ?: return null
+        if (entry.at.elapsedNow() < 5.minutes) return entry.detail
+        entries.remove(source.resourceId)
+        return null
+    }
 
-    fun requestDetail(source: SearchResult): Deferred<Result<FetchResponse>> {
-        val key = source.coverKey
-        detailLoads[key]?.let { return it }
-        checkedDetails[key] = false
-        lateinit var pending: Deferred<Result<FetchResponse>>
-        pending = scope.async(start = CoroutineStart.LAZY) {
-            try {
-                fetch(source).also { result ->
-                    ensureActive()
-                    if (result is Result.Success) {
-                        if (detailCache.size >= 64 && key !in detailCache) {
-                            detailCache.maxByOrNull { it.value.first.elapsedNow() }?.let { detailCache.remove(it.key) }
-                        }
-                        detailCache[key] = TimeSource.Monotonic.markNow() to result.data
-                    }
-                }
-            } finally {
-                if (detailLoads[key] === pending) {
-                    checkedDetails[key] = true
-                    detailLoads.remove(key)
-                }
-            }
+    fun isDetailLoading(source: SearchResult): Boolean = entries[source.resourceId] is Entry.Loading
+
+    fun hasFailed(source: SearchResult): Boolean = entries[source.resourceId] is Entry.Failed
+
+    fun canDefaultTo(source: SearchResult): Boolean {
+        if (hasFailed(source)) return false
+        return cachedDetail(source)?.playSources?.isEmpty() != true
+    }
+
+    fun requestDetail(source: SearchResult, refresh: Boolean = false): Deferred<Result<FetchResponse>> {
+        val key = source.resourceId
+        if (refresh) {
+            (entries.remove(key) as? Entry.Loading)?.result?.cancel()
+        } else {
+            val current = entries[key]
+            if (current is Entry.Loading) return current.result
         }
-        detailLoads[key] = pending
-        pending.start()
-        return pending
+        lateinit var pending: Entry.Loading
+        val result = scope.async(start = CoroutineStart.LAZY) {
+            val outcome = fetch(source)
+            ensureActive()
+            if (outcome is Result.Success) {
+                if (entries.size >= 64 && key !in entries) {
+                    entries.entries.filter { it.value is Entry.Ready }
+                        .maxByOrNull { (it.value as Entry.Ready).at.elapsedNow() }
+                        ?.let { entries.remove(it.key) }
+                }
+                entries[key] = Entry.Ready(TimeSource.Monotonic.markNow(), outcome.data)
+            } else {
+                entries[key] = Entry.Failed
+            }
+            outcome
+        }
+        result.invokeOnCompletion { cause ->
+            if (cause != null && entries[key] === pending) entries.remove(key)
+        }
+        pending = Entry.Loading(result)
+        entries[key] = pending
+        result.start()
+        return result
     }
 
     fun cancelPending() {
-        val pending = detailLoads.values.toList()
-        detailLoads.clear()
-        checkedDetails.clear()
-        pending.forEach { it.cancel() }
+        val pending = entries.entries.filter { it.value is Entry.Loading }
+        pending.forEach { (key, value) ->
+            entries.remove(key)
+            (value as Entry.Loading).result.cancel()
+        }
+    }
+
+    fun clearAll() {
+        val loading = entries.values.filterIsInstance<Entry.Loading>()
+        entries.clear()
+        loading.forEach { it.result.cancel() }
     }
 }

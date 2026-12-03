@@ -115,8 +115,9 @@ function segmentPath(uri: string, baseDirectory: string) {
   const absolute = path.startsWith('/') ? path : baseDirectory + path
   const parts: string[] = []
   for (const part of absolute.slice(1).split('/')) {
-    if (part === '..') parts.pop()
-    else if (part !== '.') parts.push(part)
+    const lower = part.toLowerCase()
+    if (lower === '..' || lower === '%2e%2e' || lower === '%2e.' || lower === '.%2e') parts.pop()
+    else if (lower !== '.' && lower !== '%2e') parts.push(part)
   }
   return '/' + parts.join('/')
 }
@@ -140,8 +141,12 @@ function smartAdIndices(segments: Segment[], playlistUrl: string) {
 
   const path = uriPath(playlistUrl)
   const baseDirectory = path.slice(0, path.lastIndexOf('/') + 1) || '/'
-  const paths = segments.map(segment => segmentPath(segment.uri, baseDirectory))
-  const spliceBoundaries = [...segments.flatMap((segment, index) => segment.discontinuity ? [index] : []), segments.length]
+  const spliceBoundaries: number[] = []
+  for (let index = 1; index < segments.length; index++) if (segments[index].discontinuity) spliceBoundaries.push(index)
+  if (!spliceBoundaries.length) return accepted
+  spliceBoundaries.push(segments.length)
+  const paths: string[] = []
+  const pathAt = (index: number) => paths[index] ??= segmentPath(segments[index].uri, baseDirectory)
   for (const strategy of strategies) {
     const { segmentPattern, contentPattern } = strategy
     const contentSide = (uri: string) => contentPattern ? contentPattern.test(uri) : !segmentPattern.test(uri)
@@ -153,18 +158,18 @@ function smartAdIndices(segments: Segment[], playlistUrl: string) {
       const start = spliceBoundaries[index]
       const end = spliceBoundaries[index + boundaryStep]
       if (innerOffsets?.length && !innerOffsets.includes(spliceBoundaries[index + 1] - start)) continue
-      if (!start || (end === segments.length && !strategy.allowEnd) || !contentSide(paths[start - 1]) ||
-        (end !== segments.length && !contentSide(paths[end]))) continue
-      const group = segments.slice(start, end)
-      if (!group.every((segment, offset) => !encrypted(segment) && segmentPattern.test(paths[start + offset]))) continue
-      const durationIndex = strategy.durationsMicros?.findIndex(durations => durations.length === group.length &&
-        group.every((segment, offset) => segment.micros === durations[offset])) ?? -1
+      if (end === segments.length && !strategy.allowEnd) continue
+      const count = end - start
+      const durationIndex = strategy.durationsMicros?.findIndex(durations => durations.length === count &&
+        durations.every((micros, offset) => segments[start + offset].micros === micros)) ?? -1
       const windows = strategy.durationWindowsMicros
-      const matchesWindows = windows?.length === group.length && windows.every(([min, max], offset) =>
-        group[offset].micros >= min && group[offset].micros <= max)
-      if (durationIndex < 0 && !matchesWindows) continue
+      if (durationIndex < 0 && !(windows?.length === count && windows.every(([min, max], offset) =>
+        segments[start + offset].micros >= min && segments[start + offset].micros <= max))) continue
+      if (!contentSide(pathAt(start - 1)) || end < segments.length && !contentSide(pathAt(end))) continue
+      const group = segments.slice(start, end)
+      if (!group.every((segment, offset) => !encrypted(segment) && segmentPattern.test(pathAt(start + offset)))) continue
       if (durationIndex >= 0) seenDurations.add(durationIndex)
-      const key = JSON.stringify(group.map((segment, offset) => [paths[start + offset], segment.byteRange]))
+      const key = JSON.stringify(group.map((segment, offset) => [pathAt(start + offset), segment.byteRange]))
       const runs = matches.get(key) ?? []
       runs.push([start, end])
       matches.set(key, runs)
@@ -179,6 +184,7 @@ function smartAdIndices(segments: Segment[], playlistUrl: string) {
 }
 
 export function filterPlaylist(text: string, playlistUrl = ''): { text: string; removed: Interval[] } | undefined {
+  if (!text.includes('#EXT-X-DISCONTINUITY')) return
   const playlist = vod(text)
   if (!playlist) return
   const { segments } = playlist

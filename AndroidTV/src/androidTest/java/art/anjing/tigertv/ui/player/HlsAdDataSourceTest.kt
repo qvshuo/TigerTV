@@ -52,14 +52,14 @@ class HlsAdDataSourceTest {
         })
         assertFalse(filtered.contains("/video/adjump/time/"))
         assertTrue(filtered.contains("before.ts")); assertTrue(filtered.contains("after.ts"))
-        assertEquals(28_760L, old.timeline!!.effectiveToVideo(3_000))
-        assertNull(next.timeline)
+        assertEquals(28_760L, art.anjing.tigertv.core.effectiveToVideoMs(old.removed, 3_000))
+        assertTrue(next.removed.isEmpty())
         val changed = playlist().replace("/video/adjump/time/", "/new-content/")
         val refreshed = read(HlsAdDataSource(Fake(changed.toByteArray(), uri), old) { text ->
             filterHlsAds(text) { it.startsWith("/video/adjump/time/") }
         })
         assertEquals(changed, refreshed)
-        assertNull(old.timeline)
+        assertTrue(old.removed.isEmpty())
     }
     @Test fun switchingFilteringOffKeepsOriginalBytesAndTimeline() {
         val session = HlsPlaybackSession(uri, filterAds = false)
@@ -69,17 +69,17 @@ class HlsAdDataSourceTest {
             null
         }
         assertEquals(input, read(source))
-        assertNull(session.timeline)
+        assertTrue(session.removed.isEmpty())
     }
 
     @Test fun unsupportedTagsAndUnmatchedStructuresReturnOriginal() {
         val input = playlist().replace("#EXTM3U", "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"key\"")
         val session = HlsPlaybackSession(uri)
         assertEquals(input, read(HlsAdDataSource(Fake(input.toByteArray(), uri), session)))
-        assertNull(session.timeline)
+        assertTrue(session.removed.isEmpty())
         val other = HlsPlaybackSession(uri)
         assertEquals(playlist(), read(HlsAdDataSource(Fake(playlist().toByteArray(), uri), other)))
-        assertNull(other.timeline)
+        assertTrue(other.removed.isEmpty())
     }
     @Test fun adaptiveVideoVariantsAreFilteredAndIndependentAudioIsPassedThrough() {
         val session = HlsPlaybackSession(uri)
@@ -94,7 +94,7 @@ class HlsAdDataSourceTest {
             ad + "#EXT-X-DISCONTINUITY\n#EXTINF:20,\n/videos/after.jpeg\n#EXT-X-ENDLIST\n"
         val filtered = read(HlsAdDataSource(Fake(input.toByteArray(), child), session), child)
         assertFalse(filtered.contains("/stream/"))
-        assertNotNull(session.timeline)
+        assertTrue(session.removed.isNotEmpty())
         val changed = master + "#EXT-X-STREAM-INF:BANDWIDTH=2000\nother.m3u8\n" +
             "#EXT-X-STREAM-INF:BANDWIDTH=3000,AUDIO=\"audio\"\nexternal.m3u8\n" +
             "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"audio\",URI=\"audio.m3u8\"\n"
@@ -110,29 +110,29 @@ class HlsAdDataSourceTest {
         assertEquals(mapOf(child to true, other to true, external to false), session.videoVariants)
         val switched = read(HlsAdDataSource(Fake(input.toByteArray(), Uri.parse("http://mirror.example:8088/stream.m3u8")), session), other)
         assertEquals(filtered, switched)
-        val videoTimeline = session.timeline
-        assertNotNull(videoTimeline)
+        val videoTimeline = session.removed
+        assertTrue(videoTimeline.isNotEmpty())
         for (path in listOf("audio.m3u8", "unknown.m3u8", "external.m3u8")) {
             val address = uri.buildUpon().path(path).build()
             assertEquals(input, read(HlsAdDataSource(Fake(input.toByteArray(), address), session) {
                 error("This playlist must bypass the filter")
             }, address))
-            assertSame(videoTimeline, session.timeline)
+            assertSame(videoTimeline, session.removed)
         }
         select(other)
-        assertSame(videoTimeline, session.timeline)
+        assertSame(videoTimeline, session.removed)
         select(external)
-        assertNull(session.timeline)
+        assertTrue(session.removed.isEmpty())
         assertEquals(filtered, read(HlsAdDataSource(Fake(input.toByteArray(), other), session), other))
-        assertNull(session.timeline)
+        assertTrue(session.removed.isEmpty())
         select(other)
-        assertNotNull(session.timeline)
+        assertTrue(session.removed.isNotEmpty())
     }
 
     @Test fun keepsCueMarkersWithoutGamblingEvidence() {
         val session = HlsPlaybackSession(uri)
         assertEquals(playlist(), read(HlsAdDataSource(Fake(playlist().toByteArray(), uri), session)))
-        assertNull(session.timeline)
+        assertTrue(session.removed.isEmpty())
 
         val tagged = "#EXTM3U\n" + (0..10).joinToString("") { index ->
             when (index) {
@@ -143,6 +143,6 @@ class HlsAdDataSourceTest {
             }
         } + "#EXT-X-ENDLIST\n"
         assertEquals(tagged, read(HlsAdDataSource(Fake(tagged.toByteArray(), uri), session)))
-        assertNull(session.timeline)
+        assertTrue(session.removed.isEmpty())
     }
 }

@@ -1,7 +1,6 @@
 package art.anjing.tigertv.ui.player
 
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -16,6 +15,9 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
@@ -41,6 +43,14 @@ import kotlin.math.abs
 
 enum class DanmakuAction { Toggle, Choose }
 
+private val ControlsScrim = Brush.verticalGradient(
+    0f to Color.Black.copy(alpha = 0.72f),
+    0.17f to Color.Black.copy(alpha = 0.55f),
+    0.32f to Color.Transparent,
+    0.52f to Color.Transparent,
+    1f to Color.Black.copy(alpha = 0.8f),
+)
+
 @Composable
 fun PlaybackControls(
     title: String, resource: String, snapshot: PlayerSnapshot, controls: PlaybackControlsState,
@@ -50,15 +60,11 @@ fun PlaybackControls(
     onFocus: (PlayerFocusArea) -> Unit, onPrevious: () -> Unit, onNext: () -> Unit,
     onTogglePlayback: () -> Unit, onSpeedMenu: () -> Unit, onSpeed: (Float) -> Unit,
     onSeekTo: (Long) -> Unit, danmakuEnabled: Boolean,
-    onDanmakuMenu: () -> Unit, onDanmakuAction: (DanmakuAction) -> Unit
+    onDanmakuMenu: () -> Unit, onDanmakuAction: (DanmakuAction) -> Unit,
+    positionProvider: () -> Long = { snapshot.positionMillis },
+    bufferedProvider: () -> Long = { snapshot.bufferedMillis },
 ) {
-    BoxWithConstraints(Modifier.fillMaxSize().background(Brush.verticalGradient(
-        0f to Color.Black.copy(alpha = 0.72f),
-        0.17f to Color.Black.copy(alpha = 0.55f),
-        0.32f to Color.Transparent,
-        0.52f to Color.Transparent,
-        1f to Color.Black.copy(alpha = 0.8f)
-    ))) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(ControlsScrim)) {
         val density = LocalDensity.current
         var danmakuWidth by remember { mutableStateOf(0.dp) }
         val stacked = maxWidth < 900.dp
@@ -125,25 +131,16 @@ fun PlaybackControls(
                 }
             }
             if (!controls.speedMenuOpen && !controls.danmakuQuickOpen) {
-                val position = controls.seek?.targetMillis ?: snapshot.positionMillis
-                Box(Modifier.fillMaxWidth()) {
-                    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 32.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                        val timeStyle = MaterialTheme.typography.bodyLarge.copy(fontFeatureSettings = "tnum")
-                        Text(formatPlaybackTime(position), color = Color.White, style = timeStyle)
-                        controls.seek?.let {
-                            val delta = it.targetMillis - it.originMillis
-                            Text((if (delta >= 0) "+" else "−") + formatPlaybackTime(abs(delta)),
-                                color = Color.White, style = timeStyle)
-                        }
-                        Text(if (snapshot.durationMillis > 0) formatPlaybackTime(snapshot.durationMillis) else "时长未知",
-                            color = Color.White.copy(alpha = 0.65f), style = timeStyle)
-                    }
-                    PlaybackTimeline(snapshot, position, timelineFocus, playFocus, onFocus, onSeekTo, Modifier.matchParentSize())
-                }
-                if (!snapshot.seekable) {
-                    Text(if (!snapshot.ready && snapshot.durationMillis == 0L) "正在获取时长…" else "当前视频不支持快进快退",
-                        color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.bodySmall)
-                }
+                PlaybackTimelineSection(
+                    snapshot = snapshot,
+                    seek = controls.seek,
+                    positionProvider = positionProvider,
+                    bufferedProvider = bufferedProvider,
+                    timelineFocus = timelineFocus,
+                    playFocus = playFocus,
+                    onFocus = onFocus,
+                    onSeekTo = onSeekTo,
+                )
             }
             val previousFocus = remember { FocusRequester() }
             val nextFocus = remember { FocusRequester() }
@@ -217,13 +214,57 @@ fun PlaybackControls(
 }
 
 @Composable
+private fun PlaybackTimelineSection(
+    snapshot: PlayerSnapshot,
+    seek: SeekPreview?,
+    positionProvider: () -> Long,
+    bufferedProvider: () -> Long,
+    timelineFocus: FocusRequester,
+    playFocus: FocusRequester,
+    onFocus: (PlayerFocusArea) -> Unit,
+    onSeekTo: (Long) -> Unit,
+) {
+    val position = seek?.targetMillis ?: positionProvider()
+    Box(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 32.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+            val timeStyle = MaterialTheme.typography.bodyLarge.copy(fontFeatureSettings = "tnum")
+            Text(formatPlaybackTime(position), color = Color.White, style = timeStyle)
+            seek?.let {
+                val delta = it.targetMillis - it.originMillis
+                Text((if (delta >= 0) "+" else "−") + formatPlaybackTime(abs(delta)),
+                    color = Color.White, style = timeStyle)
+            }
+            Text(if (snapshot.durationMillis > 0) formatPlaybackTime(snapshot.durationMillis) else "时长未知",
+                color = Color.White.copy(alpha = 0.65f), style = timeStyle)
+        }
+        PlaybackTimeline(snapshot, positionProvider, bufferedProvider, seek?.targetMillis, timelineFocus, playFocus, onFocus, onSeekTo, Modifier.matchParentSize())
+    }
+    if (!snapshot.seekable) {
+        Text(if (!snapshot.ready && snapshot.durationMillis == 0L) "正在获取时长…" else "当前视频不支持快进快退",
+            color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+@Composable
 private fun PlaybackTimeline(
-    snapshot: PlayerSnapshot, position: Long, timelineFocus: FocusRequester, playFocus: FocusRequester,
-    onFocus: (PlayerFocusArea) -> Unit, onSeekTo: (Long) -> Unit, modifier: Modifier = Modifier
+    snapshot: PlayerSnapshot,
+    positionProvider: () -> Long,
+    bufferedProvider: () -> Long,
+    seekTargetMillis: Long?,
+    timelineFocus: FocusRequester,
+    playFocus: FocusRequester,
+    onFocus: (PlayerFocusArea) -> Unit,
+    onSeekTo: (Long) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     var focused by remember { mutableStateOf(false) }
+    val position = seekTargetMillis ?: positionProvider()
     val progress = if (snapshot.durationMillis > 0) (position.toFloat() / snapshot.durationMillis).coerceIn(0f, 1f) else 0f
-    val buffered = if (snapshot.durationMillis > 0) (snapshot.bufferedMillis.toFloat() / snapshot.durationMillis).coerceIn(0f, 1f) else 0f
+    val colors = MaterialTheme.colorScheme
+    val trackColor = colors.onSurface.copy(alpha = 0.16f)
+    val bufferedColor = colors.onSurfaceVariant.copy(alpha = 0.5f)
+    val activeColor = colors.primary.copy(alpha = if (focused) 1f else 0.72f)
+    val thumbColor = colors.primary.copy(alpha = if (focused) 1f else 0.5f)
     Box(modifier.testTag("player-timeline").fillMaxWidth().heightIn(min = 56.dp).focusRequester(timelineFocus).focusProperties {
         up = FocusRequester.Cancel
         down = playFocus
@@ -232,7 +273,7 @@ private fun PlaybackTimeline(
     }.onFocusChanged {
         focused = it.isFocused
         if (it.isFocused) onFocus(PlayerFocusArea.Timeline)
-    }.scale(if (focused) UiMetrics.focusedScale else 1f).semantics {
+    }.semantics {
         contentDescription = "播放进度"
         progressBarRangeInfo = ProgressBarRangeInfo(progress, 0f..1f)
         if (snapshot.seekable) setProgress { fraction ->
@@ -240,19 +281,23 @@ private fun PlaybackTimeline(
             true
         }
     }.focusable()) {
-        val colors = MaterialTheme.colorScheme
-        BoxWithConstraints(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-            .padding(start = 16.dp, end = 16.dp, bottom = 4.dp).height(24.dp).clearAndSetSemantics {}) {
-            val track = Modifier.align(Alignment.Center).fillMaxWidth().height(4.dp)
-            LinearProgressIndicator(progress = { buffered }, modifier = track,
-                color = colors.onSurfaceVariant.copy(alpha = 0.5f), trackColor = colors.onSurface.copy(alpha = 0.16f),
-                gapSize = 0.dp, drawStopIndicator = {})
-            LinearProgressIndicator(progress = { progress }, modifier = track,
-                color = colors.primary.copy(alpha = if (focused) 1f else 0.72f), trackColor = Color.Transparent,
-                gapSize = 0.dp, drawStopIndicator = {})
-            val thumbSize = 14.dp
-            Box(Modifier.align(Alignment.CenterStart).offset(x = maxWidth * progress - thumbSize / 2)
-                .size(thumbSize).background(colors.primary.copy(alpha = if (focused) 1f else 0.5f), CircleShape))
+        Canvas(
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                .padding(start = 16.dp, end = 16.dp, bottom = 4.dp).height(24.dp).clearAndSetSemantics {},
+        ) {
+            val bufferedRatio = if (snapshot.durationMillis > 0) (bufferedProvider().toFloat() / snapshot.durationMillis).coerceIn(0f, 1f) else 0f
+            val trackHeight = (if (focused) 6.dp else 4.dp).toPx()
+            val trackTop = (size.height - trackHeight) / 2f
+            val radius = CornerRadius(trackHeight / 2f, trackHeight / 2f)
+            drawRoundRect(trackColor, Offset(0f, trackTop), Size(size.width, trackHeight), radius)
+            if (bufferedRatio > 0f) {
+                drawRoundRect(bufferedColor, Offset(0f, trackTop), Size(size.width * bufferedRatio, trackHeight), radius)
+            }
+            if (progress > 0f) {
+                drawRoundRect(activeColor, Offset(0f, trackTop), Size(size.width * progress, trackHeight), radius)
+            }
+            val thumbRadius = (if (focused) 8.dp else 6.dp).toPx()
+            drawCircle(thumbColor, radius = thumbRadius, center = Offset(size.width * progress, size.height / 2f))
         }
     }
 }

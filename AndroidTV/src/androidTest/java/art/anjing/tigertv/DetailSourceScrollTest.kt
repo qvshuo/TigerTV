@@ -16,7 +16,6 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.tv.material3.Surface
 import art.anjing.tigertv.core.*
-import art.anjing.tigertv.data.TigerTVRepository
 import art.anjing.tigertv.ui.detail.DetailScreen
 import art.anjing.tigertv.ui.theme.TigerTVTheme
 import art.anjing.tigertv.ui.viewmodel.TigerTVViewModel
@@ -70,12 +69,21 @@ class DetailSourceScrollTest {
             }
             val content = if (secondDetail) { if (shortSynopsis) "简短介绍" else longSynopsis } else synopsis
             if (secondDetail && failDetail) respond("""{"code":0,"msg":"fixture failure","list":[]}""")
-            else respond("""{"code":1,"list":[{"vod_id":1,"vod_name":"切源测试","vod_year":"2026","vod_director":"导演甲","vod_actor":"主演甲","vod_content":"$content","vod_play_from":"主线","vod_play_url":"${if (secondDetail && emptyEpisodes) "" else episodes}"}]}""")
+            else {
+                val hasBackup = grouped && secondDetail
+                val lines = if (hasBackup) "主线\$\$\$备用线" else "主线"
+                val links = when {
+                    secondDetail && emptyEpisodes -> ""
+                    hasBackup -> "$episodes\$\$\$备用集\$https://media.test/backup.m3u8"
+                    else -> episodes
+                }
+                respond("""{"code":1,"list":[{"vod_id":1,"vod_name":"切源测试","vod_year":"2026","vod_director":"导演甲","vod_actor":"主演甲","vod_content":"$content","vod_play_from":"$lines","vod_play_url":"$links"}]}""")
+            }
         })))
         val store = ViewModelStore()
         lateinit var model: TigerTVViewModel
         compose.runOnIdle {
-            model = TigerTVViewModel(TigerTVRepository(core), instrumentation.targetContext)
+            model = TigerTVViewModel(core)
             store.put("detail", model)
             model.onKeywordChange("切源测试")
             model.search()
@@ -131,7 +139,7 @@ class DetailSourceScrollTest {
                 val grid = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
                 grid.performScrollToNode(hasText("第113集"))
                 compose.onNode(hasText("第113集") and hasClickAction())
-                    .performSemanticsAction(SemanticsActions.RequestFocus) { it() }
+                    .performSemanticsAction(SemanticsActions.RequestFocus) { assertTrue(it()) }
                 instrumentation.sendKeyDownUpSync(down)
                 compose.mainClock.advanceTimeBy(600)
                 compose.waitForIdle()
@@ -146,7 +154,7 @@ class DetailSourceScrollTest {
             }
             val layouts = mutableListOf<TextLayoutResult>()
             compose.onNodeWithText(synopsis, useUnmergedTree = true)
-                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(layouts)) }
             assertFalse("Synopsis must display its full text", layouts.single().hasVisualOverflow)
             if (!startsShort) assertTrue("Long synopsis must remain expanded", layouts.single().lineCount > 3)
             compose.onNodeWithText("展开").assertDoesNotExist()
@@ -162,7 +170,7 @@ class DetailSourceScrollTest {
             compose.waitForIdle()
             val source = compose.onNode(hasText("源乙") and hasClickAction())
             source.assertIsFocused()
-            compose.onNodeWithText("源丙").assertIsDisplayed().assertIsNotEnabled()
+            compose.onNodeWithText("源丙").assertDoesNotExist()
             fun scrollPosition() = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
                 .fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value()
             val before = source.fetchSemanticsNode().boundsInRoot
@@ -201,6 +209,13 @@ class DetailSourceScrollTest {
             compose.waitForIdle()
             if (failDetail) {
                 compose.onNodeWithText("重试").assertIsFocused().assertIsDisplayed()
+            } else if (grouped) {
+                compose.onNodeWithText("主线").assertIsSelected().assertIsFocused()
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
+                compose.onNodeWithText("备用线").assertIsFocused()
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+                compose.onNodeWithText("备用线").assertIsSelected().assertIsFocused()
+                assertEquals(listOf("备用集"), model.episodes.map { it.name })
             } else {
                 compose.onNode(hasText("集", substring = true) and hasClickAction() and isFocused()).assertIsDisplayed()
                 compose.onNodeWithText("主线").assertDoesNotExist()

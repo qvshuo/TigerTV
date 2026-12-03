@@ -5,33 +5,42 @@
   import type { TigerVideoPlayer, TigerVideoSkin } from './player-skin.ts'
   import '@videojs/html/i18n'
   import '@videojs/html/i18n/locales/zh-CN/register'
-  import type { HlsJsVideoElement } from '@videojs/html/media/hlsjs-video'
-  import { displaySourceName, webUrl, type Episode } from './api.ts'
-  import { effectiveTime, originalTime, type Interval } from './hls.ts'
-  import { getPosition, getSpeed, getVolume, recordStarted, savePosition, saveSpeed, saveVolume, type PlaybackOptions, type Selection, type Settings } from './storage.ts'
+  import { displaySourceName, type Episode } from './api.ts'
+  import { saveVolume, type PlaybackOptions, type Selection, type Settings } from './storage.ts'
   import { drawComments } from './danmaku/canvas.ts'
   import { danmakuSession } from './danmaku/session.svelte.ts'
+  import { startPlaybackController, type Media } from './playback-controller.ts'
   import ChoicePicker from './ChoicePicker.svelte'
 
-  type Media = HTMLVideoElement | HlsJsVideoElement
-  let { selection, episode, settings, danmakuServer, onBack, onDanmakuSettings, playbackEpisodes, onSelectEpisode, inherited }:
-    { selection: Selection; episode: Episode; settings: Settings; danmakuServer: string; onBack: () => void; playbackEpisodes: Episode[];
-      onDanmakuSettings: () => void; onSelectEpisode: (index: number, options?: PlaybackOptions) => void;
+  let { selection, episode, settings, danmakuServer, onBack, onChooseSource, onDanmakuSettings, playbackEpisodes, onSelectEpisode, inherited }:
+    { selection: Selection; episode: Episode; settings: Settings; danmakuServer: string; onBack: () => void; onChooseSource: () => void; playbackEpisodes: Episode[];
+      onDanmakuSettings: (trigger: HTMLElement) => void; onSelectEpisode: (index: number, options?: PlaybackOptions) => void;
       inherited?: PlaybackOptions } = $props()
+
   let container = $state<TigerVideoSkin>()
   let player = $state<TigerVideoPlayer>()
   let danmakuLayer = $state<HTMLDivElement>()
-  let danmakuFontSize = 0
   let canvas = $state<HTMLCanvasElement>()
   let dialog = $state<HTMLDialogElement>()
+  let episodeDialog = $state<HTMLDialogElement>()
+  let danmakuTrigger = $state<HTMLButtonElement>()
+  let retryButton = $state<HTMLButtonElement>()
+
   let danmakuPickerOpen = $state(false)
   let hasVideoFrame = $state(false)
-  let episodeDialog = $state<HTMLDialogElement>()
+  let attempt = $state(0)
+  let playbackError = $state(false)
+
   let media: Media | undefined
-  let duration = $state(0)
-  let volume = $state(1)
-  let muted = $state(false)
-  let removed = $state.raw<Interval[]>([])
+  let duration = 0
+  let volume = 1
+  let muted = false
+  let buffering = true
+  let danmakuFontSize = 0
+  let releaseAttempt: (() => void) | undefined
+  let wakeDanmaku: (reset?: boolean) => void = () => {}
+  let fullscreenExitedAt = -Infinity
+
   const danmaku = danmakuSession(
     () => selection, () => danmakuServer, () => inherited?.danmakuEnabled,
     () => Boolean(dialog?.open), () => dialog?.close(),
@@ -39,25 +48,23 @@
   )
   const danmakuStatus = $derived(hasVideoFrame && danmaku.enabled && !danmakuPickerOpen && !danmaku.track
     ? danmaku.status : undefined)
+
   $effect(() => {
     if (!danmakuStatus?.transient) return
     const timer = window.setTimeout(danmaku.clearStatus, danmakuRules.render.statusDurationMs)
     return () => window.clearTimeout(timer)
   })
-  let flush = () => {}
-  let wakeDanmaku: (reset?: boolean) => void = () => {}
-  let buffering = true
-  let fullscreenExitedAt = -Infinity
+  $effect(() => {
+    if (playbackError) retryButton?.focus({ preventScroll: true })
+  })
 
   function fullscreenChanged() {
     if (!document.fullscreenElement) fullscreenExitedAt = performance.now()
   }
-
   function toggle() {
     if (!media) return
-    if (media.paused) {
-      void media.play().catch(() => {})
-    } else media.pause()
+    if (media.paused) void media.play().catch(() => {})
+    else media.pause()
   }
   function seek(time: number) {
     if (media && duration > 0) media.currentTime = Math.max(0, Math.min(Math.max(0, duration - 0.1), time))
@@ -71,19 +78,20 @@
     saveVolume(volume, muted, settings.rememberVolume)
   }
   function exit(action: () => void) {
-    flush()
-    media?.pause()
     if (player?.store?.isFullscreen && !document.fullscreenElement) {
       void player.store.exitFullscreen().catch(() => {})
     }
+    closeAttempt()
     action()
   }
+  export function closeAttempt() { releaseAttempt?.() }
   function showPicker(trigger: HTMLButtonElement, picker?: HTMLDialogElement) {
     trigger.focus({ preventScroll: true })
     picker?.showModal()
   }
   function shortcut(event: KeyboardEvent) {
-    if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || dialog?.open || episodeDialog?.open || document.querySelector(':popover-open')) return
+    if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || document.querySelector(':modal, :popover-open')) return
+    if (playbackError && event.key !== 'Escape') return
     const target = event.composedPath()[0]
     if (target instanceof Element && target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return
     if (event.key === ' ' && target instanceof Element && target.closest('button, a, [role=button]')) return
@@ -117,248 +125,40 @@
     event.preventDefault()
     event.stopPropagation()
   }
+
   $effect(() => {
     const session = selection
-    const link = episode.url
+    const currentAttempt = attempt
+    const ep = episode
     const mount = container
-    const priorOptions = inherited
     const overlay = danmakuLayer
+    const priorOptions = inherited
     if (!mount || !overlay) return
-    const prefs = untrack(() => ({ ...settings }))
-    const url = webUrl(link)
-    duration = 0
-    removed = []
-    let speed = getSpeed(session.work.id, prefs.rememberSpeed)
-    const volumeSettings = priorOptions ?? getVolume(prefs.rememberVolume)
-    volume = volumeSettings.volume
-    muted = volumeSettings.muted
-    const hls = url !== '' && /\.m3u8$/i.test(new URL(url).pathname)
-    let nativeFallback = false
-    let active = true
-    let attemptedPlay = false
-    let started = false
-    let ended = false
-    let livePosition = getPosition(session)
-    let lastSaved = livePosition
-    let cleanupMedia = () => {}
-
-    let hlsLoader: typeof import('./hls-loader.ts').playlistLoader | undefined
-    let cachedIntervals: typeof import('./hls-loader.ts').cachedRemovedIntervals | undefined
-    let prefetchPlaylistFn: typeof import('./hls-loader.ts').prefetchPlaylist | undefined
-    let prefetch: typeof import('./hls-prefetch.ts').fragmentLoader | undefined
-    let warmSegmentFn: typeof import('./hls-prefetch.ts').warmSegment | undefined
-    const install = () => {
-      const el = hls && !nativeFallback ? document.createElement('hlsjs-video') as HlsJsVideoElement : document.createElement('video')
-      media = el
-      hasVideoFrame = false
-      buffering = true
-      wakeDanmaku(true)
-      const events = new AbortController()
-      let playedHere = false
-      let failed = false
-      let preheatedNext = false
-      function save() {
-        if (!playedHere || ended || el.seeking || !Number.isFinite(el.currentTime)) return
-        livePosition = originalTime(el.currentTime, removed)
-        if (lastSaved !== livePosition) {
-          savePosition(session, livePosition, Number.isFinite(el.duration) && el.duration > 0
-            ? Math.round(el.currentTime / el.duration * 100) : undefined)
-          lastSaved = livePosition
-        }
-        const remaining = Number.isFinite(el.duration) && el.duration > 0 ? el.duration - el.currentTime : Infinity
-        if (!preheatedNext && settings.autoNext && !ended && remaining <= 30) {
-          preheatedNext = true
-          const nextEp = playbackEpisodes[session.index + 1]
-          const nextUrl = nextEp ? webUrl(nextEp.url) : ''
-          if (nextUrl && /\.m3u8$/i.test(new URL(nextUrl).pathname) && prefetchPlaylistFn) {
-            void prefetchPlaylistFn(nextUrl, prefs.filterAds, events.signal).then(entry => {
-              if (!events.signal.aborted && entry?.firstSegmentUrl) warmSegmentFn?.(entry.firstSegmentUrl, events.signal)
-            })
-          }
-        }
-      }
-      flush = save
-      const on = (name: string, handler: EventListener) => el.addEventListener(name, handler, { signal: events.signal })
-      let waitingForFrame = false
-      function firstFrame() {
-        if (hasVideoFrame || waitingForFrame || el.videoHeight <= 0) return
-        const video = el instanceof HTMLVideoElement ? el : el.engine?.media
-        if (video instanceof HTMLVideoElement && video.requestVideoFrameCallback) {
-          waitingForFrame = true
-          const callback = video.requestVideoFrameCallback(() => {
-            if (!events.signal.aborted) hasVideoFrame = true
-          })
-          events.signal.addEventListener('abort', () => video.cancelVideoFrameCallback(callback), { once: true })
-        } else hasVideoFrame = true
-      }
-      for (const event of ['loadeddata', 'playing']) on(event, firstFrame)
-
-      const placeDanmaku = () => {
-        const width = el.clientWidth
-        const height = el.clientHeight
-        const aspect = el.videoWidth > 0 && el.videoHeight > 0 ? el.videoWidth / el.videoHeight : width / height
-        if (!width || !height || !Number.isFinite(aspect) || aspect <= 0) return
-        const contentWidth = Math.min(width, height * aspect)
-        const contentHeight = Math.min(height, width / aspect)
-        overlay.style.width = `${contentWidth}px`
-        overlay.style.blockSize = `${Math.min(contentHeight, danmakuRules.render.fontSizeWeb * danmakuRules.render.lineHeight * danmakuRules.render.lanes)}px`
-        overlay.style.left = `${(width - contentWidth) / 2}px`
-        overlay.style.top = `${(height - contentHeight) / 2}px`
-        const fontSize = danmakuRules.render.fontSizeWeb
-        if (fontSize !== danmakuFontSize) {
-          danmakuFontSize = fontSize
-          wakeDanmaku(true)
-        }
-      }
-      const layout = new ResizeObserver(placeDanmaku)
-      layout.observe(el)
-      layout.observe(mount)
-      on('resize', placeDanmaku)
-      window.visualViewport?.addEventListener('resize', placeDanmaku, { signal: events.signal })
-      for (const event of ['waiting', 'seeking']) on(event, () => { buffering = true; wakeDanmaku(event === 'seeking') })
-      on('playing', () => { buffering = false; wakeDanmaku() })
-      on('seeked', () => { buffering = el.readyState < 3; wakeDanmaku(true) })
-      for (const event of ['pause', 'ratechange', 'ended', 'loadeddata']) on(event, () => wakeDanmaku())
-
-      on('loadedmetadata', () => {
-        placeDanmaku()
-        const resume = effectiveTime(livePosition, removed)
-        if (resume > 0 && Math.abs(el.currentTime - resume) > 1.5 && (!Number.isFinite(el.duration) || resume < el.duration - 0.25)) {
-          el.currentTime = resume
-        }
-        duration = Number.isFinite(el.duration) ? el.duration : 0
-        el.playbackRate = speed
-        if (!attemptedPlay) void el.play().catch(() => {})
-        attemptedPlay = true
-      })
-      on('durationchange', () => { duration = Number.isFinite(el.duration) ? el.duration : 0 })
-      on('play', () => { ended = false })
-      on('playing', () => {
-        playedHere = true
-        if (!started) { started = true; recordStarted(session) }
-      })
-      on('pause', save)
-      on('seeked', save)
-      on('ratechange', () => {
-        if (el.playbackRate === speed) return
-        speed = el.playbackRate
-        el.defaultPlaybackRate = speed
-        saveSpeed(session.work.id, speed, prefs.rememberSpeed)
-      })
-      on('volumechange', () => {
-        volume = el.volume
-        muted = el.muted
-        saveVolume(volume, muted, prefs.rememberVolume)
-      })
-      on('ended', () => {
-        if (!active || !playedHere || ended || failed) return
-        ended = true
-        savePosition(session, 0, 100)
-        lastSaved = 0
-        if (settings.autoNext && playbackEpisodes[session.index + 1]) onSelectEpisode(session.index + 1, {
-          volume: el.volume, muted: el.muted, danmakuEnabled: danmaku.enabled,
-        })
-      })
-      on('error', () => {
-        if (!active) return
-        save()
-        if (!(el instanceof HTMLVideoElement) && el.engineName === 'hlsjs' &&
-          document.createElement('video').canPlayType('application/vnd.apple.mpegurl')) {
-          cleanupMedia()
-          nativeFallback = true
-          attemptedPlay = false
-          removed = []
-          install()
-          return
-        }
-        failed = true
-      })
-      const visibility = () => { if (document.hidden) save() }
-      document.addEventListener('visibilitychange', visibility, { signal: events.signal })
-      window.addEventListener('pagehide', save, { signal: events.signal })
-      const timer = window.setInterval(save, 5000)
-      cleanupMedia = () => {
-        save()
-        events.abort()
-        hasVideoFrame = false
-        layout.disconnect()
-        buffering = true
-        wakeDanmaku(true)
-        window.clearInterval(timer)
-        el.pause()
-        if (el instanceof HTMLVideoElement) {
-          el.removeAttribute('src')
-          el.load()
-        }
-        el.remove()
-      }
-
-      el.setAttribute('playsinline', '')
-      el.setAttribute('preload', 'auto')
-      mount.insertBefore(el, overlay)
-      placeDanmaku()
-      el.volume = volume
-      el.muted = muted
-      el.defaultPlaybackRate = speed
-      el.playbackRate = speed
-      if (el instanceof HTMLVideoElement) el.src = url
-      else {
-        const filtering = hlsLoader?.(intervals => {
-          if (active && media === el) {
-            const changed = removed.length !== intervals.length ||
-              removed.some(({ start, end }, index) => start !== intervals[index].start || end !== intervals[index].end)
-            removed = intervals
-            if (changed) wakeDanmaku(true)
-          }
-        }, prefs.filterAds)
-        if (filtering && prefs.filterAds) el.addEventListener('loadedmetadata', () => {
-          if (el.engine) events.signal.addEventListener('abort', filtering.bind(el.engine), { once: true })
-        }, { once: true, signal: events.signal })
-        const initialRemoved = (prefs.filterAds ? cachedIntervals?.(url, true) : undefined) ?? []
-        if (initialRemoved.length) removed = initialRemoved
-        const startPosition = livePosition > 0 ? effectiveTime(livePosition, initialRemoved) : -1
-        el.source = {
-          src: url, type: 'application/vnd.apple.mpegurl', preferPlayback: 'mse',
-          engine: { hlsJs: {
-            startPosition,
-            pLoader: filtering?.pLoader,
-            fLoader: prefetch?.(() => el.engine, el, events.signal),
-          } },
-        }
-      }
-    }
-    if (hls) {
-      void Promise.all([
-        import('@videojs/html/media/hlsjs-video'),
-        import('./hls-loader.ts'),
-        import('./hls-prefetch.ts'),
-      ])
-        .then(async ([, loaderMod, fragments]) => {
-          if (!active) return
-          hlsLoader = loaderMod.playlistLoader
-          cachedIntervals = loaderMod.cachedRemovedIntervals
-          prefetchPlaylistFn = loaderMod.prefetchPlaylist
-          prefetch = fragments.fragmentLoader
-          warmSegmentFn = fragments.warmSegment
-          if (livePosition > 0 && prefs.filterAds && !loaderMod.cachedRemovedIntervals(url, true)) {
-            await Promise.race([
-              loaderMod.prefetchPlaylist(url, true),
-              new Promise(resolve => window.setTimeout(resolve, 2000)),
-            ])
-          }
-          if (active) install()
-        })
-        .catch(() => {
-          if (!active) return
-          nativeFallback = true
-          install()
-        })
-    } else untrack(install)
+    playbackError = false
+    const release = startPlaybackController({
+      mount,
+      overlay,
+      selection: session,
+      episode: ep,
+      playbackEpisodes,
+      settings: untrack(() => ({ ...settings })),
+      priorOptions,
+      danmakuEnabled: () => danmaku.enabled,
+      autoNextEnabled: () => settings.autoNext,
+      onMediaChange: el => { media = el },
+      onDuration: value => { duration = value },
+      onVolume: (v, m) => { volume = v; muted = m },
+      onFirstFrame: ready => { hasVideoFrame = ready },
+      onBuffering: state => { buffering = state },
+      onWakeDanmaku: seekReset => { wakeDanmaku(seekReset) },
+      onFontSize: size => { danmakuFontSize = size },
+      onFail: () => { if (selection === session && attempt === currentAttempt) playbackError = true },
+      onSelectEpisode,
+    })
+    releaseAttempt = release
     return () => {
-      active = false
-      cleanupMedia()
-      media = undefined
-      flush = () => {}
+      release()
+      if (releaseAttempt === release) releaseAttempt = undefined
     }
   })
 
@@ -385,8 +185,8 @@
       if (next === 0) frame = requestAnimationFrame(paint)
       else if (Number.isFinite(next)) timer = window.setTimeout(paint, Math.max(1, (next - time) * 1000 / el.playbackRate))
     }
-    wakeDanmaku = (seek = false) => {
-      reset ||= seek
+    wakeDanmaku = (seekReset = false) => {
+      reset ||= seekReset
       cancelPaint()
       frame = requestAnimationFrame(paint)
     }
@@ -408,7 +208,7 @@
 
 <svelte:window onkeydown={shortcut} />
 <svelte:document onfullscreenchange={fullscreenChanged} />
-<div class="mb-5 flex flex-wrap items-center gap-3">
+<div class="page-actions">
   <button class="quiet" onclick={() => exit(onBack)}>← 返回</button>
 </div>
 <media-i18n lang="zh-CN"><tiger-video-player bind:this={player}>
@@ -420,10 +220,18 @@
   </tiger-video-skin>
 </tiger-video-player></media-i18n>
 
+{#if playbackError}
+  <div class="feedback">
+    <p role="alert">无法播放</p>
+    <button class="primary" bind:this={retryButton} onclick={() => { attempt++ }}>重试</button>
+    <button class="quiet" onclick={() => exit(onChooseSource)}>返回选源</button>
+  </div>
+{/if}
+
 <div class="player-meta">
   <div>
     <h1>{selection.work.display.title}</h1>
-    <p class="muted">{selection.episode || `第 ${selection.index + 1} 集`} · {displaySourceName(selection.source.site.name)}</p>
+    <p class="muted">{[selection.episode || `第 ${selection.index + 1} 集`, displaySourceName(selection.source.site.name)].filter(Boolean).join(' · ')}</p>
   </div>
   <div class="player-actions">
     <button class="quiet" onclick={event => showPicker(event.currentTarget, episodeDialog)} aria-haspopup="dialog">选集</button>
@@ -431,12 +239,12 @@
       <input type="checkbox" role="switch" checked={danmaku.enabled} onchange={event => danmaku.setDanmakuEnabled(event.currentTarget.checked)} />
       弹幕
     </label>
-    <button class="quiet" onclick={event => showDanmakuPicker(event.currentTarget)} aria-haspopup="dialog">选择弹幕</button>
+    <button class="quiet" bind:this={danmakuTrigger} onclick={event => showDanmakuPicker(event.currentTarget)} aria-haspopup="dialog">选择弹幕</button>
   </div>
 </div>
 
 <dialog class="episode-dialog" bind:this={episodeDialog} aria-labelledby="playback-episodes-heading">
-  <form method="dialog" class="flex items-center justify-between gap-3">
+  <form method="dialog" class="dialog-header">
     <h2 id="playback-episodes-heading">选集</h2>
     <button class="quiet">关闭</button>
   </form>
@@ -456,7 +264,7 @@
 
 <dialog bind:this={dialog} aria-labelledby="danmaku-heading" ontoggle={event => { danmakuPickerOpen = event.newState === 'open' }}
   onclose={() => dialog?.querySelectorAll<HTMLElement>('.picker-field ul[popover]').forEach(panel => panel.hidePopover())}>
-  <form method="dialog" class="mb-5 flex items-center justify-between gap-3">
+  <form method="dialog" class="dialog-header">
     <h2 id="danmaku-heading">选择弹幕</h2>
     <button class="quiet">关闭</button>
   </form>
@@ -481,9 +289,9 @@
     <p class="muted picker-status" role="status">{danmaku.manualStatus}</p>
   {:else}
     <p class="muted">未设置弹幕服务地址</p>
-    <button type="button" class="primary mt-3" onclick={() => {
+    <button type="button" class="primary picker-action" onclick={() => {
       dialog?.close()
-      exit(onDanmakuSettings)
+      if (danmakuTrigger) onDanmakuSettings(danmakuTrigger)
     }}>前往设置</button>
   {/if}
 </dialog>

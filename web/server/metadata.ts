@@ -2,18 +2,23 @@ import danmakuSelection from '../../shared/danmaku-selection.json' with { type: 
 import doubanCategories from '../../shared/douban-categories.json' with { type: 'json' }
 import networkTimeouts from '../../shared/network-timeouts.json' with { type: 'json' }
 import { isIP } from 'node:net'
+import { gzip } from 'node:zlib'
+import { promisify } from 'node:util'
 import { object, parseJson, readBounded, readText } from '../common/http.ts'
+
+const gzipAsync = promisify(gzip)
+const decoder = new TextDecoder()
 
 import { hotLimit, posterRoute } from '../common/douban.ts'
 import { isCatalogSource, sourceRecommendation, type SourceRecommendation } from '../common/source-config.ts'
 
 export const metadataPrefix = '/api/metadata/'
-const userAgent = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15'
+const userAgent = networkTimeouts.userAgent
 const categories = new Set(doubanCategories.map(({ collection }) => collection))
 const cardFields = ['vod_id', 'vod_name', 'vod_pic', 'vod_year', 'vod_remarks', 'type_name']
 const detailFields = [...cardFields, 'vod_content', 'vod_area', 'vod_play_from', 'vod_play_url']
 const operations = ['ac', 'wd', 'ids', 'pg', 'pagesize']
-type Site = { name: string; api: string; gateway: string; recommendation?: SourceRecommendation }
+type Site = { name: string; api: string; recommendation?: SourceRecommendation }
 
 const trustedHttp = 'http://caiji.dyttzyapi.com/api.php/provide/vod'
 const trustedWrappers = new Set([
@@ -39,7 +44,7 @@ export function loadSources(raw: unknown, subset = '') {
       continue
     }
     const recommendation = sourceRecommendation(rest.recommendation)
-    sites.set(key, { name, api, gateway: key, ...(recommendation && { recommendation }) })
+    sites.set(key, { name, api, ...(recommendation && { recommendation }) })
     seen.add(api)
   }
   if (!sites.size) throw new Error('No supported metadata sources configured')
@@ -68,10 +73,19 @@ const validNumber = (value: string, max: number) => /^[1-9]\d*$/.test(value) && 
 const pick = (value: Record<string, unknown>, fields: string[]) => Object.fromEntries(fields.map(key => [key, value[key]]))
 const badQuery = (search: string) => /;|%(?![0-9a-f]{2})/i.test(search)
 const duplicateParam = (params: URLSearchParams) => new Set(params.keys()).size !== params.size
-const encoder = new TextEncoder()
 const maxDanmakuCacheBytes = 64 * 1024 * 1024
+const maxPosterCacheBytes = 16 * 1024 * 1024
+const hotCacheTtlMs = 5 * 60_000
+const posterCacheTtlMs = 30 * 60_000
 
-type DanmakuCacheEntry = { raw: Uint8Array<ArrayBuffer>; gzip?: Uint8Array<ArrayBuffer>; expiresAt: number; size: number }
+type DanmakuCacheEntry = {
+  raw: Uint8Array<ArrayBuffer>
+  gzip?: Uint8Array<ArrayBuffer>
+  gzipPromise?: Promise<Uint8Array<ArrayBuffer>>
+  expiresAt: number
+  size: number
+}
+type BytesCacheEntry = { raw: Uint8Array<ArrayBuffer>; expiresAt: number; size: number }
 
 function awaitWithSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   if (signal.aborted) return Promise.reject(signal.reason)
@@ -87,10 +101,16 @@ function awaitWithSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T
 
 export function createMetadata(sites: Map<string, Site>, origin = '', requestUpstream = fetch, timeout?: number, danmakuUrl = '') {
   const danmakuBase = parseDanmakuBase(danmakuUrl)
+  const catalog = Object.fromEntries([...sites].map(([key, { name, recommendation }]) => [key, { name, recommendation }]))
+  const upstreamLimit = 20
+  const backgroundLimit = 16
   let pending = 0
   let danmakuCacheBytes = 0
   const danmakuCache = new Map<string, DanmakuCacheEntry>()
   const danmakuInFlight = new Map<string, Promise<Uint8Array<ArrayBuffer>>>()
+  const hotCache = new Map<string, { body: string; expiresAt: number }>()
+  let posterCacheBytes = 0
+  const posterCache = new Map<string, BytesCacheEntry>()
 
   function evictDanmaku(now = Date.now()) {
     for (const [key, entry] of danmakuCache) {
@@ -113,17 +133,24 @@ export function createMetadata(sites: Map<string, Site>, origin = '', requestUps
     evictDanmaku()
   }
 
-  function serveDanmaku(key: string, entry: DanmakuCacheEntry, request: Request, headers: Headers) {
+  async function serveDanmaku(key: string, entry: DanmakuCacheEntry, request: Request, headers: Headers) {
     headers.append('Vary', 'Accept-Encoding')
     headers.set('Content-Type', 'application/json; charset=utf-8')
-    if (entry.raw.byteLength >= 1024 && request.headers.get('Accept-Encoding')?.toLowerCase().includes('gzip') && typeof Bun !== 'undefined') {
+    if (entry.raw.byteLength >= 1024 && request.headers.get('Accept-Encoding')?.toLowerCase().includes('gzip')) {
       if (!entry.gzip) {
-        entry.gzip = Bun.gzipSync(entry.raw)
-        if (danmakuCache.get(key) === entry) {
-          entry.size += entry.gzip.byteLength
-          danmakuCacheBytes += entry.gzip.byteLength
-          evictDanmaku()
-        }
+        entry.gzipPromise ??= gzipAsync(entry.raw).then(buf => {
+          const compressed = new Uint8Array(buf)
+          entry.gzip = compressed
+          if (danmakuCache.get(key) === entry) {
+            entry.size += compressed.byteLength
+            danmakuCacheBytes += compressed.byteLength
+            evictDanmaku()
+          }
+          return compressed
+        }).finally(() => {
+          entry.gzipPromise = undefined
+        })
+        await entry.gzipPromise
       }
       headers.set('Content-Encoding', 'gzip')
       return new Response(entry.gzip as BodyInit, { headers })
@@ -146,7 +173,7 @@ export function createMetadata(sites: Map<string, Site>, origin = '', requestUps
     if (request.method !== 'GET') return fail(405, 'GET required')
     const inbound = new URL(request.url)
     const route = inbound.pathname.slice(metadataPrefix.length)
-    if (route === 'config' && !inbound.search) return json({ api_site: Object.fromEntries(sites), defaultDanmaku: Boolean(danmakuBase) })
+    if (route === 'config' && !inbound.search) return json({ api_site: catalog, defaultDanmaku: Boolean(danmakuBase) })
 
     const isDanmaku = Boolean(danmakuBase && route.startsWith('danmaku/'))
     const poster = !inbound.search && posterRoute.exec(route)
@@ -202,7 +229,7 @@ export function createMetadata(sites: Map<string, Site>, origin = '', requestUps
 
       let flight = danmakuInFlight.get(cacheKey)
       if (!flight) {
-        if (pending >= 20) return fail(503, 'Metadata busy')
+        if (pending >= backgroundLimit) return fail(503, 'Metadata busy')
         const ttl = danmakuTtl
         const isTrack = danmakuTrack
         const requestTimeout = timeout ?? upstreamTimeout
@@ -213,10 +240,22 @@ export function createMetadata(sites: Map<string, Site>, origin = '', requestUps
               headers: upstreamHeaders, redirect: 'error',
               signal: AbortSignal.timeout(requestTimeout),
             })
-            const text = await readText(response)
-            const parsed = JSON.parse(text)
+            const chunks: Uint8Array[] = []
+            let totalBytes = 0
+            const raw = await readBounded(response, 10 * 1024 * 1024, bytes => {
+              chunks.push(bytes)
+              totalBytes += bytes.byteLength
+            }, () => {
+              const joined = new Uint8Array(totalBytes)
+              let offset = 0
+              for (const chunk of chunks) {
+                joined.set(chunk, offset)
+                offset += chunk.byteLength
+              }
+              return joined
+            })
+            const parsed = JSON.parse(decoder.decode(raw))
             if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Invalid danmaku response')
-            const raw = encoder.encode(text)
             const record = parsed as Record<string, unknown>
             const eligible = isTrack
               ? Array.isArray(record.comments) && record.comments.length > 0
@@ -243,12 +282,32 @@ export function createMetadata(sites: Map<string, Site>, origin = '', requestUps
     } else if (poster) {
       target = new URL(`https://${poster[1]}.doubanio.com/view/photo/m_ratio_poster/public/${poster[2]}`)
       upstreamHeaders.set('Referer', 'https://m.douban.com/')
+      const cachedPoster = posterCache.get(target.href)
+      if (cachedPoster) {
+        posterCache.delete(target.href)
+        if (cachedPoster.expiresAt > Date.now()) {
+          posterCache.set(target.href, cachedPoster)
+          headers.set('Content-Type', 'image/jpeg')
+          headers.set('Cache-Control', 'public, max-age=86400')
+          return new Response(cachedPoster.raw as BodyInit, { headers })
+        }
+        posterCacheBytes -= cachedPoster.size
+      }
     } else if (operation === 'hot' && categories.has(key)) {
       const start = inbound.searchParams.get('start') ?? '0'
       if (inbound.searchParams.size > (inbound.searchParams.has('start') ? 1 : 0) ||
           !/^(0|[1-9]\d{0,4})$/.test(start)) return fail(400, 'Invalid recommendation offset')
       target = new URL(`https://m.douban.com/rexxar/api/v2/subject_collection/${key}/items?start=${start}&count=${hotLimit}`)
       upstreamHeaders.set('Referer', 'https://m.douban.com/tv/')
+      const cachedHot = hotCache.get(target.href)
+      if (cachedHot) {
+        hotCache.delete(target.href)
+        if (cachedHot.expiresAt > Date.now()) {
+          hotCache.set(target.href, cachedHot)
+          headers.set('Content-Type', 'application/json; charset=utf-8')
+          return new Response(cachedHot.body, { headers })
+        }
+      }
     } else if (site && (operation === 'search' || operation === 'detail')) {
       if (badQuery(inbound.search)) return fail(400, 'Invalid query')
       const params = inbound.searchParams
@@ -276,7 +335,7 @@ export function createMetadata(sites: Map<string, Site>, origin = '', requestUps
       if (nested) target.searchParams.set('url', nested.href)
     } else return fail(404, 'Unknown metadata route')
 
-    if (pending >= 20) return fail(503, 'Metadata busy')
+    if (pending >= (operation === 'detail' ? upstreamLimit : backgroundLimit)) return fail(503, 'Metadata busy')
     pending++
     try {
       const response = await requestUpstream(target, {
@@ -288,26 +347,61 @@ export function createMetadata(sites: Map<string, Site>, origin = '', requestUps
           void response.body?.cancel().catch(() => {})
           return fail(502, 'Upstream poster unavailable')
         }
-        const chunks: BlobPart[] = []
-        const image = await readBounded(response, 2 * 1024 * 1024, bytes => { chunks.push(Uint8Array.from(bytes)) },
-          () => new Blob(chunks, { type: 'image/jpeg' }))
+        const chunks: Uint8Array[] = []
+        let totalBytes = 0
+        const image = await readBounded(response, 2 * 1024 * 1024, bytes => {
+          chunks.push(bytes)
+          totalBytes += bytes.byteLength
+        }, () => {
+          const joined = new Uint8Array(totalBytes)
+          let offset = 0
+          for (const chunk of chunks) {
+            joined.set(chunk, offset)
+            offset += chunk.byteLength
+          }
+          return joined
+        })
+        if (image.byteLength <= 2 * 1024 * 1024) {
+          const previous = posterCache.get(target.href)
+          if (previous) {
+            posterCache.delete(target.href)
+            posterCacheBytes -= previous.size
+          }
+          posterCache.set(target.href, { raw: image, expiresAt: Date.now() + posterCacheTtlMs, size: image.byteLength })
+          posterCacheBytes += image.byteLength
+          const now = Date.now()
+          for (const [k, v] of posterCache) {
+            if (v.expiresAt <= now || posterCacheBytes > maxPosterCacheBytes || posterCache.size > 128) {
+              posterCache.delete(k)
+              posterCacheBytes -= v.size
+            } else if (posterCacheBytes <= maxPosterCacheBytes && posterCache.size <= 128) break
+          }
+        }
+        headers.set('Content-Type', 'image/jpeg')
         headers.set('Cache-Control', 'public, max-age=86400')
-        return new Response(image, { headers })
+        return new Response(image as BodyInit, { headers })
       }
       const text = await readText(response)
       if (fields) {
         const data = object(parseJson(text))
         if (data.code == null) throw new Error('Invalid catalog response')
-        const list = Array.isArray(data.list) ? data.list.slice(0, 100)
-          .flatMap(row => row && typeof row === 'object' && !Array.isArray(row) ? [pick(object(row), fields)] : []) : []
+        const rows = data.list ?? []
+        if (!Array.isArray(rows) || rows.some(row => !row || typeof row !== 'object' || Array.isArray(row))) {
+          throw new Error('Invalid catalog list')
+        }
+        const list = rows.slice(0, 100).map(row => pick(object(row), fields!))
         return json({ code: data.code, pagecount: data.pagecount, list })
       }
       const { subject_collection_items: rows, total } = object(JSON.parse(text))
       if (!Array.isArray(rows)) throw new Error('Invalid recommendation response')
-      return json({ total, subject_collection_items: rows.slice(0, hotLimit).map(value => {
+      const body = JSON.stringify({ total, subject_collection_items: rows.slice(0, hotLimit).map(value => {
         const row = object(value)
         return { id: row.id, title: row.title, year: row.year, pic: { large: object(row.pic).large }, rating: { value: object(row.rating).value } }
       }) })
+      hotCache.set(target.href, { body, expiresAt: Date.now() + hotCacheTtlMs })
+      if (hotCache.size > 32) hotCache.delete(hotCache.keys().next().value!)
+      headers.set('Content-Type', 'application/json; charset=utf-8')
+      return new Response(body, { headers })
     } catch {
       return fail(502, 'Upstream metadata unavailable')
     } finally {

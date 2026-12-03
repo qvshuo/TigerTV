@@ -2,14 +2,16 @@ import doubanCategories from '../../shared/douban-categories.json' with { type: 
 import networkTimeouts from '../../shared/network-timeouts.json' with { type: 'json' }
 import { object, parseJson, readText } from '../common/http.ts'
 import { hotLimit, posterKey } from '../common/douban.ts'
-import { isCatalogSource, sourceRecommendation, type SourceRecommendation } from '../common/source-config.ts'
-import { foldWidth } from './common/text.ts'
+import { sourceRecommendation, type SourceRecommendation } from '../common/source-config.ts'
+import { foldWidth } from './lib/text.ts'
 export { object, parseJson }
 
-export type Site = { name: string; api: string; gateway?: string; recommendation?: SourceRecommendation }
+export type Site = { name: string; gateway?: string; ambiguousName?: boolean; recommendation?: SourceRecommendation }
 export const displaySourceName = (name: string) => name.replaceAll("🎬", "").trim()
 export type Source = { site: Site; id: number; title: string; year: string; poster: string; remarks: string; category?: string; area?: string }
-export const sourceIdentity = (source: Source) => [source.site.name, source.id] as const
+export const sourceIdentity = (source: Source) => [
+  source.site.gateway ? 'site:' + source.site.gateway : source.site.name, source.id,
+] as const
 export type Work = { id: string; display: Source; sources: Source[] }
 export type Episode = { name: string; url: string }
 export type Line = { id: string; name: string; episodes: Episode[] }
@@ -30,13 +32,14 @@ export function webUrl(value: string): string {
   return ''
 }
 
-export async function getJson(url: string, signal?: AbortSignal, timeout = 10_000, parse: (text: string) => unknown = parseJson): Promise<unknown> {
+export async function getJson(url: string, signal?: AbortSignal, timeout = 10_000, parse: (text: string) => unknown = parseJson, priority?: RequestPriority): Promise<unknown> {
   const allowed = webUrl(url)
   if (!allowed) throw new Error('来源需要 HTTPS')
   const deadline = AbortSignal.timeout(timeout)
   const response = await fetch(allowed, {
     signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
     credentials: 'omit',
+    priority,
     referrerPolicy: 'no-referrer',
   })
   return parse(await readText(response))
@@ -65,18 +68,17 @@ export function integer(raw: unknown): number {
 type GatewaySite = Site & { gateway: string }
 
 export function parseConfig(raw: unknown): GatewaySite[] {
-  const sites = new Map<string, GatewaySite>()
-  for (const [key, value] of Object.entries(object(object(raw).api_site))) {
-    const entry = object(value)
-    const name = scalar(entry.name)
-    const api = scalar(entry.api)
-    if (!isCatalogSource(name) || '_comment' in entry || !api || sites.has(api) ||
-      !/^[a-z0-9_.-]+$/i.test(key) || (entry.gateway !== undefined && entry.gateway !== key)) continue
-    const recommendation = sourceRecommendation(entry.recommendation)
-    sites.set(api, { name, api, gateway: key, ...(recommendation && { recommendation }) })
+  const sites: GatewaySite[] = []
+  const counts = new Map<string, number>()
+  for (const [gateway, value] of Object.entries(object(object(raw).api_site))) {
+    const { name, recommendation } = object(value)
+    if (typeof name !== 'string' || !name || !/^[a-z0-9_.-]+$/i.test(gateway)) continue
+    const status = sourceRecommendation(recommendation)
+    sites.push({ name, gateway, ...(status && { recommendation: status }) })
+    counts.set(name, (counts.get(name) ?? 0) + 1)
   }
-  if (!sites.size) throw new Error('找不到可用资源站')
-  return [...sites.values()]
+  if (!sites.length) throw new Error('找不到可用资源站')
+  return sites.map(site => counts.get(site.name)! > 1 ? { ...site, ambiguousName: true } : site)
 }
 
 export type GatewayConfig = { sites: GatewaySite[]; defaultDanmaku: boolean }
@@ -86,7 +88,7 @@ let configExpires = 0
 export function gatewayConfig(): Promise<GatewayConfig> {
   if (config && Date.now() >= configExpires) config = undefined
   if (!config) configExpires = Date.now() + 24 * 3600_000
-  return config ??= getJson(gatewayUrl('config'), undefined, networkTimeouts.configRequestMs)
+  return config ??= getJson(gatewayUrl('config'), undefined, networkTimeouts.configRequestMs, JSON.parse)
     .then(raw => ({ sites: parseConfig(raw), defaultDanmaku: object(raw).defaultDanmaku === true }))
     .catch(error => { config = undefined; throw error })
 }
@@ -110,9 +112,11 @@ function sourceFrom(site: Site, value: unknown): Source {
   }
 }
 
+const resourceWorkId = ([site, id]: ReturnType<typeof sourceIdentity>) => JSON.stringify([null, `${site}-${id}`])
+
 function workIdentity(title: string, year: string, source: Source) {
-  const text = title.replace(/[\s\u001c-\u001f]/gu, '').toLowerCase()
-  return JSON.stringify(text && year ? [text, year] : [null, `${source.site.name}-${source.id}`])
+  const text = title.replace(/[\s\u00a0\ufeff\u001c-\u001f]/gu, '').toLowerCase()
+  return text && year ? JSON.stringify([text, year]) : resourceWorkId(sourceIdentity(source))
 }
 export function workId(source: Source) {
   const title = foldWidth(source.title).trim()
@@ -133,7 +137,7 @@ function vodPage(value: unknown) {
   return { rows: (page.list ?? []) as unknown[], pages: 'pagecount' in page ? integer(page.pagecount) : 1 }
 }
 
-const searchCache = new Map<string, { expires: number; works: Work[]; sites: Set<string> }>()
+const searchCache = new Map<string, { expires: number; works: Work[]; sites: Set<string>; sourceCount: number }>()
 const searchCacheTtl = 10 * 60_000
 
 export async function search(query: string, signal: AbortSignal, publish: (works: Work[], settled: Set<string>) => void) {
@@ -147,37 +151,56 @@ export async function search(query: string, signal: AbortSignal, publish: (works
   }
   const config = await catalogSites()
   signal.throwIfAborted()
-  const order = new Map(config.map((site, index) => [site.api, index]))
+  const order = new Map<Site, number>(config.map((site, index) => [site, index]))
   const works = new Map<string, Work>()
   const settled = new Set<string>()
   let snapshot: Work[] = []
+  let sourceCount = 0
   let failures = 0
+  let dirty = false
+  let scheduled: ReturnType<typeof setTimeout> | undefined
+  const flush = () => {
+    if (scheduled !== undefined) {
+      clearTimeout(scheduled)
+      scheduled = undefined
+    }
+    if (!dirty || signal.aborted) return
+    dirty = false
+    publish(snapshot, new Set(settled))
+  }
+  const enqueuePublish = () => {
+    dirty = true
+    if (scheduled === undefined) scheduled = setTimeout(flush, 50)
+  }
   async function searchSite(site: GatewaySite, siteIndex: number) {
     const budget = AbortSignal.any([signal, AbortSignal.timeout(networkTimeouts.searchSiteMs)])
+    const resourceIds = new Set<number>()
     try {
       for (let page = 1; page <= 100; page++) {
         const url = gatewayUrl(`search/${encodeURIComponent(site.gateway)}`, { q: query, page: String(page) })
         const { rows, pages } = vodPage(await getJson(url, budget, networkTimeouts.catalogRequestMs))
         signal.throwIfAborted()
-        let changed = false
+        const inserts = new Map<string, { sources: Source[]; index: number }>()
         for (const row of rows) {
           const source = sourceFrom(site, row)
+          if (resourceIds.has(source.id)) continue
+          resourceIds.add(source.id)
+          sourceCount++
           const id = workId(source)
-          const group = works.get(id)
-          if (!group) {
-            works.set(id, { id, display: source, sources: [source] })
-            changed = true
-          } else if (!group.sources.some(item => item.site.name === site.name && item.id === source.id)) {
-            const insert = group.sources.findIndex(item => (order.get(item.site.api) ?? 0) > siteIndex)
-            const sources = [...group.sources]
-            sources.splice(insert < 0 ? sources.length : insert, 0, source)
-            works.set(id, { ...group, sources })
-            changed = true
+          let insert = inserts.get(id)
+          if (!insert) {
+            const group = works.get(id)
+            const sources = group ? [...group.sources] : []
+            const next = sources.findIndex(item => order.get(item.site)! > siteIndex)
+            insert = { sources, index: next < 0 ? sources.length : next }
+            inserts.set(id, insert)
+            works.set(id, { id, display: group?.display ?? source, sources })
           }
+          insert.sources.splice(insert.index++, 0, source)
         }
-        if (changed) {
+        if (inserts.size) {
           snapshot = [...works.values()]
-          publish(snapshot, new Set(settled))
+          enqueuePublish()
         }
         if (!rows.length || page >= pages) break
         if (page === 100) throw new Error('搜索分页超过 100 页')
@@ -188,23 +211,26 @@ export async function search(query: string, signal: AbortSignal, publish: (works
       console.info('资源站搜索失败', site.name, error)
     }
     if (!signal.aborted) {
-      settled.add(site.name)
-      publish(snapshot, new Set(settled))
+      settled.add(site.gateway)
+      enqueuePublish()
     }
   }
   let next = 0
-  await Promise.all(Array.from({ length: Math.min(12, config.length) }, async () => {
-    while (!signal.aborted && next < config.length) {
-      const index = next++
-      await searchSite(config[index], index)
-    }
-  }))
+  try {
+    await Promise.all(Array.from({ length: Math.min(networkTimeouts.searchConcurrency, config.length) }, async () => {
+      while (!signal.aborted && next < config.length) {
+        const index = next++
+        await searchSite(config[index], index)
+      }
+    }))
+  } finally {
+    flush()
+  }
   signal.throwIfAborted()
-  const count = (items: Work[]) => items.reduce((total, work) => total + work.sources.length, 0)
-  if (!failures && count(snapshot) <= 10_000) {
+  if (!failures && sourceCount <= 10_000) {
     searchCache.delete(query)
-    searchCache.set(query, { expires: Date.now() + searchCacheTtl, works: snapshot, sites: settled })
-    while (searchCache.size > 5 || [...searchCache.values()].reduce((total, entry) => total + count(entry.works), 0) > 10_000) {
+    searchCache.set(query, { expires: Date.now() + searchCacheTtl, works: snapshot, sites: settled, sourceCount })
+    while (searchCache.size > 5 || [...searchCache.values()].reduce((total, entry) => total + entry.sourceCount, 0) > 10_000) {
       searchCache.delete(searchCache.keys().next().value!)
     }
   }
@@ -233,7 +259,7 @@ export async function getDetail(source: Source, signal: AbortSignal): Promise<De
   const row = object(value)
   const overview = scalar(row.vod_content).replace(/<br\s*\/?\s*>|<\/p>/gi, '\n').replace(/<[^>]*>/g, '')
     .replace(/&(nbsp|lt|gt|quot|#39|amp);/g, (_, key: string) => ({ nbsp: ' ', lt: '<', gt: '>', quot: '"', '#39': "'", amp: '&' })[key] ?? '')
-  return { source: sourceFrom(source.site, row), overview: overview.trim(),
+  return { source: sourceFrom(site, row), overview: overview.trim(),
     lines: parseLines(scalar(row.vod_play_url), scalar(row.vod_play_from)) }
 }
 
@@ -253,39 +279,35 @@ export function cachedHot(category: string): HotItem[] | undefined {
   if (cached && Date.now() - cached.at < 24 * 3600_000) return cached.items
 }
 
-export async function hot(category: string, signal: AbortSignal, onUpdate: (items: HotItem[]) => void): Promise<HotItem[]> {
+export async function hot(category: string, signal: AbortSignal, onUpdate: (items: HotItem[]) => void, priority?: RequestPriority): Promise<HotItem[]> {
   const cached = hotCache(category)
   if (cached && Date.now() - cached.at < 6 * 3600_000) return cached.items
   const items = new Map<string, HotItem>()
-  try {
-    let start = 0
-    while (true) {
-      const url = new URL(gatewayUrl(`hot/${category}`), location.href)
-      url.searchParams.set('start', String(start))
-      const raw = object(await getJson(url.href, signal, networkTimeouts.recommendationRequestMs))
-      const page = raw.subject_collection_items
-      if (!Array.isArray(page)) throw new Error('豆瓣响应异常')
-      const previousSize = items.size
-      for (const value of page) {
-        const entry = object(value)
-        const id = scalar(entry.id)
-        const title = scalar(entry.title)
-        if (id && title && !items.has(id)) items.set(id, {
-          id, title, year: scalar(entry.year), poster: webUrl(scalar(object(entry.pic).large)),
-          rating: Number(object(entry.rating).value) || 0,
-        })
-      }
-      start += page.length
-      if (items.size === previousSize || (typeof raw.total === 'number' ? start >= raw.total : page.length < hotLimit)) break
-      onUpdate([...items.values()])
+  let start = 0
+  while (true) {
+    const url = new URL(gatewayUrl(`hot/${category}`), location.href)
+    url.searchParams.set('start', String(start))
+    const raw = object(await getJson(url.href, signal, networkTimeouts.recommendationRequestMs, JSON.parse, priority))
+    const page = raw.subject_collection_items
+    if (!Array.isArray(page)) throw new Error('豆瓣响应异常')
+    const previousSize = items.size
+    for (const value of page) {
+      const entry = object(value)
+      const id = scalar(entry.id)
+      const title = scalar(entry.title)
+      if (id && title && !items.has(id)) items.set(id, {
+        id, title, year: scalar(entry.year), poster: webUrl(scalar(object(entry.pic).large)),
+        rating: Number(object(entry.rating).value) || 0,
+      })
     }
-    const complete = [...items.values()]
-    if (complete.length) {
-      try { localStorage.setItem(`tigertv:hot:all:${category}`, JSON.stringify({ at: Date.now(), items: complete })) } catch { }
-    }
-    return complete
-  } catch (error) {
-    if (!signal.aborted && cached && Date.now() - cached.at < 24 * 3600_000) return cached.items
-    throw error
+    start += page.length
+    if (items.size === previousSize || (typeof raw.total === 'number' ? start >= raw.total : page.length < hotLimit)) break
+    onUpdate([...items.values()])
   }
+  signal.throwIfAborted()
+  const complete = [...items.values()]
+  if (complete.length) {
+    try { localStorage.setItem(`tigertv:hot:all:${category}`, JSON.stringify({ at: Date.now(), items: complete })) } catch { }
+  }
+  return complete
 }

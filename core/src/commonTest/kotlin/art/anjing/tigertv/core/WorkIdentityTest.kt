@@ -8,7 +8,7 @@ import kotlin.test.assertEquals
 
 class WorkIdentityTest {
     @Test fun sharedIdentityGroupsAreStableAcrossSources() {
-        val rows = Json.parseToJsonElement(contractFixtures.getValue("work-identity.sample.json")).jsonArray
+        val rows = Json.parseToJsonElement(contractFixture("work-identity.sample.json")).jsonArray
         val expected = mutableMapOf<String, String>()
         for (element in rows) {
             val row = element.jsonObject

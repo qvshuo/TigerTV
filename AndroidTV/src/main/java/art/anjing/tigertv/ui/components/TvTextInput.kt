@@ -90,7 +90,7 @@ internal fun TvTextInput(
             .onPreviewKeyEvent { event ->
                 if (imeVisible) return@onPreviewKeyEvent false
                 when (event.key) {
-                    Key.DirectionCenter -> {
+                    Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
                         if (event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0) {
                             if (keyboardRequested) keyboard?.show()
                             else keyboardRequested = true

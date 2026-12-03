@@ -5,7 +5,7 @@ import kotlinx.serialization.json.*
 
 class HlsAdFilterTest {
     @Test fun sharedWebFixturePreservesTheOriginalKeyAndRemovesTheSameInterval() {
-        val fixture = Json.parseToJsonElement(contractFixtures.getValue("hls-filter.sample.json")).jsonObject
+        val fixture = Json.parseToJsonElement(contractFixture("hls-filter.sample.json")).jsonObject
         val input = fixture.getValue("playlist").jsonPrimitive.content
         val result = filterSmartHlsAds(input, "https://fixtures.example/video.m3u8")!!
         assertEquals(fixture.getValue("expected").jsonPrimitive.content, result.playlist)
@@ -14,7 +14,7 @@ class HlsAdFilterTest {
     }
 
     @Test fun sharedHeuristicsAndImplicitIvPreserveOriginalSegmentSequence() {
-        val cases = Json.parseToJsonElement(contractFixtures.getValue("hls-smart.sample.json")).jsonArray
+        val cases = Json.parseToJsonElement(contractFixture("hls-smart.sample.json")).jsonArray
         for (element in cases) {
             val fixture = element.jsonObject
             val name = fixture.getValue("name").jsonPrimitive.content
@@ -29,7 +29,7 @@ class HlsAdFilterTest {
     }
 
     @Test fun sharedStrategiesMatchIndependentlyOfPlaylistOrigin() {
-        for (item in Json.parseToJsonElement(contractFixtures.getValue("hls-strategies.sample.json")).jsonArray) {
+        for (item in Json.parseToJsonElement(contractFixture("hls-strategies.sample.json")).jsonArray) {
             val fixture = item.jsonObject
             val name = fixture.getValue("name").jsonPrimitive.content
             val playlist = fixture.getValue("playlist").jsonPrimitive.content
@@ -42,7 +42,7 @@ class HlsAdFilterTest {
                 val result = filterSmartHlsAds(playlist, url)
                 assertEquals(intervals, result?.removed.orEmpty(), name)
                 if (result != null) {
-                    assertEquals(intervals.first().endMs, result.timeline.effectiveToVideo(intervals.first().startMs), name)
+                    assertEquals(intervals.first().endMs, effectiveToVideoMs(result.removed, intervals.first().startMs), name)
                     for (text in fixture["contains"]?.jsonArray.orEmpty()) {
                         assertContains(result.playlist, text.jsonPrimitive.content, message = name)
                     }
@@ -52,7 +52,7 @@ class HlsAdFilterTest {
     }
 
     @Test fun sharedAdaptivePlaylists() {
-        val fixture = Json.parseToJsonElement(contractFixtures.getValue("hls-adaptive.sample.json")).jsonObject
+        val fixture = Json.parseToJsonElement(contractFixture("hls-adaptive.sample.json")).jsonObject
         for (item in fixture.getValue("masters").jsonArray) {
             val master = item.jsonObject
             assertEquals(master.getValue("variants").jsonObject.mapValues { it.value.jsonPrimitive.content.toBoolean() },
@@ -75,7 +75,7 @@ class HlsAdFilterTest {
         val input = "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:3,\na.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:2,\nad.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:3,\nb.ts\n#EXT-X-ENDLIST\n"
         val out = filterHlsAds(input) { it == "ad.ts" }!!
         assertEquals(listOf(MediaInterval(3000, 5000)), out.removed)
-        assertEquals(5000L, out.timeline.effectiveToVideo(3000))
+        assertEquals(5000L, effectiveToVideoMs(out.removed, 3000))
         assertFalse(out.playlist.contains("ad.ts"))
         assertNull(filterHlsAds(input.replace("#EXTINF:3,\na.ts", "#EXTINF:3\na.ts")) { it == "ad.ts" })
         assertNull(filterHlsAds(input.replace("#EXT-X-DISCONTINUITY\n#EXTINF:2,", "#EXT-X-DISCONTINUITY\n#EXT-X-DISCONTINUITY\n#EXTINF:2,")) { it == "ad.ts" })
@@ -133,8 +133,8 @@ class HlsAdFilterTest {
         assertEquals(1457, original.segments.size)
         assertEquals(original.segments.filter { it.uri.startsWith("content-") }, filtered.segments)
         assertTrue(filtered.segments.all { it.encrypted })
-        assertEquals(851320L, result.timeline.videoToEffective(868887).timeMs)
-        assertEquals(1672294L, result.timeline.effectiveToVideo(1637160))
+        assertEquals(851320L, videoToEffectiveMs(result.removed, 868887))
+        assertEquals(1672294L, effectiveToVideoMs(result.removed, 1637160))
     }
 
     @Test fun trailingDiscontinuityOfRealVodIsPreserved() {

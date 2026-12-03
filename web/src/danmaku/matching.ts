@@ -1,5 +1,5 @@
 import selectionRules from '../../../shared/danmaku-selection.json' with { type: 'json' }
-import { foldWidth as fold } from '../common/text.ts'
+import { foldWidth as fold } from '../lib/text.ts'
 import type { Title, DanmakuEpisode } from './client.ts'
 
 const textPatterns = selectionRules.textPatterns
@@ -17,6 +17,8 @@ const partPattern = new RegExp(textPatterns.part)
 const variantPart = new RegExp(textPatterns.variantPart)
 const numberedPart = new RegExp(textPatterns.numberedPart)
 const numericSeparator = new RegExp(textPatterns.numericSeparator, 'gu')
+const titleSpacing = new RegExp(textPatterns.titleSpacing, 'gu')
+const ambiguousPart = new RegExp(textPatterns.ambiguousPart)
 const englishEpisode = new RegExp(textPatterns.englishEpisode, 'i')
 
 function number(text = ''): number | undefined {
@@ -48,7 +50,7 @@ export function season(text: string) {
 
 function matchKey(text: string) {
   return text.toLowerCase().split(numericSeparator).map(part =>
-    part.replace(/[\p{P}\p{Z}\s・]+/gu, '').replace(/[0-9]+/g, run => run.replace(/^0+(?=\d)/, ''))).join('+')
+    part.replace(titleSpacing, '').replace(/[0-9]+/g, run => run.replace(/^0+(?=\d)/, ''))).join('+')
 }
 
 function similarity(left: string, right: string, threshold = selectionRules.matchThreshold) {
@@ -133,7 +135,7 @@ function label(raw: string) {
   const tag = headingVariant?.[0] ?? (subtitleSpecial?.index === 0 ? subtitleSpecial[0] : undefined)
   const variant = bonusPattern.test(heading) ? '加更' : blooperPattern.test(heading) ? '花絮特辑' :
     tag && specialKind(tag.toLowerCase())
-  if (/上下篇|上中下/.test(heading)) return
+  if (ambiguousPart.test(heading)) return
   const date = text.match(datePattern)?.slice(1).join('')
   const partNumber = number(heading.match(numberedPart)?.[1])
   const part = heading.match(partPattern)?.[1] ?? partNumber?.toString()

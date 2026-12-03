@@ -6,7 +6,7 @@ import kotlin.test.assertEquals
 
 class SharedDanmakuMatchingTest {
     @Test fun measuresBothEndsOfTheSharedCollisionWindow() {
-        for (item in Json.parseToJsonElement(contractFixtures.getValue("danmaku-collision.sample.json")).jsonArray) {
+        for (item in Json.parseToJsonElement(contractFixture("danmaku-collision.sample.json")).jsonArray) {
             val fixture = item.jsonObject
             fun dimension(name: String) = fixture.getValue(name).jsonPrimitive.float
             assertEquals(fixture.getValue("fits").jsonPrimitive.boolean, danmakuRenderRules.fits(
@@ -17,7 +17,7 @@ class SharedDanmakuMatchingTest {
     }
 
     @Test fun titleAndEpisodeContractsMatchWeb() {
-        val fixture = Json.parseToJsonElement(contractFixtures.getValue("danmaku-matching.sample.json")).jsonObject
+        val fixture = Json.parseToJsonElement(contractFixture("danmaku-matching.sample.json")).jsonObject
         for (element in fixture.getValue("titleCases").jsonArray) {
             val row = element.jsonObject
             assertEquals(row.getValue("rank").jsonPrimitive.intOrNull,

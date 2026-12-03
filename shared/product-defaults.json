@@ -3,5 +3,8 @@
   "rememberSpeed": true,
   "filterAds": true,
   "danmakuEnabled": true,
-  "searchHistoryLimit": 12
+  "searchHistoryLimit": 12,
+  "hlsPrefetchSegments": 8,
+  "hlsPrefetchConcurrency": 6,
+  "forwardBufferSeconds": 120
 }

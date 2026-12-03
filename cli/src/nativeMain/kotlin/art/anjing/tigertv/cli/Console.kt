@@ -7,8 +7,11 @@ import kotlin.native.OsFamily
 import kotlin.native.Platform
 import platform.posix.*
 
-actual fun initializeConsole() { signal(SIGPIPE, SIG_IGN) }
-actual fun output(text: String, error: Boolean) {
+internal data class CliPaths(val cache: String, val state: String, val log: String)
+
+internal fun initializeConsole() { signal(SIGPIPE, SIG_IGN) }
+
+internal fun output(text: String, error: Boolean = false) {
     val bytes = text.encodeToByteArray()
     if (bytes.isEmpty()) return
     val stream = if (error) stderr else stdout
@@ -21,17 +24,23 @@ actual fun output(text: String, error: Boolean) {
 }
 
 @OptIn(ExperimentalNativeApi::class)
-actual fun cliLogPath(): String? {
+internal fun cliPaths(): CliPaths? {
+    fun absoluteEnv(name: String) = getenv(name)?.toKString()?.takeIf { it.startsWith('/') }?.trimEnd('/')
     val macOS = Platform.osFamily == OsFamily.MACOSX
-    if (!macOS) {
-        val state = getenv("XDG_STATE_HOME")?.toKString()?.takeIf { it.startsWith('/') }
-        if (state != null) return "${state.trimEnd('/')}/tigertv/tigertv.log"
-    }
-    val home = getenv("HOME")?.toKString()?.takeIf { it.startsWith('/') }
+    val home = absoluteEnv("HOME")
         ?: getpwuid(getuid())?.pointed?.pw_dir?.toKString()
         ?: return null
-    val directory = if (macOS) "Library/Logs/TigerTV" else ".local/state/tigertv"
-    return "${home.trimEnd('/')}/$directory/tigertv.log"
+    val xdgCache = absoluteEnv("XDG_CACHE_HOME")?.let { "$it/tigertv" }
+    val xdgState = absoluteEnv("XDG_STATE_HOME")?.let { "$it/tigertv" }
+    if (macOS) {
+        val cache = xdgCache ?: "$home/Library/Caches/TigerTV"
+        val state = xdgState ?: "$home/Library/Application Support/TigerTV"
+        val log = xdgState?.let { "$it/tigertv.log" } ?: "$home/Library/Logs/TigerTV/tigertv.log"
+        return CliPaths(cache, state, log)
+    }
+    val cache = xdgCache ?: "$home/.cache/tigertv"
+    val state = xdgState ?: "$home/.local/state/tigertv"
+    return CliPaths(cache, state, "$state/tigertv.log")
 }
 
-actual fun terminate(code: Int): Nothing { exit(code); error("unreachable") }
+internal fun terminate(code: Int): Nothing { exit(code); error("unreachable") }

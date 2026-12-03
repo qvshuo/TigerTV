@@ -1,0 +1,325 @@
+import danmakuRules from '../../shared/danmaku-selection.json' with { type: 'json' }
+import productDefaults from '../../shared/product-defaults.json' with { type: 'json' }
+import type { HlsJsVideoElement } from '@videojs/html/media/hlsjs-video'
+import { webUrl, type Episode } from './api.ts'
+import { effectiveTime, originalTime, type Interval } from './hls.ts'
+import {
+  getPosition, getSpeed, getVolume, recordStarted,
+  savePosition, saveSpeed, saveVolume, type PlaybackOptions, type Selection, type Settings,
+} from './storage.ts'
+
+export type Media = HTMLVideoElement | HlsJsVideoElement
+
+export type PlaybackControllerCallbacks = {
+  mount: HTMLElement
+  overlay: HTMLElement
+  selection: Selection
+  episode: Episode
+  playbackEpisodes: Episode[]
+  settings: Settings
+  priorOptions?: PlaybackOptions
+  danmakuEnabled: () => boolean
+  autoNextEnabled: () => boolean
+  onMediaChange: (media: Media | undefined) => void
+  onDuration: (duration: number) => void
+  onVolume: (volume: number, muted: boolean) => void
+  onFirstFrame: (ready: boolean) => void
+  onBuffering: (buffering: boolean) => void
+  onWakeDanmaku: (reset?: boolean) => void
+  onFontSize: (size: number) => void
+  onFail: () => void
+  onSelectEpisode: (index: number, options?: PlaybackOptions) => void
+}
+
+export function startPlaybackController(cb: PlaybackControllerCallbacks): () => void {
+  const { selection, episode, playbackEpisodes, settings, priorOptions, mount, overlay } = cb
+  const url = webUrl(episode.url)
+  cb.onDuration(0)
+  if (!url) {
+    cb.onFail()
+    return () => {}
+  }
+
+  let speed = getSpeed(selection.work.id, settings.rememberSpeed)
+  const volumeSettings = priorOptions ?? getVolume(settings.rememberVolume)
+  let volume = volumeSettings.volume
+  let muted = volumeSettings.muted
+  cb.onVolume(volume, muted)
+
+  const hls = /\.m3u8$/i.test(new URL(url).pathname)
+  let nativeFallback = false
+  const lifetime = new AbortController()
+  let attemptedPlay = false
+  let phase: 'preparing' | 'playing' | 'ended' | 'failed' = 'preparing'
+  let recordedStart = false
+  let livePosition = getPosition(selection)
+  let lastSaved = livePosition
+  let removed: Interval[] = []
+  let activeMedia: Media | undefined
+  let cleanupMedia: (() => void) | undefined
+
+  const release = () => {
+    if (lifetime.signal.aborted) return
+    cleanupMedia?.()
+    lifetime.abort()
+    activeMedia = undefined
+    cb.onMediaChange(undefined)
+  }
+
+  let hlsLoader: typeof import('./hls-loader.ts').playlistLoader | undefined
+  let rateAwareAbr: typeof import('./hls-loader.ts').rateAwareAbr | undefined
+  let cachedIntervals: typeof import('./hls-prefetch-playlist.ts').cachedRemovedIntervals | undefined
+  let prefetchPlaylistFn: typeof import('./hls-prefetch-playlist.ts').prefetchPlaylist | undefined
+  let prefetch: typeof import('./hls-prefetch.ts').fragmentLoader | undefined
+  let warmSegmentFn: typeof import('./hls-prefetch.ts').warmSegment | undefined
+
+  const install = () => {
+    const el = hls && !nativeFallback
+      ? document.createElement('hlsjs-video') as HlsJsVideoElement
+      : document.createElement('video')
+    activeMedia = el
+    cb.onMediaChange(el)
+    cb.onFirstFrame(false)
+    cb.onBuffering(true)
+    cb.onWakeDanmaku(true)
+    const events = new AbortController()
+    let preheatedNext = false
+
+    function save() {
+      if (phase !== 'playing' || el.seeking || !Number.isFinite(el.currentTime)) return
+      livePosition = originalTime(el.currentTime, removed)
+      if (lastSaved !== livePosition) {
+        savePosition(selection, livePosition, Number.isFinite(el.duration) && el.duration > 0
+          ? Math.round(el.currentTime / el.duration * 100) : undefined)
+        lastSaved = livePosition
+      }
+      const remaining = Number.isFinite(el.duration) && el.duration > 0 ? el.duration - el.currentTime : Infinity
+      if (!preheatedNext && cb.autoNextEnabled() && remaining <= 30) {
+        const ranges = el.buffered
+        if (!ranges) return
+        let bufferedAhead = false
+        for (let index = 0; index < ranges.length; index++) {
+          if (ranges.start(index) <= el.currentTime &&
+            (ranges.end(index) >= el.duration - 2 || ranges.end(index) - el.currentTime >= 15)) {
+            bufferedAhead = true
+            break
+          }
+        }
+        if (!bufferedAhead) return
+        preheatedNext = true
+        const nextEp = playbackEpisodes[selection.index + 1]
+        const nextUrl = nextEp ? webUrl(nextEp.url) : ''
+        if (nextUrl && /\.m3u8$/i.test(new URL(nextUrl).pathname) && prefetchPlaylistFn) {
+          void prefetchPlaylistFn(nextUrl, settings.filterAds, events.signal).then(entry => {
+            if (!events.signal.aborted && entry?.firstSegmentUrl) warmSegmentFn?.(entry.firstSegmentUrl, events.signal)
+          })
+        }
+      }
+    }
+
+    const on = (name: string, handler: EventListener) => el.addEventListener(name, handler, { signal: events.signal })
+    let waitingForFrame = false
+    let hasFrame = false
+    function firstFrame() {
+      if (hasFrame || waitingForFrame || el.videoHeight <= 0) return
+      const video = el instanceof HTMLVideoElement ? el : el.engine?.media
+      if (video instanceof HTMLVideoElement && video.requestVideoFrameCallback) {
+        waitingForFrame = true
+        const callback = video.requestVideoFrameCallback(() => {
+          if (!events.signal.aborted) {
+            hasFrame = true
+            cb.onFirstFrame(true)
+          }
+        })
+        events.signal.addEventListener('abort', () => video.cancelVideoFrameCallback(callback), { once: true })
+      } else {
+        hasFrame = true
+        cb.onFirstFrame(true)
+      }
+    }
+    for (const event of ['loadeddata', 'playing']) on(event, firstFrame)
+
+    let currentFontSize = 0
+    const placeDanmaku = () => {
+      const width = el.clientWidth
+      const height = el.clientHeight
+      const aspect = el.videoWidth > 0 && el.videoHeight > 0 ? el.videoWidth / el.videoHeight : width / height
+      if (!width || !height || !Number.isFinite(aspect) || aspect <= 0) return
+      const contentWidth = Math.min(width, height * aspect)
+      const contentHeight = Math.min(height, width / aspect)
+      overlay.style.width = `${contentWidth}px`
+      overlay.style.blockSize = `${Math.min(contentHeight, danmakuRules.render.fontSizeWeb * danmakuRules.render.lineHeight * danmakuRules.render.lanes)}px`
+      overlay.style.left = `${(width - contentWidth) / 2}px`
+      overlay.style.top = `${(height - contentHeight) / 2}px`
+      const fontSize = danmakuRules.render.fontSizeWeb
+      if (fontSize !== currentFontSize) {
+        currentFontSize = fontSize
+        cb.onFontSize(fontSize)
+        cb.onWakeDanmaku(true)
+      }
+    }
+    const layout = new ResizeObserver(placeDanmaku)
+    layout.observe(el)
+    layout.observe(mount)
+    on('resize', placeDanmaku)
+    window.visualViewport?.addEventListener('resize', placeDanmaku, { signal: events.signal })
+    for (const event of ['waiting', 'seeking']) {
+      on(event, () => { cb.onBuffering(true); cb.onWakeDanmaku(event === 'seeking') })
+    }
+    on('playing', () => { cb.onBuffering(false); cb.onWakeDanmaku() })
+    on('seeked', () => { cb.onBuffering(el.readyState < 3); cb.onWakeDanmaku(true) })
+    for (const event of ['pause', 'ratechange', 'ended', 'loadeddata']) on(event, () => cb.onWakeDanmaku())
+
+    on('loadedmetadata', () => {
+      placeDanmaku()
+      const resume = effectiveTime(livePosition, removed)
+      if (resume > 0 && Math.abs(el.currentTime - resume) > 1.5 && (!Number.isFinite(el.duration) || resume < el.duration - 0.25)) {
+        el.currentTime = resume
+      }
+      cb.onDuration(Number.isFinite(el.duration) ? el.duration : 0)
+      el.playbackRate = speed
+      if (!attemptedPlay) void el.play().catch(() => {})
+      attemptedPlay = true
+    })
+    on('durationchange', () => { cb.onDuration(Number.isFinite(el.duration) ? el.duration : 0) })
+    on('playing', () => {
+      if (lifetime.signal.aborted || phase === 'failed') return
+      phase = 'playing'
+      if (!recordedStart) { recordedStart = true; recordStarted(selection) }
+    })
+    on('pause', save)
+    on('seeked', save)
+    on('ratechange', () => {
+      if (el.playbackRate === speed) return
+      speed = el.playbackRate
+      el.defaultPlaybackRate = speed
+      if (!(el instanceof HTMLVideoElement) && el.engine && rateAwareAbr) {
+        Object.assign(el.engine.config, rateAwareAbr(speed))
+      }
+      saveSpeed(selection.work.id, speed, settings.rememberSpeed)
+    })
+    on('volumechange', () => {
+      volume = el.volume
+      muted = el.muted
+      cb.onVolume(volume, muted)
+      saveVolume(volume, muted, settings.rememberVolume)
+    })
+    on('ended', () => {
+      if (lifetime.signal.aborted || phase !== 'playing' || el.seeking) return
+      phase = 'ended'
+      savePosition(selection, 0, 100)
+      lastSaved = 0
+      if (cb.autoNextEnabled() && playbackEpisodes[selection.index + 1]) {
+        cb.onSelectEpisode(selection.index + 1, {
+          volume: el.volume, muted: el.muted, danmakuEnabled: cb.danmakuEnabled(),
+        })
+      }
+    })
+    on('error', () => {
+      if (lifetime.signal.aborted || phase === 'failed') return
+      save()
+      if (!(el instanceof HTMLVideoElement) && el.engineName === 'hlsjs' &&
+        document.createElement('video').canPlayType('application/vnd.apple.mpegurl')) {
+        cleanupMedia?.()
+        nativeFallback = true
+        attemptedPlay = false
+        phase = 'preparing'
+        removed = []
+        install()
+        return
+      }
+      phase = 'failed'
+      cb.onFail()
+      release()
+    })
+
+    const visibility = () => { if (document.hidden) save() }
+    document.addEventListener('visibilitychange', visibility, { signal: events.signal })
+    window.addEventListener('pagehide', save, { signal: events.signal })
+    const timer = window.setInterval(save, 5000)
+
+    cleanupMedia = () => {
+      if (events.signal.aborted) return
+      save()
+      events.abort()
+      hasFrame = false
+      cb.onFirstFrame(false)
+      layout.disconnect()
+      cb.onBuffering(true)
+      cb.onWakeDanmaku(true)
+      window.clearInterval(timer)
+      el.pause()
+      if (el instanceof HTMLVideoElement) {
+        el.removeAttribute('src')
+        el.load()
+      }
+      el.remove()
+    }
+
+    el.setAttribute('playsinline', '')
+    el.setAttribute('preload', 'auto')
+    mount.insertBefore(el, overlay)
+    placeDanmaku()
+    el.volume = volume
+    el.muted = muted
+    el.defaultPlaybackRate = speed
+    el.playbackRate = speed
+    if (el instanceof HTMLVideoElement) el.src = url
+    else {
+      const filtering = hlsLoader?.(intervals => {
+        if (!lifetime.signal.aborted && !events.signal.aborted && activeMedia === el) {
+          const changed = removed.length !== intervals.length ||
+            removed.some(({ start, end }, index) => start !== intervals[index].start || end !== intervals[index].end)
+          removed = intervals
+          if (changed) cb.onWakeDanmaku(true)
+        }
+      }, settings.filterAds)
+      if (filtering && settings.filterAds) {
+        el.addEventListener('loadedmetadata', () => {
+          if (el.engine) events.signal.addEventListener('abort', filtering.bind(el.engine), { once: true })
+        }, { once: true, signal: events.signal })
+      }
+      const initialRemoved = (settings.filterAds ? cachedIntervals?.(url, true) : undefined) ?? []
+      if (initialRemoved.length) removed = initialRemoved
+      const startPosition = livePosition > 0 ? effectiveTime(livePosition, initialRemoved) : -1
+      el.source = {
+        src: url, type: 'application/vnd.apple.mpegurl', preferPlayback: 'mse',
+        engine: { hlsJs: {
+          startPosition,
+          maxBufferLength: productDefaults.forwardBufferSeconds,
+          maxBufferSize: 150 * 1000 * 1000,
+          backBufferLength: 30,
+          ...rateAwareAbr?.(speed),
+          pLoader: filtering?.pLoader,
+          fLoader: prefetch?.(() => el.engine, el, events.signal),
+        } },
+      }
+    }
+  }
+
+  if (hls) {
+    void Promise.all([
+      import('@videojs/html/media/hlsjs-video'),
+      import('./hls-loader.ts'),
+      import('./hls-prefetch.ts'),
+      import('./hls-prefetch-playlist.ts'),
+    ]).then(([, loaderMod, fragments, prefetchPlaylistMod]) => {
+      if (lifetime.signal.aborted) return
+      hlsLoader = loaderMod.playlistLoader
+      rateAwareAbr = loaderMod.rateAwareAbr
+      cachedIntervals = prefetchPlaylistMod.cachedRemovedIntervals
+      prefetchPlaylistFn = prefetchPlaylistMod.prefetchPlaylist
+      prefetch = fragments.fragmentLoader
+      warmSegmentFn = fragments.warmSegment
+      install()
+    }).catch(() => {
+      if (lifetime.signal.aborted) return
+      nativeFallback = true
+      install()
+    })
+  } else {
+    install()
+  }
+
+  return release
+}

@@ -1,6 +1,5 @@
 package art.anjing.tigertv.ui.results
 
-import art.anjing.tigertv.core.defaultSource
 
 import art.anjing.tigertv.ui.components.MediaCard
 import androidx.activity.compose.BackHandler
@@ -36,18 +35,17 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Search
-import androidx.tv.material3.Icon
-import androidx.tv.material3.IconButton
-import androidx.tv.material3.IconButtonDefaults
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
@@ -56,7 +54,9 @@ import art.anjing.tigertv.domain.VideoWork
 import art.anjing.tigertv.domain.SearchResult
 import art.anjing.tigertv.ui.components.WorkPoster
 import art.anjing.tigertv.ui.components.ScreenTitle
+import art.anjing.tigertv.ui.components.ToolbarAction
 import art.anjing.tigertv.ui.components.UiMetrics
+import art.anjing.tigertv.ui.components.UiSpacing
 import art.anjing.tigertv.ui.components.CardFocusScroll
 import art.anjing.tigertv.ui.components.ErrorMessage
 import art.anjing.tigertv.ui.components.LoadingIndicator
@@ -70,9 +70,14 @@ fun ResultsScreen(
     viewModel: TigerTVViewModel,
     onBack: () -> Unit,
     onSearch: () -> Unit,
-    onSelectResult: (SearchResult) -> Unit
+    onSelectResult: (VideoWork) -> Unit
 ) {
     BackHandler(onBack = onBack)
+    val searchFocus = remember { FocusRequester() }
+    val isEmptyResult = !viewModel.isSearching && viewModel.searchErrorMessage == null && viewModel.works.isEmpty() && viewModel.submittedKeyword.isNotEmpty()
+    LaunchedEffect(isEmptyResult) {
+        if (isEmptyResult) requestFocusSafely(searchFocus)
+    }
     Box(modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
@@ -82,25 +87,31 @@ fun ResultsScreen(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(16.dp)
+                horizontalArrangement = Arrangement.spacedBy(UiSpacing.md)
             ) {
                 ScreenTitle("${stringResource(R.string.results_title)}: ${viewModel.submittedKeyword}", Modifier.weight(1f))
-                IconButton(onClick = onSearch, enabled = !viewModel.isSearching, modifier = Modifier.size(UiMetrics.controlHeight),
-                    scale = IconButtonDefaults.scale(focusedScale = UiMetrics.focusedScale)) {
-                    if (viewModel.isSearching) LoadingIndicator(Modifier.size(UiMetrics.compactLoadingIndicator))
-                    else Icon(Icons.Rounded.Search, contentDescription = "搜索")
+                if (viewModel.isSearching && viewModel.works.isNotEmpty()) {
+                    LoadingIndicator(Modifier.size(UiMetrics.compactLoadingIndicator))
                 }
+                ToolbarAction(R.drawable.ic_search, "搜索", onSearch, Modifier.focusRequester(searchFocus))
             }
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(UiSpacing.choiceColumn))
 
+            if (viewModel.hasPartialSearchResults) {
+                Text(
+                    "部分资源暂不可用",
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
+            }
             when {
-                viewModel.submittedKeyword.isEmpty() || viewModel.isSearching && viewModel.works.isEmpty() -> Spacer(Modifier.fillMaxSize())
+                viewModel.submittedKeyword.isEmpty() -> Unit
+                viewModel.isSearching && viewModel.works.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    LoadingIndicator(Modifier.size(UiMetrics.compactLoadingIndicator))
+                }
                 viewModel.searchErrorMessage != null -> ErrorMessage(
                     message = viewModel.searchErrorMessage ?: stringResource(R.string.error_generic),
-                    onRetry = {
-                        viewModel.clearSearchError()
-                        viewModel.search()
-                    }
+                    onRetry = { viewModel.retrySearch() }
                 )
                 viewModel.works.isEmpty() -> Box(
                     modifier = Modifier.fillMaxSize(),
@@ -108,13 +119,15 @@ fun ResultsScreen(
                 ) {
                     Text(
                         text = stringResource(R.string.error_no_results),
-                        style = MaterialTheme.typography.displayMedium
+                        style = MaterialTheme.typography.displayMedium,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                     )
                 }
                 else -> ResultsGrid(
                     works = viewModel.works,
                     viewModel = viewModel,
-                    restoreSourceKey = viewModel.selectedResult?.coverKey,
+                    restoreWorkId = viewModel.returnWorkId,
+                    onFocusRestored = viewModel::clearReturnWork,
                     coverFallbacks = viewModel.coverFallbacks,
                     onLoadCoverFallback = viewModel::loadCoverFallbackIfPossible,
                     onSelectResult = onSelectResult,
@@ -130,28 +143,32 @@ fun ResultsScreen(
 private fun ResultsGrid(
     works: List<VideoWork>,
     viewModel: TigerTVViewModel,
-    restoreSourceKey: String?,
+    restoreWorkId: String?,
+    onFocusRestored: () -> Unit,
     coverFallbacks: Map<String, String>,
     onLoadCoverFallback: (VideoWork) -> Unit,
-    onSelectResult: (SearchResult) -> Unit,
+    onSelectResult: (VideoWork) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val focusIndex = if (restoreSourceKey == null) 0 else {
-        works.indexOfFirst { work -> work.sources.any { it.coverKey == restoreSourceKey } }.coerceAtLeast(0)
-    }
+    val focusIndex = works.indexOfFirst { it.id == restoreWorkId }.coerceAtLeast(0)
     val focusWorkId = works[focusIndex].id
+    var initialFocusDone by remember { mutableStateOf(false) }
     val cardFocusRequester = remember { FocusRequester() }
     val gridState = rememberLazyGridState(initialFirstVisibleItemIndex = focusIndex)
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
 
     // Navigation must finish and the restored card must attach before requesting focus.
-    LaunchedEffect(lifecycleState, focusWorkId) {
-        if (lifecycleState == Lifecycle.State.RESUMED) {
+    LaunchedEffect(lifecycleState, restoreWorkId) {
+        if (lifecycleState == Lifecycle.State.RESUMED && (restoreWorkId != null || !initialFocusDone)) {
             if (gridState.layoutInfo.visibleItemsInfo.none { it.key == focusWorkId }) {
                 gridState.scrollToItem(focusIndex)
             }
-            snapshotFlow { gridState.layoutInfo.visibleItemsInfo.any { it.key == focusWorkId } }.first { it }
-            requestFocusSafely(cardFocusRequester)
+            val visible = withTimeoutOrNull(2_000) {
+                snapshotFlow { gridState.layoutInfo.visibleItemsInfo.any { it.key == focusWorkId } }.first { it }
+            } == true
+            if (visible) requestFocusSafely(cardFocusRequester)
+            initialFocusDone = true
+            if (restoreWorkId != null) onFocusRestored()
         }
     }
 
@@ -170,7 +187,7 @@ private fun ResultsGrid(
                     result = viewModel.cardSource(work),
                     poster = viewModel.workCover(work.id),
                     onPosterShown = { viewModel.rememberWorkCover(work.id, it) },
-                    coverFallbacks = coverFallbacks,
+                    coverFallback = { key -> coverFallbacks[key] },
                     onLoadCoverFallback = onLoadCoverFallback,
                     onSelectResult = onSelectResult,
                     modifier = if (work.id == focusWorkId) Modifier.focusRequester(cardFocusRequester) else Modifier
@@ -187,18 +204,23 @@ private fun WorkCard(
     result: SearchResult,
     poster: String?,
     onPosterShown: (String) -> Unit,
-    coverFallbacks: Map<String, String>,
+    coverFallback: (String) -> String?,
     onLoadCoverFallback: (VideoWork) -> Unit,
-    onSelectResult: (SearchResult) -> Unit,
+    onSelectResult: (VideoWork) -> Unit,
     modifier: Modifier = Modifier
 ) {
     LaunchedEffect(work.sources) { onLoadCoverFallback(work) }
-    MediaCard(onClick = { onSelectResult(work.defaultSource) }, modifier = modifier) {
+    val resolvedFallbacks = work.orderedSources.map { coverFallback(it.coverKey).orEmpty() }
+    val urls = remember(work.id, result.coverKey, poster, work.sources, resolvedFallbacks) {
+        (listOfNotNull(poster) + (listOf(result) + work.orderedSources).flatMapIndexed { index, source ->
+            val fb = if (index == 0) coverFallback(source.coverKey).orEmpty() else resolvedFallbacks[index - 1]
+            listOfNotNull(normalizeCoverUrl(source.vodPic), normalizeCoverUrl(fb))
+        }).distinct()
+    }
+    MediaCard(onClick = { onSelectResult(work) }, modifier = modifier) {
         WorkPoster(
             workId = work.id,
-            urls = (listOfNotNull(poster) + (listOf(result) + work.orderedSources).flatMap { source ->
-                listOfNotNull(normalizeCoverUrl(source.vodPic), normalizeCoverUrl(coverFallbacks[source.coverKey].orEmpty()))
-            }).distinct(),
+            urls = urls,
             onShown = onPosterShown,
             title = result.vodName,
             modifier = Modifier.fillMaxWidth().aspectRatio(CoverAspectRatio).clip(MaterialTheme.shapes.small)

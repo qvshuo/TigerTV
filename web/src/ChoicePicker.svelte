@@ -54,7 +54,7 @@
 </script>
 
 <svelte:window onresize={place} />
-<svelte:document onscrollcapture={place} />
+<svelte:document onscrollcapture={event => { if (event.target !== panel) place() }} />
 <div class="picker-field">
   <span id={id}>{label}</span>
   <button type="button" class="picker-trigger" bind:this={trigger} aria-labelledby={id + ' ' + id + '-value'}

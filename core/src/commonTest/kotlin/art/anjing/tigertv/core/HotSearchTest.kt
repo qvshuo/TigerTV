@@ -13,11 +13,11 @@ import kotlin.test.*
 class HotSearchTest {
     @Test fun hotCardsNormalizeScoresAndMatchSharedFixture() = runTest {
         val core = CoreService("cache", storage = MemoryStorage(), client = configureClient(HttpClient(testEngine {
-            respond(contractFixtures.getValue("douban-hot.sample.json"))
+            respond(contractFixture("douban-hot.sample.json"))
         })))
         try {
-            val expected = wireJson.decodeFromString<List<art.anjing.tigertv.domain.HotSearchItem>>(contractFixtures.getValue("hot-search.sample.json"))
-            assertEquals(expected, core.hotSearches("chinese"))
+            val expected = wireJson.decodeFromString<List<art.anjing.tigertv.domain.HotSearchItem>>(contractFixture("hot-search.sample.json"))
+            assertEquals(expected, core.hotSearch.load("chinese"))
         } finally { core.close() }
     }
 
@@ -32,7 +32,7 @@ class HotSearchTest {
         })))
         try {
             val batches = mutableListOf<Int>()
-            val titles = core.hotSearches("chinese") { batches += it.size }
+            val titles = core.hotSearch.load("chinese") { batches += it.size }
             assertEquals(listOf(50), batches)
             assertEquals(listOf("0", "50"), starts)
             assertEquals(51, titles.size)
@@ -49,7 +49,7 @@ class HotSearchTest {
             ]}""")
         })))
         try {
-            val cards = core.hotSearches("chinese")
+            val cards = core.hotSearch.load("chinese")
             assertEquals(listOf("甲", "乙"), cards.map { it.title })
             assertTrue(cards.all { it.poster.isEmpty() && it.rating == null && it.ratingCount == 0 })
         } finally { core.close() }
@@ -70,16 +70,16 @@ class HotSearchTest {
             else respond("""{"subject_collection_items":[{"id":"热门甲","title":" 热门甲 "},{"id":"热门甲","title":"热门甲"},{"id":"","title":""},${(1..15).joinToString(",") { """{"id":"剧$it","title":"剧$it"}""" }}]}""")
         })), clock = { now })
         try {
-            val titles = core.hotSearches("chinese")
+            val titles = core.hotSearch.load("chinese")
             assertEquals(16, titles.size)
             assertEquals(listOf("热门甲", "剧1"), titles.take(2).map { it.title })
-            assertEquals(titles, core.hotSearches("chinese"))
+            assertEquals(titles, core.hotSearch.load("chinese"))
             assertEquals(1, requests)
             unavailable = true
             now = 6 * 60 * 60 * 1000L
-            assertEquals(titles, core.hotSearches("chinese"))
+            assertEquals(titles, core.hotSearch.load("chinese"))
             now = CoreService.DAY
-            assertTrue(core.hotSearches("chinese").isEmpty())
+            assertTrue(core.hotSearch.load("chinese").isEmpty())
         } finally { core.close() }
     }
 
@@ -91,18 +91,18 @@ class HotSearchTest {
             respond("""{"subject_collection_items":[{"id":"${it.url.encodedPath}","title":"${it.url.encodedPath}"}]}""")
         })))
         try {
-            assertEquals(listOf("国产剧", "综艺", "英美剧", "韩剧", "日剧", "动漫"), core.hotSearchCategories().map { it.name })
-            val chinese = core.hotSearches("chinese")
-            val korean = core.hotSearches("korean")
+            assertEquals(listOf("国产剧", "综艺", "英美剧", "韩剧", "日剧", "动漫"), core.hotSearch.categories().map { it.name })
+            val chinese = core.hotSearch.load("chinese")
+            val korean = core.hotSearch.load("korean")
             assertNotEquals(chinese, korean)
-            assertEquals(chinese, core.hotSearches("chinese"))
+            assertEquals(chinese, core.hotSearch.load("chinese"))
             assertEquals(2, requests)
-            assertFailsWith<IllegalStateException> { core.hotSearches("../unknown") }
+            assertFailsWith<IllegalStateException> { core.hotSearch.load("../unknown") }
             assertEquals(2, requests)
         } finally { core.close() }
     }
 
-    @Test fun warmingLoadsFirstCategoryBeforeOthersAndSharesInFlightRequests() = runTest {
+    @Test fun warmingSkipsTheLoadedCategoryAndSharesInFlightRequests() = runTest {
         val firstGate = CompletableDeferred<Unit>()
         val backgroundGate = CompletableDeferred<Unit>()
         val requests = mutableListOf<String>()
@@ -117,22 +117,22 @@ class HotSearchTest {
         })
         val core = CoreService("cache", storage = MemoryStorage(), client = configureClient(HttpClient(engine)))
         try {
-            val warming = async { core.warmHotSearches("chinese") }
-            runCurrent()
-            val visible = async { core.hotSearches("chinese") }
+            val visible = async { core.hotSearch.load("chinese") }
             runCurrent()
             assertEquals(1, requests.size)
             firstGate.complete(Unit)
             runCurrent()
             assertTrue(visible.await().isNotEmpty())
+            val warming = async { core.hotSearch.warm("chinese") }
+            runCurrent()
             assertEquals(2, requests.size)
-            val selected = async { core.hotSearches("korean") }
+            val selected = async { core.hotSearch.load("korean") }
             runCurrent()
             assertEquals(3, requests.size)
             backgroundGate.complete(Unit)
             warming.await()
             assertTrue(selected.await().isNotEmpty())
-            core.hotSearches("japanese")
+            core.hotSearch.load("japanese")
             assertEquals(6, requests.size)
         } finally { core.close() }
     }
@@ -153,7 +153,8 @@ class HotSearchTest {
         })
         val core = CoreService("cache", storage = store, client = configureClient(HttpClient(engine)))
         try {
-            val job = launch { core.warmHotSearches("chinese") }
+            assertTrue(core.hotSearch.load("chinese").isNotEmpty())
+            val job = launch { core.hotSearch.warm("chinese") }
             runCurrent()
             assertEquals(1, started)
             job.cancelAndJoin()
@@ -169,7 +170,7 @@ class HotSearchTest {
             awaitCancellation()
         })))
         try {
-            val job = async { core.hotSearches("chinese") }
+            val job = async { core.hotSearch.load("chinese") }
             runCurrent()
             job.cancelAndJoin()
             assertTrue(job.isCancelled)
@@ -185,9 +186,9 @@ class HotSearchTest {
             else respond("""{"code":1,"list":[]}""")
         })))
         try {
-            assertFailsWith<IllegalStateException> { core.search("剧") }
+            assertFailsWith<IllegalStateException> { core.catalog.search("剧") }
             failed = false
-            assertTrue(core.search("剧").works.isEmpty())
+            assertTrue(core.catalog.search("剧").works.isEmpty())
         } finally { core.close() }
     }
 }

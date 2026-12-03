@@ -26,4 +26,4 @@ internal data class DoubanRating(val value: Double = 0.0, val count: Int = 0)
 @Serializable
 internal data class HotSearchCollection(val id: String, val name: String, val collection: String)
 
-internal val HOT_SEARCH_COLLECTIONS = wireJson.decodeFromString<List<HotSearchCollection>>(doubanCategoriesJson)
+internal val HOT_SEARCH_COLLECTIONS by lazy { wireJson.decodeFromString<List<HotSearchCollection>>(doubanCategoriesJson) }

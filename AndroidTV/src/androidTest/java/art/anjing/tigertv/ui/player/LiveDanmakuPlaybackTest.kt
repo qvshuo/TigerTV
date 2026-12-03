@@ -14,7 +14,6 @@ import androidx.media3.ui.PlayerView
 import androidx.test.platform.app.InstrumentationRegistry
 import art.anjing.tigertv.PlaybackPreferencesBackup
 import art.anjing.tigertv.core.*
-import art.anjing.tigertv.data.TigerTVRepository
 import art.anjing.tigertv.ui.theme.TigerTVTheme
 import art.anjing.tigertv.ui.viewmodel.TigerTVViewModel
 import io.ktor.client.HttpClient
@@ -69,7 +68,7 @@ class LiveDanmakuPlaybackTest {
         lateinit var root: View
         val store = ViewModelStore()
         try {
-            compose.runOnIdle { model = TigerTVViewModel(TigerTVRepository(core), context); store.put("live", model); model.onKeywordChange(work); model.search() }
+            compose.runOnIdle { model = TigerTVViewModel(core); store.put("live", model); model.onKeywordChange(work); model.search() }
             compose.waitUntil(15_000) { model.works.isNotEmpty() && !model.isSearching }
             compose.runOnIdle { model.selectResult(model.works.single().sources.single()) }
             compose.waitUntil(15_000) { model.fetchResponse != null && !model.isFetching }
@@ -88,14 +87,14 @@ class LiveDanmakuPlaybackTest {
             fun openQuick() {
                 InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
                 compose.waitUntil(5_000) { compose.onAllNodesWithTag("player-speed").fetchSemanticsNodes().isNotEmpty() }
-                compose.onNodeWithTag("player-speed").performSemanticsAction(SemanticsActions.RequestFocus) { it() }
+                compose.onNodeWithTag("player-speed").performSemanticsAction(SemanticsActions.RequestFocus) { assertTrue(it()) }
                 InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
                 InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
                 compose.waitForIdle()
             }
             fun openMenu() {
                 openQuick()
-                compose.onNodeWithTag("danmaku-action-4").performSemanticsAction(SemanticsActions.RequestFocus) { it() }
+                compose.onNodeWithTag("danmaku-action-4").performSemanticsAction(SemanticsActions.RequestFocus) { assertTrue(it()) }
                 InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
                 compose.waitUntil(5_000) { compose.onAllNodesWithTag("danmaku-options").fetchSemanticsNodes().isNotEmpty() }
             }

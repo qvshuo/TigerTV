@@ -80,8 +80,8 @@ curl -fsSL https://raw.githubusercontent.com/qvshuo/TigerTV/main/scripts/install
 # 搜索剧集
 tigertv search 嫁金钗
 
-# 获取播放 / 下载链接：使用搜索结果中的完整站点名和视频 ID
-tigertv fetch --site "🎬站点完整名称" --video-id 73480
+# 获取播放 / 下载链接，使用搜索结果里的 site_key 和 vod_id
+tigertv fetch --site-key 360zy.com --video-id 73480
 
 # 查看日志
 tigertv logs

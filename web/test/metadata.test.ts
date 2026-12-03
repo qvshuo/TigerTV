@@ -32,7 +32,7 @@ test('metadata routes keep source order, enforce CORS and project only catalog f
   expect(config.headers.get('Access-Control-Allow-Origin')).toBe('https://web.test')
   const catalog = (await config.json()).api_site
   expect(Object.keys(catalog)).toEqual(['first', 'second'])
-  expect(catalog.first.recommendation).toBe('ad_filter_verified')
+  expect(catalog.first).toEqual({ name: '🎬 Alpha', recommendation: 'ad_filter_verified' })
   expect((await call('config', { headers: { Origin: 'https://other.test' } })).headers.has('Access-Control-Allow-Origin')).toBe(false)
   for (const [route, status] of [
     ['detail/other?id=1', 404], ['search/proxy?q=x', 404], ['search/first?q=x&page=101', 400],
@@ -68,12 +68,18 @@ test('metadata enforces response size, deadlines and concurrent upstream limits'
   }, 10)
   expect((await timeout(input())).status).toBe(502)
 
+  const malformed = createMetadata(sources, '', async () => Response.json({ code: 1, list: {} }))
+  expect((await malformed(input())).status).toBe(502)
+
   const gate = Promise.withResolvers<void>()
   const handler = createMetadata(sources, '', async () => {
     await gate.promise
     return Response.json({ code: 1, list: [] })
   })
-  const parallel = Array.from({ length: 20 }, () => handler(input()))
+  const background = new Request('http://localhost/api/metadata/search/first?q=测试')
+  const parallel = Array.from({ length: 16 }, () => handler(background))
+  expect((await handler(background)).status).toBe(503)
+  parallel.push(...Array.from({ length: 4 }, () => handler(input())))
   expect((await handler(input())).status).toBe(503)
   expect((await handler(new Request('http://localhost/api/metadata/config'))).status).toBe(200)
   gate.resolve()

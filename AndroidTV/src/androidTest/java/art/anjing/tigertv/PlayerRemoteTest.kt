@@ -25,7 +25,6 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.tv.material3.Surface
 import art.anjing.tigertv.core.*
-import art.anjing.tigertv.data.TigerTVRepository
 import art.anjing.tigertv.ui.detail.DetailScreen
 import art.anjing.tigertv.ui.Screen
 import art.anjing.tigertv.ui.TigerTVNavHost
@@ -84,7 +83,12 @@ class PlayerRemoteTest {
             override fun writeAtomic(path: String, text: String) { files[path] = text }
         }
         val mediaUrl = video.toURI().toString()
-        val response = """{"code":1,"list":[{"vod_id":1,"vod_name":"遥控器测试","vod_year":"2026","vod_play_from":"主线${'$'}${'$'}${'$'}备用线路","vod_play_url":"第一集${'$'}$mediaUrl#第二集${'$'}$mediaUrl${'$'}${'$'}${'$'}第一集${'$'}$mediaUrl#第二集${'$'}$mediaUrl"}]}"""
+        val episodes = "第一集$$mediaUrl#第二集$$mediaUrl"
+        val separator = "$$$"
+        val singleLine = testName.methodName == "detailResourceAndEpisodeFocusRemainConnected"
+        val lineNames = if (singleLine) "主线" else "主线${separator}备用线路"
+        val lineEpisodes = if (singleLine) episodes else episodes + separator + episodes
+        val response = """{"code":1,"list":[{"vod_id":1,"vod_name":"遥控器测试","vod_year":"2026","vod_play_from":"$lineNames","vod_play_url":"$lineEpisodes"}]}"""
         val core = CoreService("cache", "source", storage, configureClient(HttpClient(MockEngine { request ->
             if (request.url.encodedPath.startsWith("/api/v2/")) {
                 assertEquals("Only the saved API address may be used", "fixture.test", request.url.host)
@@ -100,7 +104,7 @@ class PlayerRemoteTest {
             }
         })))
         compose.runOnIdle {
-            model = TigerTVViewModel(TigerTVRepository(core), context)
+            model = TigerTVViewModel(core)
             store.put("player", model)
             model.onKeywordChange("遥控器测试")
             model.search()
@@ -131,7 +135,7 @@ class PlayerRemoteTest {
                 }
             }
         }
-        compose.waitUntil(15_000) { model.works.single().playback.isNotEmpty() }
+        compose.waitUntil(15_000) { model.viewingHistory?.work(model.works.single().id)?.resources?.isNotEmpty() == true }
         compose.waitForIdle()
         compose.runOnIdle {
             assertEquals(model.playbackUrl, findPlayerView(rootView)?.player?.currentMediaItem?.localConfiguration?.uri.toString())
@@ -160,14 +164,14 @@ class PlayerRemoteTest {
             player.seekTo(player.duration - 300)
         }
         compose.waitUntil(10_000) { model.selectedEpisodeIndex == 1 }
-        compose.waitUntil(10_000) { model.works.single().playback.values.singleOrNull()?.episode == "第二集" }
+        compose.waitUntil(10_000) { model.viewingHistory?.work(model.works.single().id)?.resources?.values?.singleOrNull()?.episode == "第二集" }
         compose.runOnIdle {
             val player = findPlayerView(rootView)!!.player!!
             assertEquals(1.5f, player.playbackParameters.speed)
             prefs.edit().putBoolean("autoNext", false).putBoolean("rememberSpeed", false).apply()
             model.selectEpisode(0)
         }
-        compose.waitUntil(10_000) { model.works.single().playback.values.singleOrNull()?.episode == "第一集" }
+        compose.waitUntil(10_000) { model.viewingHistory?.work(model.works.single().id)?.resources?.values?.singleOrNull()?.episode == "第一集" }
         compose.runOnIdle {
             val player = findPlayerView(rootView)!!.player!!
             assertEquals(1f, player.playbackParameters.speed)
@@ -180,7 +184,6 @@ class PlayerRemoteTest {
             }
             ended
         }
-        kotlinx.coroutines.runBlocking { model.refreshRecentPlayback() }
         compose.runOnIdle {
             assertEquals(0, model.selectedEpisodeIndex)
             val recent = model.recentPlayback.single()
@@ -198,7 +201,7 @@ class PlayerRemoteTest {
         }
         compose.waitUntil(10_000) { model.fetchResponse != null && !model.isFetching }
         compose.runOnIdle { model.selectEpisode(0) }
-        compose.waitUntil(10_000) { model.works.single().lastPlayedSite == "🎬备用资源" }
+        compose.waitUntil(10_000) { model.viewingHistory?.work(model.works.single().id)?.site == "🎬备用资源" }
         compose.runOnIdle {
             assertEquals(1.5f, findPlayerView(rootView)!!.player!!.playbackParameters.speed)
         }
@@ -207,7 +210,7 @@ class PlayerRemoteTest {
     @Test fun danmakuMenuAndPerEpisodePreference() {
         compose.runOnIdle { findPlayerView(rootView)!!.player!!.pause() }
         compose.waitUntil(5_000) { compose.onAllNodesWithTag("player-speed").fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithTag("player-speed").performSemanticsAction(SemanticsActions.RequestFocus) { it() }
+        compose.onNodeWithTag("player-speed").performSemanticsAction(SemanticsActions.RequestFocus) { assertTrue(it()) }
         remote(KeyEvent.KEYCODE_DPAD_RIGHT)
         compose.onNodeWithTag("player-danmaku").assertIsFocused()
         remote(KeyEvent.KEYCODE_DPAD_CENTER)
@@ -226,7 +229,7 @@ class PlayerRemoteTest {
         compose.runOnIdle { findPlayerView(rootView)!!.player!!.pause() }
         remote(KeyEvent.KEYCODE_DPAD_UP)
         compose.waitUntil(10_000) { compose.onAllNodesWithContentDescription("弹幕已关闭").fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithTag("player-danmaku").performSemanticsAction(SemanticsActions.RequestFocus) { it() }
+        compose.onNodeWithTag("player-danmaku").performSemanticsAction(SemanticsActions.RequestFocus) { assertTrue(it()) }
         remote(KeyEvent.KEYCODE_DPAD_CENTER)
         chooseDanmakuAction(4)
         compose.onNodeWithTag("danmaku-options").assertExists()
@@ -263,7 +266,7 @@ class PlayerRemoteTest {
         val media = compose.runOnIdle { findPlayerView(rootView)!!.player!! }
         compose.runOnIdle { findPlayerView(rootView)!!.player!!.pause() }
         compose.waitUntil(5_000) { compose.onAllNodesWithTag("player-danmaku").fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithTag("player-danmaku").performSemanticsAction(SemanticsActions.RequestFocus) { it() }
+        compose.onNodeWithTag("player-danmaku").performSemanticsAction(SemanticsActions.RequestFocus) { assertTrue(it()) }
         remote(KeyEvent.KEYCODE_DPAD_CENTER)
         chooseDanmakuAction(4)
         val panel = compose.onNodeWithTag("danmaku-options")
@@ -276,16 +279,16 @@ class PlayerRemoteTest {
         compose.onNodeWithTag("danmaku-server").performTextReplacement("https://fixture.test")
         compose.onNodeWithTag("danmaku-server").performImeAction()
         assertNull(instrumentation.targetContext.getSharedPreferences("danmaku", 0).getString("server", null))
-        compose.onNodeWithTag("danmaku-save").performSemanticsAction(SemanticsActions.OnClick) { it() }
+        compose.onNodeWithTag("danmaku-save").performSemanticsAction(SemanticsActions.OnClick) { assertTrue(it()) }
         compose.onNodeWithTag("danmaku-save").assertIsNotEnabled()
         assertEquals("https://fixture.test", instrumentation.targetContext.getSharedPreferences("danmaku", 0).getString("server", ""))
         compose.onNodeWithTag("danmaku-server").performTextReplacement("invalid")
         compose.onNodeWithTag("danmaku-save").assertIsNotEnabled()
         compose.onNodeWithTag("danmaku-server").performTextReplacement("")
-        compose.onNodeWithTag("danmaku-save").performSemanticsAction(SemanticsActions.OnClick) { it() }
+        compose.onNodeWithTag("danmaku-save").performSemanticsAction(SemanticsActions.OnClick) { assertTrue(it()) }
         assertEquals("", instrumentation.targetContext.getSharedPreferences("danmaku", 0).getString("server", null))
         compose.onNodeWithTag("danmaku-server").performTextReplacement("https://fixture.test")
-        compose.onNodeWithTag("danmaku-save").performSemanticsAction(SemanticsActions.OnClick) { it() }
+        compose.onNodeWithTag("danmaku-save").performSemanticsAction(SemanticsActions.OnClick) { assertTrue(it()) }
         remote(KeyEvent.KEYCODE_BACK)
         if (compose.onAllNodesWithTag("danmaku-server").fetchSemanticsNodes().isNotEmpty()) {
             remote(KeyEvent.KEYCODE_BACK) // The IME can consume the first Back on TV.
@@ -294,9 +297,9 @@ class PlayerRemoteTest {
         compose.runOnIdle { assertSame("Settings must preserve the video session", media, findPlayerView(rootView)!!.player) }
         compose.waitUntil(10_000) { danmakuRequests.get() >= 3 }
         compose.runOnIdle { findPlayerView(rootView)!!.player!!.pause() }
-        compose.onNodeWithTag("player-danmaku").performSemanticsAction(SemanticsActions.RequestFocus) { it() }
+        compose.onNodeWithTag("player-danmaku").performSemanticsAction(SemanticsActions.RequestFocus) { assertTrue(it()) }
         remote(KeyEvent.KEYCODE_DPAD_CENTER)
-        compose.onNodeWithTag("danmaku-action-4").performSemanticsAction(SemanticsActions.RequestFocus) { it() }
+        compose.onNodeWithTag("danmaku-action-4").performSemanticsAction(SemanticsActions.RequestFocus) { assertTrue(it()) }
         remote(KeyEvent.KEYCODE_DPAD_CENTER)
         compose.waitUntil(10_000) { compose.onNodeWithTag("danmaku-options").fetchSemanticsNode().config[SemanticsProperties.StateDescription] == "就绪" }
         panel.performScrollToNode(hasTestTag("danmaku-title-101"))
@@ -318,15 +321,15 @@ class PlayerRemoteTest {
             compose.onNodeWithTag(tag).assertTextContains(title)
         }
         panel.performScrollToNode(hasTestTag("danmaku-query"))
-        compose.onNodeWithTag("danmaku-query").performSemanticsAction(SemanticsActions.RequestFocus) { it() }
+        compose.onNodeWithTag("danmaku-query").performSemanticsAction(SemanticsActions.RequestFocus) { assertTrue(it()) }
         remote(KeyEvent.KEYCODE_DPAD_RIGHT)
         compose.onNodeWithTag("danmaku-search").assertIsFocused()
         compose.onNodeWithTag("danmaku-server").assertDoesNotExist()
         compose.onNodeWithTag("danmaku-search").assertTextContains("搜索")
-        compose.onNodeWithTag("danmaku-search").performSemanticsAction(SemanticsActions.OnClick) { it() }
+        compose.onNodeWithTag("danmaku-search").performSemanticsAction(SemanticsActions.OnClick) { assertTrue(it()) }
         compose.waitUntil(10_000) { compose.onNodeWithTag("danmaku-options").fetchSemanticsNode().config[SemanticsProperties.StateDescription] == "就绪" }
         panel.performScrollToNode(hasTestTag("danmaku-title-101"))
-        compose.onNodeWithTag("danmaku-title-101").performSemanticsAction(SemanticsActions.RequestFocus) { it() }
+        compose.onNodeWithTag("danmaku-title-101").performSemanticsAction(SemanticsActions.RequestFocus) { assertTrue(it()) }
         compose.waitForIdle()
         val first = compose.onNodeWithTag("danmaku-title-101").fetchSemanticsNode().boundsInRoot
         val second = compose.onNodeWithTag("danmaku-title-102").fetchSemanticsNode().boundsInRoot
@@ -337,17 +340,17 @@ class PlayerRemoteTest {
         compose.onNodeWithTag("danmaku-loaded").assertDoesNotExist()
         if (InstrumentationRegistry.getArguments().getString("capture_danmaku") == "true") {
             val capture = instrumentation.uiAutomation.executeShellCommand("screencap -p /data/local/tmp/tigertv-polish-settings.png")
-            android.os.ParcelFileDescriptor.AutoCloseInputStream(capture).use { it.readBytes() }
+            android.os.ParcelFileDescriptor.AutoCloseInputStream(capture).use { val _ = it.readBytes() }
             android.util.Log.i("TigerTVLayout", "settings-captured")
         }
         panel.performScrollToNode(hasTestTag("danmaku-title-101"))
-        compose.onNodeWithTag("danmaku-title-101").performSemanticsAction(SemanticsActions.OnClick) { it() }
+        compose.onNodeWithTag("danmaku-title-101").performSemanticsAction(SemanticsActions.OnClick) { assertTrue(it()) }
         compose.waitUntil(5_000) { panel.fetchSemanticsNode().config[SemanticsProperties.StateDescription] == "就绪" }
         panel.performScrollToNode(hasTestTag("danmaku-episode-12"))
-        compose.onNodeWithTag("danmaku-episode-12").performSemanticsAction(SemanticsActions.OnClick) { it() }
+        compose.onNodeWithTag("danmaku-episode-12").performSemanticsAction(SemanticsActions.OnClick) { assertTrue(it()) }
         compose.waitUntil(5_000) { compose.onAllNodesWithTag("danmaku-options").fetchSemanticsNodes().isEmpty() }
         val requestsBeforeToggle = danmakuRequests.get()
-        compose.onNodeWithTag("player-danmaku").performSemanticsAction(SemanticsActions.RequestFocus) { it() }
+        compose.onNodeWithTag("player-danmaku").performSemanticsAction(SemanticsActions.RequestFocus) { assertTrue(it()) }
         remote(KeyEvent.KEYCODE_DPAD_CENTER)
         chooseDanmakuAction(0)
         compose.onNodeWithTag("player-danmaku").assertContentDescriptionEquals("弹幕已关闭")
@@ -362,13 +365,13 @@ class PlayerRemoteTest {
         val play = compose.onNodeWithTag("player-play")
         val speed = compose.onNodeWithTag("player-speed")
         if (speed.fetchSemanticsNode().boundsInRoot.top >= play.fetchSemanticsNode().boundsInRoot.bottom) {
-            play.performSemanticsAction(SemanticsActions.RequestFocus) { it() }
+            play.performSemanticsAction(SemanticsActions.RequestFocus) { assertTrue(it()) }
             remote(KeyEvent.KEYCODE_DPAD_DOWN)
             speed.assertIsFocused()
             remote(KeyEvent.KEYCODE_DPAD_UP)
             play.assertIsFocused()
         }
-        compose.onNodeWithTag("player-danmaku").performSemanticsAction(SemanticsActions.RequestFocus) { it() }
+        compose.onNodeWithTag("player-danmaku").performSemanticsAction(SemanticsActions.RequestFocus) { assertTrue(it()) }
         remote(KeyEvent.KEYCODE_DPAD_CENTER)
         compose.onNodeWithTag("danmaku-action-4").assertIsFocused()
         val toggle = compose.onNodeWithTag("danmaku-action-0")
@@ -381,7 +384,7 @@ class PlayerRemoteTest {
     private fun firstEpisodePosition(): Long {
         val work = model.works.single()
         val source = work.sources.first { it.site == "🎬测试" }
-        return work.playbackPositions[source.coverKey]?.get("0")?.get(episodePositionKey("第一集", 0)) ?: 0
+        return model.viewingHistory?.work(work.id)?.positions?.get(source.coverKey)?.get("0")?.get(episodePositionKey("第一集", 0)) ?: 0
     }
 
     private fun chooseDanmakuAction(action: Int) {
@@ -392,14 +395,14 @@ class PlayerRemoteTest {
     }
 
     @Test fun playbackFailureShowsErrorAndRemoteBackExits() {
-        compose.runOnIdle { model.clearPlayback() }
-        compose.waitForIdle()
-        compose.runOnIdle { model.setPlaybackError("Fixture native playback failure") }
+        compose.runOnIdle {
+            model.playbackDidFail(requireNotNull(model.playbackSession), "Fixture native playback failure")
+        }
         compose.waitUntil(5_000) {
             compose.onAllNodes(hasText("无法播放")).fetchSemanticsNodes().isNotEmpty()
         }
         compose.onNodeWithText("无法播放").assertIsDisplayed()
-        compose.onNodeWithText("重试").assertDoesNotExist()
+        compose.onNodeWithText("重试").assertIsDisplayed()
         captureWhenRequested("playback-error")
         remote(KeyEvent.KEYCODE_BACK)
         assertEquals(1, exits)
@@ -414,7 +417,7 @@ class PlayerRemoteTest {
         compose.onNodeWithText("设置").assertDoesNotExist()
         SystemClock.sleep(5_300)
         compose.onNodeWithTag("player-play").assertExists()
-        compose.onNodeWithTag("player-timeline").performSemanticsAction(SemanticsActions.SetProgress) { it(0.25f) }
+        compose.onNodeWithTag("player-timeline").performSemanticsAction(SemanticsActions.SetProgress) { assertTrue(it(0.25f)) }
         compose.waitUntil(5_000) {
             val position = firstEpisodePosition()
             position in 29_000L..31_000L
@@ -438,7 +441,7 @@ class PlayerRemoteTest {
             val label = compose.onNodeWithText(rate, useUnmergedTree = true)
             label.assertIsDisplayed()
             val layouts = mutableListOf<TextLayoutResult>()
-            label.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            label.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(layouts)) }
             assertFalse("Speed label must fit the compact menu: $rate", layouts.single().hasVisualOverflow)
         }
         compose.onNodeWithText("1.0×").assertIsFocused()
@@ -534,7 +537,7 @@ class PlayerRemoteTest {
     @Test fun referenceCommentsUseTheActualPlayerClock() {
         lateinit var controller: Media3Controller
         var started = false
-        val timeline = MediaTimeline(emptyList(), listOf(ReferenceSpan(0, 120_000, 1_000, 121_000)))
+        val ads = listOf(MediaInterval(0, 1_000))
         val comments = listOf(31_000L to "测试弹幕：暂停", 61_000L to "测试弹幕：定位")
         fun nearby(referenceMs: Long) = comments.filter { kotlin.math.abs(it.first - referenceMs) < 2_000 }.map { it.second }
         compose.runOnIdle {
@@ -550,17 +553,19 @@ class PlayerRemoteTest {
             SystemClock.sleep(400)
             compose.runOnIdle {
                 assertTrue(kotlin.math.abs(controller.player.currentPosition - paused) < 100)
-                assertEquals(paused + 1_000, timeline.effectiveToReference(paused))
-                assertTrue("测试弹幕：暂停" in nearby(timeline.effectiveToReference(paused)!!))
+                val pausedRef = effectiveToVideoMs(ads, paused)
+                assertEquals(paused + 1_000, pausedRef)
+                assertTrue("测试弹幕：暂停" in nearby(pausedRef))
                 controller.seekTo(60_000)
             }
             SystemClock.sleep(500)
             compose.runOnIdle {
                 val actual = controller.player.currentPosition
                 assertTrue(kotlin.math.abs(actual - 60_000) < 1_000)
-                assertEquals(actual + 1_000, timeline.effectiveToReference(actual))
-                assertTrue("测试弹幕：定位" in nearby(timeline.effectiveToReference(actual)!!))
-                assertNull(MediaTimeline(emptyList()).effectiveToReference(actual))
+                val actualRef = effectiveToVideoMs(ads, actual)
+                assertEquals(actual + 1_000, actualRef)
+                assertTrue("测试弹幕：定位" in nearby(actualRef))
+                assertEquals(actual, effectiveToVideoMs(emptyList(), actual))
                 controller.setSpeed(1.5f)
                 controller.play()
             }
@@ -568,7 +573,7 @@ class PlayerRemoteTest {
             compose.runOnIdle {
                 val actual = controller.player.currentPosition
                 assertTrue(actual > 60_000)
-                assertEquals(actual + 1_000, timeline.effectiveToReference(actual))
+                assertEquals(actual + 1_000, effectiveToVideoMs(ads, actual))
             }
         } finally { compose.runOnIdle { controller.close() } }
     }
@@ -589,7 +594,8 @@ class PlayerRemoteTest {
         compose.runOnIdle {
             controller = Media3Controller(instrumentation.targetContext)
             controller.load(video.toURI().toString(), 30_000, "原生播放器测试",
-                onStarted = { starts++ }, onPosition = { positions += it }, onError = { error(it) })
+                onStarted = { starts++ }, onPosition = { positions += it }, onError = { error(it) },
+                onEnded = { positions += 0 })
             controller.play()
         }
         try {
@@ -602,7 +608,8 @@ class PlayerRemoteTest {
                 assertTrue(positions.last() >= 30_000)
                 controller.onBackground()
                 controller.load(video.toURI().toString(), 30_000, "后台完成的加载",
-                    onStarted = { starts++ }, onPosition = { positions += it }, onError = { error(it) })
+                    onStarted = { starts++ }, onPosition = { positions += it }, onError = { error(it) },
+                onEnded = { positions += 0 })
                 controller.play()
                 assertEquals("Background loads must wait for foreground", 0, controller.player.mediaItemCount)
                 assertFalse("Late resolution must not play in background", controller.player.playWhenReady)

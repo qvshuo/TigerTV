@@ -31,6 +31,7 @@ import androidx.tv.material3.Text
 import art.anjing.tigertv.data.normalizeCoverUrl
 import art.anjing.tigertv.domain.RecentPlayback
 import art.anjing.tigertv.ui.components.MediaCard
+import art.anjing.tigertv.ui.components.SectionHeading
 import art.anjing.tigertv.ui.components.WorkPoster
 import art.anjing.tigertv.ui.components.UiMetrics
 import art.anjing.tigertv.ui.requestFocusSafely
@@ -53,7 +54,7 @@ internal fun RecentPlaybackRow(
         onFocusRestored()
     }
 
-    Text("继续观看", style = MaterialTheme.typography.titleLarge)
+    SectionHeading("继续观看")
     Row(Modifier.fillMaxWidth().padding(vertical = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(16.dp)) {
         visible.forEach { item ->
@@ -73,13 +74,11 @@ internal fun RecentPlaybackRow(
                                 style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
                     }
-                    run {
-                        val percent = item.progressPercent ?: 0
-                        Box(Modifier.fillMaxWidth().padding(top = 2.dp).height(3.dp)
-                            .clip(MaterialTheme.shapes.small).background(MaterialTheme.colorScheme.surfaceVariant)
-                            .semantics { progressBarRangeInfo = ProgressBarRangeInfo(percent.toFloat(), 0f..100f) }) {
-                            Box(Modifier.fillMaxWidth(percent / 100f).height(3.dp).background(MaterialTheme.colorScheme.primary))
-                        }
+                    val percent = item.progressPercent ?: 0
+                    Box(Modifier.fillMaxWidth().padding(top = 2.dp).height(3.dp)
+                        .clip(MaterialTheme.shapes.small).background(MaterialTheme.colorScheme.surfaceVariant)
+                        .semantics { progressBarRangeInfo = ProgressBarRangeInfo(percent.toFloat(), 0f..100f) }) {
+                        Box(Modifier.fillMaxWidth(percent / 100f).height(3.dp).background(MaterialTheme.colorScheme.primary))
                     }
                 }
             }

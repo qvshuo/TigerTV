@@ -13,7 +13,6 @@ import androidx.navigation.compose.rememberNavController
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import art.anjing.tigertv.core.*
-import art.anjing.tigertv.data.TigerTVRepository
 import art.anjing.tigertv.ui.Screen
 import art.anjing.tigertv.ui.TigerTVNavHost
 import art.anjing.tigertv.ui.theme.TigerTVTheme
@@ -47,7 +46,7 @@ class ResultsRemoteTest {
         val store = ViewModelStore()
         lateinit var model: TigerTVViewModel
         compose.runOnIdle {
-            model = TigerTVViewModel(TigerTVRepository(core), instrumentation.targetContext)
+            model = TigerTVViewModel(core)
             store.put("audit", model)
             model.onKeywordChange("审查")
             model.search()
@@ -65,7 +64,7 @@ class ResultsRemoteTest {
             }
             compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)).performScrollToIndex(25)
             val card = compose.onNode(hasText("审查作品26") and hasClickAction())
-            card.performSemanticsAction(SemanticsActions.RequestFocus) { it() }
+            card.performSemanticsAction(SemanticsActions.RequestFocus) { assertTrue(it()) }
             compose.waitForIdle()
             card.assertIsFocused()
             instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_DPAD_CENTER)
@@ -109,7 +108,7 @@ class ResultsRemoteTest {
         })))
         val store = ViewModelStore()
         val model = compose.runOnIdle {
-            TigerTVViewModel(TigerTVRepository(core), instrumentation.targetContext).also { store.put("home", it) }
+            TigerTVViewModel(core).also { store.put("home", it) }
         }
         fun remote(key: Int) {
             instrumentation.sendKeyDownUpSync(key)
@@ -133,7 +132,7 @@ class ResultsRemoteTest {
             compose.onNodeWithTag("home-search").assertIsFocused().assertIsDisplayed()
             compose.onNodeWithTag("home-settings").assertIsDisplayed()
             compose.onNodeWithText("小老虎爱看剧").assertIsDisplayed()
-            compose.onNode(recommendation).performSemanticsAction(SemanticsActions.RequestFocus) { it() }
+            compose.onNode(recommendation).performSemanticsAction(SemanticsActions.RequestFocus) { assertTrue(it()) }
             remote(KeyEvent.KEYCODE_DPAD_CENTER)
             compose.waitUntil(10_000) { compose.onAllNodes(hasText("搜索结果: 热门验收")).fetchSemanticsNodes().isNotEmpty() }
             remote(KeyEvent.KEYCODE_BACK)
@@ -153,7 +152,7 @@ class ResultsRemoteTest {
             remote(KeyEvent.KEYCODE_BACK)
             compose.onNodeWithTag("home-settings").assertIsFocused()
 
-            compose.onNode(recommendation).performSemanticsAction(SemanticsActions.RequestFocus) { it() }
+            compose.onNode(recommendation).performSemanticsAction(SemanticsActions.RequestFocus) { assertTrue(it()) }
             remote(KeyEvent.KEYCODE_DPAD_CENTER)
             val work = hasText("热门验收") and hasClickAction()
             compose.waitUntil(10_000) { compose.onAllNodes(work and isFocused()).fetchSemanticsNodes().isNotEmpty() }
@@ -176,7 +175,7 @@ class ResultsRemoteTest {
             remote(KeyEvent.KEYCODE_DPAD_DOWN)
             compose.onNode(hasText("第一集") and hasClickAction()).assertIsFocused()
             remote(KeyEvent.KEYCODE_DPAD_CENTER)
-            compose.waitUntil(15_000) { model.works.single().playback.isNotEmpty() }
+            compose.waitUntil(15_000) { model.viewingHistory?.work(model.works.single().id)?.resources?.isNotEmpty() == true }
             fun currentRoute() = compose.runOnIdle { navigation.currentDestination?.route }
             fun backTo(route: String) {
                 repeat(5) {
@@ -185,13 +184,17 @@ class ResultsRemoteTest {
                 }
                 org.junit.Assert.assertEquals(route, currentRoute())
             }
+            backTo(Screen.Episodes.route)
+            compose.waitUntil(5_000) {
+                compose.onAllNodes(hasText("第一集") and hasClickAction() and isFocused()).fetchSemanticsNodes().isNotEmpty()
+            }
             backTo(Screen.Home.route)
             val recent = compose.onNodeWithTag("recent-card")
             compose.waitUntil(10_000) { compose.onAllNodes(hasTestTag("recent-card")).fetchSemanticsNodes().isNotEmpty() }
             compose.onNode(recommendation).assertIsFocused()
-            recent.performSemanticsAction(SemanticsActions.RequestFocus) { it() }
+            recent.performSemanticsAction(SemanticsActions.RequestFocus) { assertTrue(it()) }
             remote(KeyEvent.KEYCODE_DPAD_CENTER)
-            compose.waitUntil(10_000) { navigation.currentDestination?.route == Screen.Player.route }
+            compose.waitUntil(10_000) { navigation.currentDestination?.route == Screen.RecentPlayer.route }
             assertTrue(model.works.isEmpty())
             org.junit.Assert.assertEquals("第一集", model.playbackSession?.episode)
             backTo(Screen.Home.route)
@@ -206,6 +209,12 @@ class ResultsRemoteTest {
             recent.assertIsFocused()
             org.junit.Assert.assertEquals(restingCard, recent.fetchSemanticsNode().boundsInRoot)
             captureWhenRequested("home-recent")
+
+            for (stale in listOf(Screen.Results, Screen.Episodes, Screen.Player, Screen.RecentPlayer)) {
+                compose.runOnIdle { navigation.navigate(stale.route) }
+                compose.waitUntil(5_000) { currentRoute() == Screen.Home.route }
+                compose.onNodeWithTag("home-search").assertIsDisplayed()
+            }
         } finally {
             compose.runOnIdle { store.clear() }
             media.delete()

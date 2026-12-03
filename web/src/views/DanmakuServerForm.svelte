@@ -1,0 +1,79 @@
+<script lang="ts">
+  import { webUrl } from '../api.ts'
+
+  let {
+    inPlayer = false,
+    defaultDanmaku,
+    savedServer,
+    onSave,
+  }: {
+    inPlayer?: boolean
+    defaultDanmaku: boolean
+    savedServer: string
+    onSave: (address: string) => void
+  } = $props()
+
+  let server = $state('')
+  let savedAt = $state(0)
+  let savedNotice = $state('')
+  let serverError = $state('')
+  let draft = $state<HTMLInputElement>()
+
+  $effect(() => { server = savedServer })
+  $effect(() => {
+    if (!savedAt) return
+    const timeout = window.setTimeout(() => { savedAt = 0 }, 2500)
+    return () => { window.clearTimeout(timeout) }
+  })
+
+  const normalizedSaved = $derived(savedServer.trim().replace(/\/+$/, ''))
+  const draftServer = $derived(server.trim().replace(/\/+$/, ''))
+  const canSave = $derived(draftServer !== normalizedSaved)
+
+  function apply(address: string) {
+    onSave(address)
+    server = address
+    serverError = ''
+    savedNotice = !address && defaultDanmaku ? '已恢复默认' : '已保存'
+    savedAt = Date.now()
+  }
+
+  function submit(event: SubmitEvent) {
+    event.preventDefault()
+    if (!canSave) return
+    if (draftServer) {
+      const valid = webUrl(draftServer)
+      const parsed = valid ? new URL(valid) : undefined
+      if (!parsed || parsed.username || parsed.password || parsed.search || parsed.hash) {
+        serverError = '请输入有效的弹幕服务地址'
+        draft?.focus()
+        return
+      }
+    }
+    apply(draftServer)
+  }
+</script>
+
+<form class="settings-form" onsubmit={submit} novalidate>
+  <label for={inPlayer ? 'player-server' : 'server'}>{defaultDanmaku ? '自定义服务地址' : '弹幕服务地址'}</label>
+  <div class="search-form">
+    <input
+      id={inPlayer ? 'player-server' : 'server'}
+      type="url"
+      inputmode="url"
+      bind:this={draft}
+      bind:value={server}
+      placeholder="https://danmu.example.com"
+      aria-invalid={!!serverError}
+      aria-describedby={inPlayer ? 'player-server-status' : 'server-status'}
+      oninput={() => { savedAt = 0; serverError = '' }}
+    />
+    <button class="primary" disabled={!canSave}>保存</button>
+    {#if defaultDanmaku && normalizedSaved}
+      <button type="button" class="quiet" onclick={() => { apply(''); draft?.focus() }}>恢复默认</button>
+    {/if}
+  </div>
+  <p class="muted" role="status" id={inPlayer ? 'player-server-status' : 'server-status'}>
+    {serverError || (savedAt ? savedNotice : '') || (defaultDanmaku ? (normalizedSaved ? '当前使用自定义服务' : '当前使用默认服务') : '')}
+  </p>
+</form>

@@ -2,36 +2,25 @@ package art.anjing.tigertv.core
 
 import io.ktor.http.URLBuilder
 import io.ktor.http.encodedPath
+import io.ktor.http.takeFrom
 
 private val masterAttribute = Regex("([A-Z0-9-]+)=(\"[^\"]*\"|[^,]+)")
 private fun masterAttributes(line: String) = masterAttribute.findAll(line.substringAfter(':'))
     .associate { it.groupValues[1] to it.groupValues[2].removeSurrounding("\"") }
 
-private val audioCodecs = setOf("mp4a", "ac-3", "ec-3", "ac-4", "opus", "flac", "alac", "mp3", "mha1", "mhm1")
-
 /** Video URI to whether its timeline can be cut without changing a separate audio rendition. */
 fun hlsVideoVariants(playlist: String, baseUrl: String): Map<String, Boolean> {
+    val audioCodecs = hlsHeuristics.audioCodecs
     val lines = playlist.lineSequence().filter { it.isNotEmpty() }.toList()
     if (lines.firstOrNull() != "#EXTM3U" || lines.any {
         it.startsWith("#EXTINF:") || it.startsWith("#EXT-X-DEFINE:") || it.startsWith("#EXT-X-SESSION-KEY:")
     }) return emptyMap()
     fun resolve(uri: String): String? = uri.takeIf { it.isNotBlank() && !it.startsWith('#') && it.none(Char::isWhitespace) }
         ?.let { value -> runCatching {
-            URLBuilder(resolveUrl(baseUrl, value)).apply {
+            URLBuilder(normalizeUrl(baseUrl)).apply {
+                takeFrom(normalizeUrl(value))
                 // Media3 and browsers resolve dot segments before loading the child URI.
-                val parts = encodedPath.split('/')
-                val path = mutableListOf<String>()
-                for ((index, part) in parts.withIndex()) {
-                    when (part.lowercase().replace("%2e", ".")) {
-                        "." -> if (index == parts.lastIndex) path.add("")
-                        ".." -> {
-                            if (path.size > 1) path.removeAt(path.lastIndex)
-                            if (index == parts.lastIndex) path.add("")
-                        }
-                        else -> path.add(part)
-                    }
-                }
-                encodedPath = path.joinToString("/")
+                encodedPath = normalizePathSegments(encodedPath, keepTrailingSlash = true)
             }.buildString()
         }.getOrNull() }
     val audio = lines.filter { it.startsWith("#EXT-X-MEDIA:") }.map(::masterAttributes)

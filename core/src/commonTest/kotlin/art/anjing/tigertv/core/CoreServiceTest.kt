@@ -1,5 +1,6 @@
 package art.anjing.tigertv.core
 
+import art.anjing.tigertv.domain.SearchResult
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.*
 import io.ktor.http.*
@@ -51,7 +52,7 @@ class CoreServiceTest {
         val core = CoreService("cache", "source", store, client)
         val updates = Channel<art.anjing.tigertv.domain.SearchResponse>(Channel.UNLIMITED)
         try {
-            val search = async { core.search("作品") { updates.send(it) } }
+            val search = async { core.catalog.search("作品") { updates.send(it) } }
             withTimeout(5_000) { started.forEach { it.await() } }
             release[11].complete(Unit)
             assertEquals(listOf("乙", "丙"), updates.receive().works.map { it.title })
@@ -60,7 +61,7 @@ class CoreServiceTest {
             assertEquals(listOf("乙", "丙", "甲"), second.works.map { it.title })
             val merged = second.works.first()
             assertEquals(listOf("🎬0", "🎬11"), merged.sources.map { it.site })
-            assertEquals("🎬0", merged.defaultSource.site)
+            assertEquals("🎬0", merged.sources.first().site)
             assertEquals("🎬11", merged.displaySource.site)
             release[5].complete(Unit)
             val third = updates.receive()
@@ -69,7 +70,7 @@ class CoreServiceTest {
             val final = search.await()
             assertEquals(third.works, final.works)
             assertEquals(second.works.take(2).map { it.id }, final.works.take(2).map { it.id })
-            assertEquals(final, core.search("作品"))
+            assertEquals(final, core.catalog.search("作品"))
             assertEquals(12, requestCount)
         } finally {
             release.forEach { it.complete(Unit) }
@@ -82,54 +83,54 @@ class CoreServiceTest {
         val store = MemoryStorage()
         val first = CoreService("cache1", storage = store, historyDirectory = "data")
         val second = CoreService("cache2", storage = store, historyDirectory = "data")
+        val sourceA = SearchResult("A", 1, "work")
+        val sourceB = SearchResult("B", 2, "work")
         try {
-            listOf(async(Dispatchers.Default) { first.addHistory("甲") }, async(Dispatchers.Default) { second.addHistory("乙") }).awaitAll()
-            assertEquals(setOf("甲", "乙"), first.history().toSet())
-            first.removeHistory("甲")
-            second.addHistory("丙")
-            assertEquals(listOf("丙", "乙"), first.history())
-            listOf(async(Dispatchers.Default) { first.recordPlayback("work", "A", "0", "一") },
-                async(Dispatchers.Default) { second.recordPlayback("work", "B", "2", "二") }).awaitAll()
-            listOf(async(Dispatchers.Default) { first.recordPlaybackPosition("work", "A", "0", "一", 1234) },
-                async(Dispatchers.Default) { second.recordPlaybackPosition("work", "B", "2", "二", 5678) }).awaitAll()
+            listOf(async(Dispatchers.Default) { first.history.addSearchHistory("甲") }, async(Dispatchers.Default) { second.history.addSearchHistory("乙") }).awaitAll()
+            assertEquals(setOf("甲", "乙"), first.history.searchHistory().toSet())
+            first.history.removeSearchHistory("甲")
+            second.history.addSearchHistory("丙")
+            assertEquals(listOf("丙", "乙"), first.history.searchHistory())
+            listOf(async(Dispatchers.Default) { first.history.recordPlayback("work", "A", "0", "一", sourceA, 0) },
+                async(Dispatchers.Default) { second.history.recordPlayback("work", "B", "2", "二", sourceB, 1) }).awaitAll()
+            listOf(async(Dispatchers.Default) { first.history.recordPlaybackPosition("work", "A", "0", "一", 1234, sourceKey = sourceA.coverKey, index = 0) },
+                async(Dispatchers.Default) { second.history.recordPlaybackPosition("work", "B", "2", "二", 5678, sourceKey = sourceB.coverKey, index = 1) }).awaitAll()
             val work = wireJson.parseToJsonElement(store.files.getValue("data/last-played-sources.json"))
                 .jsonObject.getValue("byWork").jsonObject.getValue("work").jsonObject
-            assertEquals(setOf("A", "B"), work.getValue("resources").jsonObject.keys)
+            assertEquals(setOf(sourceA.coverKey, sourceB.coverKey), work.getValue("resources").jsonObject.keys)
             val positions = work.getValue("positions").jsonObject
-            assertEquals(1234L, positions.getValue("A").jsonObject.getValue("0").jsonObject.getValue("一").jsonPrimitive.long)
-            assertEquals(5678L, positions.getValue("B").jsonObject.getValue("2").jsonObject.getValue("二").jsonPrimitive.long)
-            second.clearHistory()
-            assertTrue(first.history().isEmpty())
+            assertEquals(1234L, positions.getValue(sourceA.coverKey).jsonObject.getValue("0").jsonObject.getValue("1:一:0").jsonPrimitive.long)
+            assertEquals(5678L, positions.getValue(sourceB.coverKey).jsonObject.getValue("2").jsonObject.getValue("1:二:1").jsonPrimitive.long)
+            second.history.clearSearchHistory()
+            assertTrue(first.history.searchHistory().isEmpty())
         } finally { first.close(); second.close() }
     }
 
     @Test fun recentPlaybackReusesExactBookmarksAndKeepsActualPlayOrder() = runTest {
-        val store = MemoryStorage().apply {
-            files["data/last-played-sources.json"] = """{"byWork":{"legacy":{"site":"A","resources":{"A":{"line":"0","episode":"旧集"}},"positions":{"A":{"0":{"旧集":900}}}}}}"""
-        }
+        val store = MemoryStorage()
         var now = 1_000L
         val core = CoreService("cache", storage = store, historyDirectory = "data", clock = { now++ })
-        val source = art.anjing.tigertv.domain.SearchResult("A", 42, "作品", vodPic = "https://a.test/cover")
+        val source = SearchResult("A", 42, "作品", vodPic = "https://a.test/cover")
         try {
-            assertTrue(core.recentPlayback().isEmpty())
-            core.recordPlayback("one", "A", "0", "首集", source, source, "https://a.test/display-poster", 0)
-            core.recordPlaybackPosition("one", "A", "0", "首集", 800, 20, source.coverKey, 0)
-            core.recordPlayback("two", "A", "0", "首集", source.copy(vodId = 43), index = 0)
-            core.recordPlaybackPosition("one", "A", "0", "首集", 900, 25, source.coverKey, 0)
-            assertEquals(listOf("two", "one"), core.recentPlayback().map { it.workId })
+            assertTrue(core.history.snapshot().recent().isEmpty())
+            core.history.recordPlayback("one", "A", "0", "首集", source, 0, source, "https://a.test/display-poster")
+            core.history.recordPlaybackPosition("one", "A", "0", "首集", 800, 20, source.coverKey, 0)
+            core.history.recordPlayback("two", "A", "0", "首集", source.copy(vodId = 43), 0)
+            core.history.recordPlaybackPosition("one", "A", "0", "首集", 900, 25, source.coverKey, 0)
+            assertEquals(listOf("two", "one"), core.history.snapshot().recent().map { it.workId })
             val otherSource = source.copy(site = "B", vodId = 7)
-            core.recordPlayback("one", "B", "2", "第二集", otherSource, index = 1)
-            core.recordPlaybackPosition("one", "A", "0", "首集", 1_000, 30, source.coverKey, 0)
-            val resumed = core.recentPlayback().first()
+            core.history.recordPlayback("one", "B", "2", "第二集", otherSource, 1)
+            core.history.recordPlaybackPosition("one", "A", "0", "首集", 1_000, 30, source.coverKey, 0)
+            val resumed = core.history.snapshot().recent().first()
             assertEquals(otherSource, resumed.source)
             assertEquals(source, resumed.cardSource)
             assertEquals("https://a.test/display-poster", resumed.cardPoster)
             assertEquals(0L, resumed.positionMillis)
             assertNull(resumed.progressPercent)
-            assertEquals(listOf("one", "two"), core.recentPlayback().map { it.workId })
-            core.recordPlaybackPosition("one", "B", "2", "第二集", 23_000, 40, otherSource.coverKey, 1)
-            core.recordPlaybackPosition("one", "B", "2", "第二集", 0, 100, otherSource.coverKey, 1)
-            val completed = core.recentPlayback().first()
+            assertEquals(listOf("one", "two"), core.history.snapshot().recent().map { it.workId })
+            core.history.recordPlaybackPosition("one", "B", "2", "第二集", 23_000, 40, otherSource.coverKey, 1)
+            core.history.recordPlaybackPosition("one", "B", "2", "第二集", 0, 100, otherSource.coverKey, 1)
+            val completed = core.history.snapshot().recent().first()
             assertEquals(0L, completed.positionMillis)
             assertEquals(100, completed.progressPercent)
         } finally { core.close() }
@@ -139,21 +140,21 @@ class CoreServiceTest {
         val store = MemoryStorage().apply { files["cache/search-history.json"] = "invalid" }
         val core = CoreService("cache", storage = store)
         try {
-            core.addHistory("甲")
-            core.addHistory("乙")
-            core.addHistory("甲")
-            assertEquals(listOf("甲", "乙"), core.history())
-            core.removeHistory("乙")
-            assertEquals(listOf("甲"), core.history())
+            core.history.addSearchHistory("甲")
+            core.history.addSearchHistory("乙")
+            core.history.addSearchHistory("甲")
+            assertEquals(listOf("甲", "乙"), core.history.searchHistory())
+            core.history.removeSearchHistory("乙")
+            assertEquals(listOf("甲"), core.history.searchHistory())
             store.files["cache/search-history.json"] = "invalid"
-            core.clearHistory()
-            assertTrue(core.history().isEmpty())
+            core.history.clearSearchHistory()
+            assertTrue(core.history.searchHistory().isEmpty())
         } finally { core.close() }
         val cancelled = CoreService("cache", storage = object : Storage {
             override fun read(path: String): String? = throw CancellationException("cancelled read")
             override fun writeAtomic(path: String, text: String) = error("must not write")
         })
-        try { assertFailsWith<CancellationException> { cancelled.addHistory("甲") } }
+        try { assertFailsWith<CancellationException> { cancelled.history.addSearchHistory("甲") } }
         finally { cancelled.close() }
     }
 
@@ -170,21 +171,21 @@ class CoreServiceTest {
         }
         val core = CoreService("cache", storage = store, logger = Logger { _, context, message -> diagnostics += "$context: $message" })
         try {
-            core.addHistory("甲")
-            assertTrue(core.history().isEmpty())
+            core.history.addSearchHistory("甲")
+            assertTrue(core.history.searchHistory().isEmpty())
             assertTrue(diagnostics.single().contains("disk unavailable"))
             writeError = null
-            core.addHistory("甲")
-            assertEquals(listOf("甲"), core.history())
+            core.history.addSearchHistory("甲")
+            assertEquals(listOf("甲"), core.history.searchHistory())
             writeError = CancellationException("cancelled write")
-            assertFailsWith<CancellationException> { core.removeHistory("甲") }
-            assertEquals(listOf("甲"), core.history())
+            assertFailsWith<CancellationException> { core.history.removeSearchHistory("甲") }
+            assertEquals(listOf("甲"), core.history.searchHistory())
             assertEquals(1, diagnostics.size)
         } finally { core.close() }
     }
 
     @Test fun fetchPreservesRawPlaybackAddressesWithoutProbingThem() = runTest {
-        val expected = wireJson.decodeFromString<art.anjing.tigertv.domain.FetchResponse>(contractFixtures.getValue("fetch-playback.sample.json"))
+        val expected = wireJson.decodeFromString<art.anjing.tigertv.domain.FetchResponse>(contractFixture("fetch-playback.sample.json"))
         val episodes = expected.playSources.single().episodes
         assertEquals(listOf("HLS", "MP4", "HTML", ""), episodes.map { it.name })
         assertEquals("https://media.example/中文/index.m3u8?sign=a%2Fb%2Bc%3D&literal=a+b", episodes.first().url)
@@ -202,7 +203,7 @@ class CoreServiceTest {
                 respond("""{"code":1,"list":[$item]}""")
             })))
         try {
-            assertEquals(expected.playSources, core.fetch("🎬一", 1).playSources)
+            assertEquals(expected.playSources, core.catalog.fetch("🎬一", 1).playSources)
             assertEquals(1, requests)
         } finally { core.close() }
     }
@@ -217,7 +218,7 @@ class CoreServiceTest {
                 try { awaitCancellation() } finally { cancelled = true }
             })))
         try {
-            val request = async { core.search("test") { updates++ } }
+            val request = async { core.catalog.search("test") { updates++ } }
             started.await()
             request.cancelAndJoin()
             assertTrue(cancelled)
@@ -236,17 +237,19 @@ class CoreServiceTest {
     }
 
     @Test fun sharedRepositoryFixtures() = runTest {
-        val sites = parseConfig(contractFixtures.getValue("config.sample.json")).apiSite.values
+        val sites = parseConfig(contractFixture("config.sample.json")).apiSite.values
         assertEquals(listOf("🎬-爱奇艺-" to "ad_filter_verified", "🎬金鹰点播" to null,
             "🎬抽样来源" to "no_gambling_in_samples"), sites.map { it.name to it.recommendation?.code })
-        val search = wireJson.decodeFromString<art.anjing.tigertv.domain.SearchResponse>(contractFixtures.getValue("search.sample.json"))
-        val fetch = wireJson.decodeFromString<art.anjing.tigertv.domain.FetchResponse>(contractFixtures.getValue("fetch.sample.json"))
+        val search = wireJson.decodeFromString<art.anjing.tigertv.domain.SearchResponse>(contractFixture("search.sample.json"))
+        val fetch = wireJson.decodeFromString<art.anjing.tigertv.domain.FetchResponse>(contractFixture("fetch.sample.json"))
         assertEquals(1, search.works.first().sources.first().vodId)
         assertTrue(fetch.playSources.isNotEmpty())
     }
 
     @Test fun filteringAndUpstreamIntegerValidation() {
-        assertEquals(listOf("🎬一"), parseConfig(config).apiSite.values.map { it.name })
+        val parsed = parseConfig(config)
+        assertEquals(listOf("a"), parsed.apiSite.keys.toList())
+        assertEquals(listOf("🎬一"), parsed.apiSite.values.map { it.name })
         fun number(raw: String) = apiInt(wireJson.parseToJsonElement(raw), "test")
         for (raw in listOf("1", "1.0", "\"1\"", "\"1.0\"")) assertEquals(1, number(raw))
         for (raw in listOf("1.9", "true", "null", "\"abc\"", "2147483648")) assertFails { number(raw) }
@@ -254,7 +257,7 @@ class CoreServiceTest {
     }
 
     @Test fun upstreamIntegersMustBeExactEvenBeyondFloatingPointPrecision() {
-        val cases = wireJson.parseToJsonElement(contractFixtures.getValue("api-integers.sample.json")).jsonObject
+        val cases = wireJson.parseToJsonElement(contractFixture("api-integers.sample.json")).jsonObject
         for (entry in cases.getValue("valid").jsonArray) {
             val item = entry.jsonObject
             assertEquals(item.getValue("expected").jsonPrimitive.int, apiInt(item.getValue("value"), "value"))
@@ -263,7 +266,7 @@ class CoreServiceTest {
             assertFails { apiInt(value, "value") }
             assertFails { parseVodList("""{"code":$value,"list":[]}""") }
             assertFails { wireJson.decodeFromString<SearchPage>("""{"code":1,"pagecount":$value}""").pageCount() }
-            assertFails { wireJson.decodeFromString<SearchPage>("""{"code":1,"list":[{"vod_id":$value}]}""").results("🎬站点") }
+            assertFails { wireJson.decodeFromString<SearchPage>("""{"code":1,"list":[{"vod_id":$value}]}""").results(art.anjing.tigertv.domain.SourceSite("🎬站点", "https://a.test")) }
         }
     }
 
@@ -288,7 +291,7 @@ class CoreServiceTest {
         val raw = """{"code":"1","pagecount":"2","list":[{"vod_id":"42","vod_name":"逐玉","vod_year":2026,"vod_play_url":"${"x".repeat(2_000_000)}","vod_content":{"unused":[1,2,3]}}]}"""
         val page = wireJson.decodeFromString<SearchPage>(raw)
         assertEquals(2, page.pageCount())
-        assertEquals("2026", page.results("站").single().vodYear)
+        assertEquals("2026", page.results(art.anjing.tigertv.domain.SourceSite("站", "https://a.test")).single().vodYear)
         assertTrue(wireJson.encodeToString(page).length < 500)
         for (invalid in listOf("null", "true", "1.5")) {
             assertFails { wireJson.decodeFromString<SearchPage>("""{"code":1,"pagecount":$invalid}""").pageCount() }
@@ -305,11 +308,11 @@ class CoreServiceTest {
         }))
         val core = CoreService("cache", "source", store, client)
         try {
-            val result = core.search(" 中文 ")
+            val result = core.catalog.search(" 中文 ")
             assertEquals(" 中文 ", result.keyword)
             assertEquals(42, result.works.single().sources.single().vodId)
             assertEquals("", result.works.single().sources.single().vodPic)
-            assertEquals(42, core.fetch("🎬一", 42).vodId)
+            assertEquals(42, core.catalog.fetch("🎬一", 42).vodId)
             assertEquals(2, requests.size)
             assertFalse(store.files.keys.any { it.startsWith("cache/") })
         } finally { core.close() }
@@ -319,9 +322,9 @@ class CoreServiceTest {
         val store = MemoryStorage().apply { files["cache/source-config-cache.json"] = """{"fetchedAtMillis":0,"config":$config}""" }
         val core = CoreService("cache", storage = store, client = configureClient(HttpClient(testEngine { error("offline") })), clock = { 99 * CoreService.DAY })
         try {
-            assertEquals(1, core.loadConfig().apiSite.size)
-            (1..30).forEach { core.addHistory("剧$it") }
-            assertEquals((30 downTo 19).map { "剧$it" }, core.history())
+            assertEquals(1, core.config.load().apiSite.size)
+            (1..30).forEach { core.history.addSearchHistory("剧$it") }
+            assertEquals((30 downTo 19).map { "剧$it" }, core.history.searchHistory())
         } finally { core.close() }
     }
 
@@ -334,8 +337,8 @@ class CoreServiceTest {
             respond(config)
         })), clock = { 10_000 }, configUrls = listOf("https://cdn.test" to 10_000L, "https://raw.test" to 5000L))
         try {
-            assertEquals(1, core.loadConfig().apiSite.size)
-            assertEquals(1, core.loadConfig().apiSite.size)
+            assertEquals(1, core.config.load().apiSite.size)
+            assertEquals(1, core.config.load().apiSite.size)
             assertEquals(2, requests)
             assertTrue(store.files.getValue("cache/source-config-cache.json").contains("disabled"))
         } finally { core.close() }
@@ -350,13 +353,13 @@ class CoreServiceTest {
             respond(if (requests < 3) """{"code":1,"list":[{"vod_id":1,"vod_pic":""}]}""" else """{"code":1,"list":[{"vod_id":1,"vod_pic":"https://pic.test/a.jpg"}]}""")
         })), clock = { clock })
         try {
-            assertNull(core.resolveCoverFallback("🎬一", 1))
-            assertNull(core.resolveCoverFallback("🎬一", 1))
-            assertEquals("https://pic.test/a.jpg", core.resolveCoverFallback("🎬一", 1))
-            assertEquals("https://pic.test/a.jpg", core.resolveCoverFallback("🎬一", 1))
+            assertNull(core.covers.resolve(SearchResult("🎬一", 1, "")))
+            assertNull(core.covers.resolve(SearchResult("🎬一", 1, "")))
+            assertEquals("https://pic.test/a.jpg", core.covers.resolve(SearchResult("🎬一", 1, "")))
+            assertEquals("https://pic.test/a.jpg", core.covers.resolve(SearchResult("🎬一", 1, "")))
             assertEquals(3, requests)
             clock += 7 * CoreService.DAY
-            core.resolveCoverFallback("🎬一", 1)
+            core.covers.resolve(SearchResult("🎬一", 1, ""))
             assertEquals(4, requests)
         } finally { core.close() }
     }
@@ -368,7 +371,7 @@ class CoreServiceTest {
         val core = CoreService("cache", "source", store, configureClient(HttpClient(testEngine {
             respond(if (it.url.host == "bad.test") """{"code":1,"list":[null]}""" else """{"code":1,"list":[{"vod_id":1}]}""")
         })))
-        try { assertEquals("🎬好", core.search("test").works.single().sources.single().site) }
+        try { assertEquals("🎬好", core.catalog.search("test").works.single().sources.single().site) }
         finally { core.close() }
     }
 
@@ -376,10 +379,10 @@ class CoreServiceTest {
         val store = MemoryStorage()
         val core = CoreService("cache", storage = store, historyDirectory = "data")
         try {
-            core.addHistory("逐玉🎬")
+            core.history.addSearchHistory("逐玉🎬")
             assertTrue("data/search-history.json" in store.files)
             assertFalse("cache/search-history.json" in store.files)
-            assertEquals(listOf("逐玉🎬"), core.history())
+            assertEquals(listOf("逐玉🎬"), core.history.searchHistory())
         } finally { core.close() }
     }
 

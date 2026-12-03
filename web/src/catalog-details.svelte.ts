@@ -1,49 +1,54 @@
-import { getDetail, sourceIdentity, type Detail, type Source } from './api.ts'
+import { getDetail, type Detail, type Source } from './api.ts'
+import { LruCache } from './lib/lru-cache.ts'
 
-export const sourceKey = (item: Source) => JSON.stringify(sourceIdentity(item))
+export const sourceKey = (item: Source) => JSON.stringify([item.site.gateway ?? item.site.name, item.id])
 
 export function catalogDetails() {
-  const detailCache = new Map<string, { expires: number; value: Detail }>()
-  const detailPending = new Map<string, Promise<Detail>>()
-  let detailStates = $state.raw(new Map<string, 'ready' | 'empty' | 'failed'>())
+  const detailCache = new LruCache<Detail>(64, 5 * 60_000)
+  type Request = { promise: Promise<Detail>; cancel: AbortController }
+  let requests = $state.raw(new Map<string, Request | 'failed'>())
   let detailVisit = $state.raw<AbortController>()
 
   function ensureDetailVisit() {
     if (!detailVisit || detailVisit.signal.aborted) {
       detailVisit = new AbortController()
-      detailPending.clear()
-      detailStates = new Map()
+      requests = new Map()
     }
     return detailVisit
   }
 
   function cachedDetail(key: string) {
-    const entry = detailCache.get(key)
-    if (entry && entry.expires > Date.now()) return entry.value
-    if (entry) detailCache.delete(key)
+    return detailCache.get(key)
   }
 
-  function requestDetail(item: Source, visit = ensureDetailVisit()) {
+  function requestDetail(item: Source, visit = ensureDetailVisit(), refresh = false) {
     const key = sourceKey(item)
-    const cached = cachedDetail(key)
-    if (cached) return Promise.resolve(cached)
-    const pending = detailPending.get(key)
-    if (pending) return pending
-    const request = getDetail(item, visit.signal).then(value => {
-      if (!visit.signal.aborted) {
-        if (detailCache.size >= 64) detailCache.delete(detailCache.keys().next().value!)
-        detailCache.set(key, { expires: Date.now() + 5 * 60_000, value })
-        detailStates = new Map(detailStates).set(key, value.lines.length ? 'ready' : 'empty')
-      }
+    const pending = requests.get(key)
+    if (refresh) {
+      if (pending && pending !== 'failed') pending.cancel.abort()
+      detailCache.delete(key)
+    } else {
+      const cached = cachedDetail(key)
+      if (cached) return Promise.resolve(cached)
+      if (pending && pending !== 'failed') return pending.promise
+    }
+    const cancel = new AbortController()
+    const signal = AbortSignal.any([visit.signal, cancel.signal])
+    const promise = getDetail(item, signal).then(value => {
+      if (!signal.aborted) detailCache.set(key, value)
       return value
     }).catch(error => {
-      if (!visit.signal.aborted) detailStates = new Map(detailStates).set(key, 'failed')
+      if (!signal.aborted && requests.get(key) === request) requests = new Map(requests).set(key, 'failed')
       throw error
     }).finally(() => {
-      if (detailPending.get(key) === request) detailPending.delete(key)
+      if (requests.get(key) === request) {
+        requests = new Map(requests)
+        requests.delete(key)
+      }
     })
-    detailPending.set(key, request)
-    return request
+    const request = { promise, cancel }
+    requests = new Map(requests).set(key, request)
+    return promise
   }
 
   return {
@@ -52,6 +57,9 @@ export function catalogDetails() {
     leave: () => detailVisit?.abort(),
     cached: cachedDetail,
     request: requestDetail,
-    state: (key: string) => detailStates.get(key),
+    state: (key: string) => {
+      const request = requests.get(key)
+      return request === 'failed' ? request : request && 'loading'
+    },
   }
 }

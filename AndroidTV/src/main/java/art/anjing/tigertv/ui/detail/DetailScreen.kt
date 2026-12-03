@@ -1,14 +1,10 @@
 package art.anjing.tigertv.ui.detail
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -18,7 +14,6 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -26,36 +21,39 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.tv.material3.*
-import coil3.compose.AsyncImage
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import art.anjing.tigertv.R
 import art.anjing.tigertv.core.normalizeUrl
 import art.anjing.tigertv.domain.EpisodeLink
 import art.anjing.tigertv.domain.FetchResponse
 import art.anjing.tigertv.domain.SearchResult
 import art.anjing.tigertv.domain.displaySourceName
-import art.anjing.tigertv.domain.isCatalogSource
 import art.anjing.tigertv.ui.components.UiSpacing
 import art.anjing.tigertv.ui.components.UiMetrics
 import art.anjing.tigertv.ui.components.ScreenTitle
+import art.anjing.tigertv.ui.components.SectionHeading
+import art.anjing.tigertv.ui.components.ToolbarAction
 import art.anjing.tigertv.ui.components.SelectionChip
 import art.anjing.tigertv.ui.components.ErrorMessage
 import art.anjing.tigertv.ui.components.ActionButton
 import art.anjing.tigertv.ui.components.primaryActionColors
 import art.anjing.tigertv.ui.components.LoadingIndicator
+import art.anjing.tigertv.ui.components.LoadingOverlay
+import art.anjing.tigertv.ui.components.WorkPoster
 import art.anjing.tigertv.ui.player.HlsPlaylistCache
 import art.anjing.tigertv.ui.player.PlaybackPreferences
 import art.anjing.tigertv.ui.player.mayFilterHls
@@ -63,27 +61,30 @@ import art.anjing.tigertv.ui.requestFocusSafely
 import art.anjing.tigertv.ui.viewmodel.TigerTVViewModel
 import art.anjing.tigertv.data.normalizeCoverUrl
 
-@OptIn(ExperimentalTvMaterial3Api::class, ExperimentalFoundationApi::class)
+@OptIn(ExperimentalTvMaterial3Api::class, ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun DetailScreen(viewModel: TigerTVViewModel, onBack: () -> Unit, onPlay: (Int) -> Unit) {
     BackHandler(onBack = onBack)
     val result = viewModel.selectedResult
-    val response = viewModel.fetchResponse?.takeIf { it.site == result?.site && it.vodId == result.vodId }
+    val response = viewModel.fetchResponse
     val sources = viewModel.availableSources
     val episodes = viewModel.episodes
-    LaunchedEffect(sources) { viewModel.preloadDetails(sources) }
+    LaunchedEffect(sources, viewModel.isFetching) {
+        if (!viewModel.isFetching) viewModel.preloadDetails(sources)
+    }
     fun isEmpty(source: SearchResult) = viewModel.cachedDetail(source)?.playSources?.isEmpty() == true
     val preferredEpisode = viewModel.resumeEpisodeIndex
     val currentEpisode = episodes.getOrNull(preferredEpisode)
-    val selectedEpisode = viewModel.selectedEpisodeIndex
+    val restoredEpisode = viewModel.returnEpisodeIndex
+    val selectedEpisode = restoredEpisode ?: viewModel.selectedEpisodeIndex
     val hasResumePosition = viewModel.resumePositionMillis > 0
     val context = LocalContext.current
-    val playbackPreferences = remember(context) { PlaybackPreferences(context) }
+    val playbackPreferences = remember(context) { PlaybackPreferences.of(context) }
     LaunchedEffect(response?.site, response?.vodId, currentEpisode?.url) {
         val episodeUrl = currentEpisode?.url ?: return@LaunchedEffect
         val uri = normalizeUrl(episodeUrl).toUri()
         if (mayFilterHls(uri)) {
-            withContext(Dispatchers.IO) { HlsPlaylistCache.prefetch(uri, playbackPreferences.filterAds) }
+            HlsPlaylistCache.prefetch(uri, playbackPreferences.filterAds)
         }
     }
     var retainedDetail by remember { mutableStateOf(response) }
@@ -101,6 +102,7 @@ fun DetailScreen(viewModel: TigerTVViewModel, onBack: () -> Unit, onPlay: (Int) 
     val scope = rememberCoroutineScope()
     val playFocus = remember { FocusRequester() }
     val sourceFocus = remember { FocusRequester() }
+    val episodeFocus = remember { FocusRequester() }
     var entryFocusRequested by remember { mutableStateOf(false) }
     var restoreRetryFocus by remember { mutableStateOf(false) }
     var sourceViewport by remember { mutableStateOf<Pair<Int, Int>?>(null) }
@@ -112,12 +114,24 @@ fun DetailScreen(viewModel: TigerTVViewModel, onBack: () -> Unit, onPlay: (Int) 
         if (!viewModel.isFetching) sourceViewport = null
     }
 
-    LaunchedEffect(viewModel.isFetching, response?.site, response?.vodId, episodes.isNotEmpty()) {
-        if (!entryFocusRequested && !viewModel.isFetching && viewModel.fetchErrorMessage == null) {
-            entryFocusRequested = true
+    LaunchedEffect(viewModel.isFetching, response, restoredEpisode) {
+        if (viewModel.isFetching || viewModel.fetchErrorMessage != null) return@LaunchedEffect
+        if (restoredEpisode != null && restoredEpisode in episodes.indices) {
+            val itemKey = "episode-$restoredEpisode"
+            val hasLines = (response?.playSources?.size ?: 0) > 1
+            if (gridState.layoutInfo.visibleItemsInfo.none { it.key == itemKey }) {
+                gridState.scrollToItem((if (hasLines) 4 else 3) + restoredEpisode)
+            }
+            val visible = withTimeoutOrNull(2_000) {
+                snapshotFlow { gridState.layoutInfo.visibleItemsInfo.any { it.key == itemKey } }.first { it }
+            } == true
+            if (visible) requestFocusSafely(episodeFocus)
+            viewModel.clearReturnEpisode()
+        } else if (!entryFocusRequested) {
             if (episodes.isNotEmpty()) requestFocusSafely(playFocus)
             else if (sources.isNotEmpty()) requestFocusSafely(sourceFocus)
         }
+        entryFocusRequested = true
     }
 
     val focusInset = with(LocalDensity.current) { UiSpacing.sm.toPx() }
@@ -137,13 +151,7 @@ fun DetailScreen(viewModel: TigerTVViewModel, onBack: () -> Unit, onPlay: (Int) 
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(UiSpacing.md)) {
                 ScreenTitle(overviewDetail?.vodName.orEmpty().ifBlank { result?.vodName.orEmpty() }, Modifier.weight(1f))
-                IconButton(onClick = onBack, modifier = Modifier.size(UiMetrics.controlHeight),
-                    colors = IconButtonDefaults.colors(focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                        focusedContentColor = MaterialTheme.colorScheme.onSurface),
-                    border = IconButtonDefaults.border(focusedBorder = Border(BorderStroke(2.dp, MaterialTheme.colorScheme.onSurface))),
-                    scale = IconButtonDefaults.scale(focusedScale = UiMetrics.focusedScale)) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
-                }
+                ToolbarAction(R.drawable.ic_arrow_back, "返回", onBack)
             }
             Spacer(Modifier.height(UiSpacing.choiceColumn))
             BoxWithConstraints(Modifier.weight(1f)) {
@@ -173,31 +181,43 @@ fun DetailScreen(viewModel: TigerTVViewModel, onBack: () -> Unit, onPlay: (Int) 
                         }
                     }
                     item(key = "sources", span = { GridItemSpan(maxLineSpan) }) {
-                        val matched = sources.groupBy { it.site }.mapValues { (_, matches) ->
-                            matches.firstOrNull { it.coverKey == result?.coverKey } ?: matches.first()
+                        val configured = viewModel.configuredSites
+                        val (recommended, other, counts) = remember(sources, configured) {
+                            val rec = configured.filter { it.recommendation != null }.mapTo(HashSet()) { it.id }
+                            val (r, o) = sources.partition { it.siteId in rec }
+                            Triple(r, o, sources.groupingBy { it.site }.eachCount())
                         }
-                        val (recommended, other) = viewModel.configuredSites.partition { it.recommendation != null }
-                        val otherNames = if (viewModel.configuredSites.isEmpty()) matched.keys.filter(::isCatalogSource)
-                            else other.map { it.name }
                         Column(verticalArrangement = Arrangement.spacedBy(UiSpacing.choiceRow)) {
-                            SectionTitle("资源")
-                            for ((title, sites) in listOf("推荐资源" to recommended.map { it.name }, "其他资源" to otherNames)) {
+                            SectionHeading("资源", Modifier.padding(top = UiSpacing.sm))
+                            if (viewModel.hasPendingSources) {
+                                Text("仍在搜索其他资源", style = MaterialTheme.typography.bodyMedium)
+                            }
+                            for ((title, group) in listOf("推荐资源" to recommended, "其他资源" to other)) {
+                                if (group.isEmpty()) continue
                                 Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Normal)
                                 val columns = 6
-                                sites.chunked(columns).forEach { row ->
-                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(ChoiceGap)) {
-                                        row.forEach { site ->
-                                            key(site) {
-                                                val source = matched[site]
-                                                val active = source != null && source.coverKey == result?.coverKey
-                                                val busy = if (source == null) viewModel.isSiteSearching(site)
-                                                    else (viewModel.isFetching && active) || viewModel.isDetailLoading(source)
-                                                ResourceChoice(displaySourceName(site), active,
-                                                    loading = busy, enabled = source != null && !isEmpty(source),
-                                                    modifier = Modifier.weight(1f).then(
-                                                        if (source != null && source.coverKey == focusSource?.coverKey) Modifier.focusRequester(sourceFocus) else Modifier
+                                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                                    val choiceWidth = with(LocalDensity.current) {
+                                        ((maxWidth.roundToPx() - ChoiceGap.roundToPx() * (columns - 1)) / columns).toDp()
+                                    }
+                                    FlowRow(maxItemsInEachRow = columns,
+                                        horizontalArrangement = Arrangement.spacedBy(ChoiceGap),
+                                        verticalArrangement = Arrangement.spacedBy(UiSpacing.choiceRow)) {
+                                        group.forEach { source ->
+                                            key(source.resourceId) {
+                                                val active = source.resourceId == result?.resourceId
+                                                val busy = (active && viewModel.isFetching) || viewModel.isDetailLoading(source)
+                                                val label = displaySourceName(source.site)
+                                                val title = when {
+                                                    source.ambiguousSiteName -> "$label · ${source.siteId} · ${source.vodId}"
+                                                    counts.getValue(source.site) > 1 -> "$label · ${source.vodId}"
+                                                    else -> label
+                                                }
+                                                ResourceChoice(title, active, loading = busy, enabled = !isEmpty(source),
+                                                    modifier = Modifier.width(choiceWidth).then(
+                                                        if (source.coverKey == focusSource?.coverKey) Modifier.focusRequester(sourceFocus) else Modifier
                                                     )) {
-                                                    if (source != null && !active) {
+                                                    if (!active) {
                                                         restoreRetryFocus = false
                                                         sourceViewport = gridState.layoutInfo.visibleItemsInfo
                                                             .firstOrNull { it.key == "sources" }?.let { it.index to -it.offset.y }
@@ -206,19 +226,35 @@ fun DetailScreen(viewModel: TigerTVViewModel, onBack: () -> Unit, onPlay: (Int) 
                                                 }
                                             }
                                         }
-                                        repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
                                     }
                                 }
                             }
                         }
                     }
-                    item(key = "episode-label", span = { GridItemSpan(maxLineSpan) }) { SectionTitle("选集") }
+                    val lines = response?.playSources.orEmpty()
+                    if (lines.size > 1) {
+                        item(key = "lines", span = { GridItemSpan(maxLineSpan) }) {
+                            Column(verticalArrangement = Arrangement.spacedBy(UiSpacing.choiceRow)) {
+                                SectionHeading("线路", Modifier.padding(top = UiSpacing.sm))
+                                lines.withIndex().chunked(4).forEach { row ->
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(ChoiceGap)) {
+                                        row.forEach { (index, line) ->
+                                            ResourceChoice(line.name, viewModel.selectedPlaybackSourceIndex == index,
+                                                modifier = Modifier.weight(1f)) { viewModel.selectPlaybackSource(index) }
+                                        }
+                                        repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    item(key = "episode-label", span = { GridItemSpan(maxLineSpan) }) { SectionHeading("选集", Modifier.padding(top = UiSpacing.sm)) }
                     if (viewModel.isFetching || viewModel.fetchErrorMessage != null || episodes.isEmpty()) {
                         item(key = "episode-status", span = { GridItemSpan(maxLineSpan) }) {
                             // Keep the focused resource at its current viewport position during a request.
                             Box(Modifier.fillMaxWidth().heightIn(min = viewportHeight)) {
                                 when {
-                                    viewModel.isFetching -> Unit
+                                    viewModel.isFetching -> LoadingOverlay("加载剧集…", Modifier.fillMaxWidth().height(120.dp))
                                     viewModel.fetchErrorMessage != null -> ErrorMessage(
                                         message = viewModel.fetchErrorMessage ?: stringResource(R.string.error_generic),
                                         onRetry = {
@@ -231,7 +267,8 @@ fun DetailScreen(viewModel: TigerTVViewModel, onBack: () -> Unit, onPlay: (Int) 
                         }
                     } else {
                         itemsIndexed(episodes, key = { index, _ -> "episode-$index" }) { index, episode ->
-                            EpisodeCard(episode.name.ifBlank { "第 ${index + 1} 集" }, index == selectedEpisode) {
+                            EpisodeCard(episode.name.ifBlank { "第 ${index + 1} 集" }, index == selectedEpisode,
+                                if (index == restoredEpisode) Modifier.focusRequester(episodeFocus) else Modifier) {
                                 onPlay(index)
                             }
                         }
@@ -252,7 +289,13 @@ private fun DetailOverview(result: SearchResult, detail: FetchResponse?, poster:
         verticalAlignment = Alignment.Top
     ) {
         val urls = listOfNotNull(poster, result.vodPic, fallback).mapNotNull(::normalizeCoverUrl).distinct()
-        SourcePoster(result, urls, Modifier.width(UiMetrics.posterWidth).height(UiMetrics.posterHeight))
+        WorkPoster(
+            workId = "source:${result.coverKey}",
+            urls = urls,
+            title = result.vodName,
+            shape = MaterialTheme.shapes.large,
+            modifier = Modifier.width(UiMetrics.posterWidth).height(UiMetrics.posterHeight),
+        )
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(UiSpacing.sm)) {
             val year = detail?.vodYear?.takeIf { it.isNotBlank() && it != "0" } ?: result.vodYear
             val metadata = listOf(year.takeUnless { it == "0" }.orEmpty(),
@@ -284,21 +327,14 @@ private fun DetailOverview(result: SearchResult, detail: FetchResponse?, poster:
     }
 }
 
-@Composable
-private fun SectionTitle(title: String) {
-    Row(Modifier.fillMaxWidth().padding(top = UiSpacing.sm), verticalAlignment = Alignment.CenterVertically) {
-        Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.weight(1f))
-    }
-}
-
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 internal fun ResourceChoice(title: String, selected: Boolean, modifier: Modifier = Modifier,
     loading: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
     SelectionChip(selected = selected, onClick = onClick, enabled = enabled,
         focusedScale = UiMetrics.subtleFocusScale,
-        modifier = modifier.fillMaxWidth().padding(vertical = ChoiceVerticalInset)) {
+        modifier = modifier.fillMaxWidth().padding(vertical = ChoiceVerticalInset)
+            .semantics { if (loading) stateDescription = "加载中" }) {
         Row(Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(UiSpacing.xs, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically) {
@@ -309,32 +345,12 @@ internal fun ResourceChoice(title: String, selected: Boolean, modifier: Modifier
     }
 }
 
-@Composable
-private fun SourcePoster(result: SearchResult, urls: List<String>, modifier: Modifier) {
-    var index by remember(result.coverKey, urls) { mutableIntStateOf(0) }
-    val url = urls.getOrNull(index)
-    var loaded by remember(url) { mutableStateOf(false) }
-    Box(modifier.clip(MaterialTheme.shapes.large).background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
-        if (!loaded) PosterPlaceholder(result.vodName)
-        if (url != null) AsyncImage(model = url, contentDescription = null, contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize(), onSuccess = { loaded = true },
-            onError = { if (urls.getOrNull(index) == url) index++ })
-    }
-}
-
-@Composable
-private fun PosterPlaceholder(title: String) {
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Text(title.take(1), style = MaterialTheme.typography.displayMedium, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f))
-    }
-}
-
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-private fun EpisodeCard(label: String, isSelected: Boolean, onPlay: () -> Unit) {
+private fun EpisodeCard(label: String, isSelected: Boolean, modifier: Modifier, onPlay: () -> Unit) {
     SelectionChip(selected = isSelected, onClick = onPlay,
         focusedScale = UiMetrics.subtleFocusScale,
-        modifier = Modifier.fillMaxWidth().padding(vertical = ChoiceVerticalInset)) {
+        modifier = modifier.fillMaxWidth().padding(vertical = ChoiceVerticalInset)) {
         Text(label, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center,
             maxLines = 2, overflow = TextOverflow.Ellipsis)
     }

@@ -8,6 +8,8 @@ import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.Lifecycle
+import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -22,6 +24,7 @@ import art.anjing.tigertv.ui.player.PlayerScreen
 import art.anjing.tigertv.ui.results.ResultsScreen
 import art.anjing.tigertv.ui.viewmodel.TigerTVViewModel
 import art.anjing.tigertv.ui.viewmodel.TigerTVViewModelFactory
+import kotlinx.coroutines.flow.first
 
 sealed class Screen(val route: String) {
     data object Home : Screen("home")
@@ -30,6 +33,7 @@ sealed class Screen(val route: String) {
     data object Results : Screen("results")
     data object Episodes : Screen("episodes")
     data object Player : Screen("player")
+    data object RecentPlayer : Screen("recent-player")
 }
 
 @Composable
@@ -69,16 +73,18 @@ internal fun TigerTVNavHost(viewModel: TigerTVViewModel, navController: NavHostC
         dialog(Screen.Settings.route, dialogProperties = DialogProperties(usePlatformDefaultWidth = false)) {
             SettingsScreen()
         }
-        composable(Screen.Results.route) {
+        composable(Screen.Results.route) { entry ->
+            if (viewModel.submittedKeyword.isEmpty()) {
+                RecoverHome(navController, entry)
+                return@composable
+            }
             ResultsScreen(
                 viewModel = viewModel,
                 onSearch = {
-                    if (!viewModel.isSearching) {
-                        navController.popBackStack()
-                        viewModel.clearResults()
-                        if (navController.currentDestination?.route != Screen.Search.route) {
-                            navController.navigate(Screen.Search.route)
-                        }
+                    viewModel.clearResults()
+                    navController.popBackStack()
+                    if (navController.currentDestination?.route != Screen.Search.route) {
+                        navController.navigate(Screen.Search.route)
                     }
                 },
                 onBack = {
@@ -86,17 +92,21 @@ internal fun TigerTVNavHost(viewModel: TigerTVViewModel, navController: NavHostC
                     viewModel.clearResults()
                 },
                 onSelectResult = { result ->
-                    viewModel.selectPreferredResult(result)
+                    viewModel.openWork(result)
                     navController.navigate(Screen.Episodes.route)
                 }
             )
         }
-        composable(Screen.Episodes.route) {
-            val detailReady = !viewModel.isFetching && viewModel.fetchResponse != null
-            LaunchedEffect(detailReady) {
-                if (detailReady) viewModel.takeExactRecentEpisode()?.let { index ->
+        composable(Screen.Episodes.route) { entry ->
+            if (viewModel.selectedResult == null) {
+                RecoverHome(navController, entry)
+                return@composable
+            }
+            val exactEpisode = viewModel.exactRecentEpisode
+            LaunchedEffect(exactEpisode) {
+                if (exactEpisode != null) viewModel.takeExactRecentEpisode()?.let { index ->
                     viewModel.selectEpisode(index)
-                    navController.navigate(Screen.Player.route) {
+                    navController.navigate(Screen.RecentPlayer.route) {
                         popUpTo(Screen.Episodes.route) { inclusive = true }
                     }
                 }
@@ -113,14 +123,38 @@ internal fun TigerTVNavHost(viewModel: TigerTVViewModel, navController: NavHostC
                 }
             )
         }
-        composable(Screen.Player.route) {
-            val directResume = remember { navController.previousBackStackEntry?.destination?.route == Screen.Home.route }
-            PlayerScreen(
-                viewModel = viewModel,
-                onSettings = { navController.navigate(Screen.Settings.route) },
-                onExitCleanup = if (directResume) viewModel::leaveDetail else viewModel::clearPlayback,
-                onBack = { navController.popBackStack() }
-            )
+        for (screen in listOf(Screen.Player, Screen.RecentPlayer)) {
+            composable(screen.route) { entry ->
+                if (viewModel.playbackSession == null) {
+                    RecoverHome(navController, entry)
+                    return@composable
+                }
+                val fromRecent = screen == Screen.RecentPlayer
+                PlayerScreen(
+                    viewModel = viewModel,
+                    onSettings = { navController.navigate(Screen.Settings.route) },
+                    onExitCleanup = {
+                        if (fromRecent) viewModel.leaveDetail()
+                        else viewModel.returnFromPlayback(viewModel.selectedEpisodeIndex.takeIf { it >= 0 })
+                    },
+                    onChooseSource = if (fromRecent) {
+                        {
+                            navController.navigate(Screen.Episodes.route) {
+                                popUpTo(Screen.RecentPlayer.route) { inclusive = true }
+                            }
+                        }
+                    } else null,
+                    onBack = { navController.popBackStack() }
+                )
+            }
         }
+    }
+}
+
+@Composable
+private fun RecoverHome(navController: NavHostController, entry: NavBackStackEntry) {
+    LaunchedEffect(entry) {
+        entry.lifecycle.currentStateFlow.first { it == Lifecycle.State.RESUMED }
+        if (navController.currentBackStackEntry == entry) navController.popBackStack(Screen.Home.route, inclusive = false)
     }
 }

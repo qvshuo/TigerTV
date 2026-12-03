@@ -4,8 +4,8 @@ import categories from '../../shared/douban-categories.json' with { type: 'json'
 import { hotLimit } from '../common/douban.ts'
 
 const [gateway, directory] = Bun.argv.slice(2)
-const danmaku = Bun.env.DANMAKU_API?.replace(/\/+$/, '')
-if (!gateway || !directory || !danmaku) throw new Error('Usage: DANMAKU_API=<local setting> bun web/scripts/collect-danmaku.ts <gateway> <output directory>')
+const danmaku = Bun.env.DANMU_API_URL?.replace(/\/+$/, '')
+if (!gateway || !directory || !danmaku) throw new Error('Usage: DANMU_API_URL=<local setting> bun web/scripts/collect-danmaku.ts <gateway> <output directory>')
 await mkdir(directory, { recursive: true, mode: 0o700 })
 const metadata = new URL('api/metadata/', gateway.replace(/\/?$/, '/'))
 type Row = Record<string, any>

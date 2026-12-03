@@ -1,10 +1,7 @@
 package art.anjing.tigertv.ui.viewmodel
 
-import art.anjing.tigertv.core.preferredSource
-
-import android.content.Context
 import android.util.Log
-import art.anjing.tigertv.TigerTVApplication
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -14,178 +11,219 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import art.anjing.tigertv.TigerTVApplication
+import art.anjing.tigertv.core.CoreService
+import art.anjing.tigertv.core.PlaybackHistory
 import art.anjing.tigertv.core.productDefaults
+import art.anjing.tigertv.data.PersistenceQueue
 import art.anjing.tigertv.data.Result
-import art.anjing.tigertv.data.TigerTVRepository
-import art.anjing.tigertv.domain.workId
-import art.anjing.tigertv.domain.HotSearchCategory
-import art.anjing.tigertv.domain.PlaybackBookmark
-import art.anjing.tigertv.domain.episodePositionKey
-import art.anjing.tigertv.domain.RecentPlayback
+import art.anjing.tigertv.data.normalizeCoverUrl
+import art.anjing.tigertv.domain.EpisodeLink
 import art.anjing.tigertv.domain.FetchResponse
-import art.anjing.tigertv.domain.VideoWork
+import art.anjing.tigertv.domain.HotSearchCategory
+import art.anjing.tigertv.domain.HotSearchItem
+import art.anjing.tigertv.domain.PlaybackSource
+import art.anjing.tigertv.domain.RecentPlayback
+import art.anjing.tigertv.domain.SearchResponse
 import art.anjing.tigertv.domain.SearchResult
 import art.anjing.tigertv.domain.SourceSite
-import art.anjing.tigertv.data.normalizeCoverUrl
-import coil3.SingletonImageLoader
-import coil3.request.CachePolicy
-import coil3.request.ImageRequest
-import kotlinx.coroutines.CoroutineStart
+import art.anjing.tigertv.domain.VideoWork
+import art.anjing.tigertv.domain.episodePositionKey
+import art.anjing.tigertv.domain.workId
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 class TigerTVViewModel(
-    private val repository: TigerTVRepository,
-    context: Context
+    private val core: CoreService,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : ViewModel() {
 
-    fun danmakuClient(baseUrl: String) = repository.danmakuClient(baseUrl)
+    fun danmakuClient(baseUrl: String) = core.danmakuClient(baseUrl)
 
-    private val appContext = context.applicationContext
+    private val persistence = PersistenceQueue()
 
     var keyword by mutableStateOf("")
         private set
 
-    var submittedKeyword by mutableStateOf("")
+    private sealed interface SearchState {
+        val query: String
+
+        data class Loading(override val query: String, val response: SearchResponse? = null) : SearchState
+        data class Complete(val response: SearchResponse) : SearchState {
+            override val query get() = response.keyword
+        }
+        data class Failed(override val query: String) : SearchState
+    }
+
+    private var searchState by mutableStateOf<SearchState?>(null)
+    val submittedKeyword get() = searchState?.query.orEmpty()
+    val isSearching get() = searchState is SearchState.Loading
+    val searchErrorMessage get() = if (searchState is SearchState.Failed) "搜索失败" else null
+    val hasPartialSearchResults get() = (searchState as? SearchState.Complete)?.response?.failedSites?.let { it > 0 } == true
+    val works get() = when (val state = searchState) {
+        is SearchState.Loading -> state.response?.works.orEmpty()
+        is SearchState.Complete -> state.response.works
+        else -> emptyList()
+    }
+
+    private data class DetailVisit(
+        val work: VideoWork,
+        val recent: RecentPlayback? = null,
+        val autoResume: Boolean = recent != null,
+    )
+    private var detailVisit by mutableStateOf<DetailVisit?>(null)
+    private val selectedWork get() = detailVisit?.work?.let { opening ->
+        val updated = works.firstOrNull { it.id == opening.id }
+        if (updated == null) opening
+        else if (detailVisit?.recent == null) updated
+        else opening.copy(sources = (updated.sources + opening.sources).distinctBy { it.coverKey })
+    }
+    var returnWorkId by mutableStateOf<String?>(null)
+        private set
+    var returnEpisodeIndex by mutableStateOf<Int?>(null)
         private set
 
-    private val selectedWork get() = recentWork ?: works.firstOrNull { work ->
-        work.sources.any { it.coverKey == selectedResult?.coverKey }
+    fun clearReturnWork() {
+        returnWorkId = null
     }
-    private var recentWork by mutableStateOf<VideoWork?>(null)
-    private var pendingRecentBookmark: PlaybackBookmark? = null
-    var recentPlayback by mutableStateOf<List<RecentPlayback>>(emptyList())
+
+    fun clearReturnEpisode() {
+        returnEpisodeIndex = null
+    }
+
+    internal var viewingHistory by mutableStateOf<PlaybackHistory?>(null)
         private set
-    var recentPlaybackLoaded by mutableStateOf(false)
-        private set
+    val recentPlayback by derivedStateOf { viewingHistory?.recent().orEmpty() }
+    val recentPlaybackLoaded get() = viewingHistory != null
 
     private val workCovers = mutableStateMapOf<String, String>()
 
-    fun cardSource(work: VideoWork): SearchResult =
-        recentPlayback.firstOrNull { it.workId == work.id }?.cardSource ?: work.displaySource
+    fun cardSource(work: VideoWork): SearchResult = viewingHistory?.cardSource(work.id) ?: work.displaySource
 
-    fun workCover(id: String): String? = workCovers[id] ?: recentPlayback.firstOrNull { it.workId == id }?.cardPoster
+    fun workCover(id: String): String? = workCovers[id] ?: viewingHistory?.cardPoster(id)
 
     fun rememberWorkCover(id: String, url: String) {
-        if (workCovers[id] != url) workCovers[id] = url
+        if (workCovers[id] == url) return
+        if (id !in workCovers && workCovers.size >= MAX_WORK_COVERS) {
+            workCovers.keys.firstOrNull()?.let(workCovers::remove)
+        }
+        workCovers[id] = url
     }
 
     fun rememberRecentCover(id: String, url: String) {
         rememberWorkCover(id, url)
-        val recent = recentPlayback.firstOrNull { it.workId == id } ?: return
-        if (recent.cardPoster == url) return
-        recentPlayback = recentPlayback.map { if (it.workId == id) it.copy(cardPoster = url) else it }
-        repository.rememberRecentPoster(id, url)
-    }
-
-    suspend fun refreshRecentPlayback() {
-        recentPlayback = repository.recentPlayback()
-        recentPlaybackLoaded = true
+        if (viewingHistory?.cardPoster(id) != url) {
+            persistence.enqueue { core.history.rememberRecentPoster(id, url) }
+        }
     }
 
     fun openRecentPlayback(recent: RecentPlayback) {
         val source = recent.source
-        val resource = source.coverKey
-        val work = works.firstOrNull { it.id == recent.workId }
-        val sources = (listOf(source, recent.cardSource) + work?.sources.orEmpty())
+        val sources = listOf(source, recent.cardSource)
             .filter { it.coverKey == source.coverKey || workId(it) == recent.workId }
             .distinctBy { it.coverKey }
-        recentWork = VideoWork(recent.workId, source.vodName, sources, source.coverKey,
-            lastPlayedSite = source.site, playback = work?.playback.orEmpty() + (resource to recent.bookmark),
-            playbackPositions = work?.playbackPositions.orEmpty() + (resource to recent.positions),
-            lastPlayedSourceKey = source.coverKey)
-        pendingRecentBookmark = recent.bookmark
+        detailVisit = DetailVisit(VideoWork(recent.workId, source.vodName, sources, source.coverKey), recent)
+        returnEpisodeIndex = null
         selectResult(source, forceRefresh = true)
     }
 
-    /** If the original line or episode disappeared, leave the user in details to choose. */
-    fun takeExactRecentEpisode(): Int? {
-        val bookmark = pendingRecentBookmark ?: return null
-        pendingRecentBookmark = null
-        val line = fetchResponse?.playSources?.getOrNull(selectedPlaybackSourceIndex) ?: return null
-        if (line.id != bookmark.line) return null
-        return line.bookmarkedIndex(bookmark)
+    val exactRecentEpisode: Int?
+        get() {
+            if (isFetching) return null
+            val recent = detailVisit?.takeIf { it.autoResume }?.recent ?: return null
+            if (selectedResult?.coverKey != recent.source.coverKey) return null
+            return fetchResponse?.playSources?.getOrNull(selectedPlaybackSourceIndex)?.bookmarkedIndex(recent.bookmark)
+        }
+
+    fun takeExactRecentEpisode(): Int? = exactRecentEpisode.also {
+        detailVisit = detailVisit?.copy(autoResume = false)
     }
 
-    var works by mutableStateOf<List<VideoWork>>(emptyList())
-        private set
     val availableSources: List<SearchResult>
         get() = selectedWork?.sources.orEmpty()
     var configuredSites by mutableStateOf<List<SourceSite>>(emptyList())
         private set
-    private var settledSearchSites by mutableStateOf<Set<String>>(emptySet())
-    fun isSiteSearching(site: String): Boolean = recentWork == null && isSearching && site !in settledSearchSites
-    var selectedPlaybackSourceIndex by mutableIntStateOf(0)
-        private set
+    val hasPendingSources get() = detailVisit?.recent == null && (searchState as? SearchState.Loading)?.let { pending ->
+        configuredSites.any { it.id !in pending.response?.settledSites.orEmpty() }
+    } == true
+    val selectedPlaybackSourceIndex get() = (resourceDetail as? ResourceDetail.Ready)?.lineIndex ?: 0
     val episodes get() = fetchResponse?.playSources?.getOrNull(selectedPlaybackSourceIndex)?.episodes
         ?: emptyList()
 
     fun selectPlaybackSource(index: Int) {
-        if (fetchResponse?.playSources?.getOrNull(index) == null || index == selectedPlaybackSourceIndex) return
+        val detail = resourceDetail as? ResourceDetail.Ready ?: return
+        if (detail.response.playSources.getOrNull(index) == null || index == detail.lineIndex) return
         clearPlayback()
-        selectedPlaybackSourceIndex = index
+        returnEpisodeIndex = null
+        resourceDetail = detail.copy(lineIndex = index)
     }
 
-    var selectedResult by mutableStateOf<SearchResult?>(null)
-        private set
+    private sealed interface ResourceDetail {
+        val source: SearchResult
+        data class Loading(override val source: SearchResult) : ResourceDetail
+        data class Ready(override val source: SearchResult, val response: FetchResponse, val lineIndex: Int) : ResourceDetail
+        data class Failed(override val source: SearchResult) : ResourceDetail
+    }
 
-    var fetchResponse by mutableStateOf<FetchResponse?>(null)
-        private set
+    private var resourceDetail by mutableStateOf<ResourceDetail?>(null)
+    val selectedResult get() = resourceDetail?.source
+    val fetchResponse get() = (resourceDetail as? ResourceDetail.Ready)?.response
+    val isFetching get() = resourceDetail is ResourceDetail.Loading
+    val fetchErrorMessage get() = if (resourceDetail is ResourceDetail.Failed) "资源加载失败" else null
 
-    private val detailRequests = DetailRequests(viewModelScope) { repository.fetch(it.site, it.vodId) }
+    private val detailRequests = DetailRequests(viewModelScope) { source ->
+        runSafely { withContext(ioDispatcher) { core.catalog.fetch(source) } }
+    }
 
     fun cachedDetail(source: SearchResult): FetchResponse? = detailRequests.cachedDetail(source)
     fun isDetailLoading(source: SearchResult): Boolean = detailRequests.isDetailLoading(source)
 
     suspend fun preloadDetails(sources: List<SearchResult>) {
-        val others = sources.filter { it.coverKey != selectedResult?.coverKey && cachedDetail(it) == null }
-        others.chunked(3).forEach { batch -> batch.map(detailRequests::requestDetail).awaitAll() }
+        for (source in sources) {
+            if (source.resourceId != selectedResult?.resourceId &&
+                cachedDetail(source) == null &&
+                !detailRequests.hasFailed(source)
+            ) {
+                detailRequests.requestDetail(source).await()
+            }
+        }
     }
 
-    private fun cancelDetailRequests() {
+    private fun cancelDetailRequests(clearAll: Boolean = false) {
         fetchJob?.cancel()
-        detailRequests.cancelPending()
+        if (clearAll) detailRequests.clearAll() else detailRequests.cancelPending()
     }
-
-    var selectedEpisodeIndex by mutableIntStateOf(-1)
-        private set
-
-    var isSearching by mutableStateOf(false)
-        private set
-
-    var isFetching by mutableStateOf(false)
-        private set
 
     var configErrorMessage by mutableStateOf<String?>(null)
         private set
 
-    var searchErrorMessage by mutableStateOf<String?>(null)
-        private set
+    val selectedEpisodeIndex get() = playbackSession?.index ?: -1
+    val playbackUrl get() = playbackSession?.episodes?.getOrNull(selectedEpisodeIndex)?.url
+    val playbackErrorMessage get() = if (activePlayback?.phase == PlaybackPhase.Failed) "无法播放" else null
+    val endedPlaybackAttempt get() = activePlayback?.takeIf { it.phase == PlaybackPhase.Ended }?.session?.attempt
 
-    var fetchErrorMessage by mutableStateOf<String?>(null)
-        private set
-
-    var playbackErrorMessage by mutableStateOf<String?>(null)
-        private set
-
-    val playbackUrl: String? get() = episodes.getOrNull(selectedEpisodeIndex)?.url
-
-    var playbackRevision by mutableIntStateOf(0)
-        private set
+    private enum class PlaybackPhase { Preparing, Playing, Ended, Failed }
+    private class PlaybackAttempt(val session: PlaybackSession) {
+        var phase by mutableStateOf(PlaybackPhase.Preparing)
+        var positionMillis = session.positionMillis
+        var lastDiskSaveAtMillis = -1L
+    }
+    private var activePlayback by mutableStateOf<PlaybackAttempt?>(null)
+    private var nextPlaybackAttempt = 0
 
     val searchHistory = mutableStateListOf<String>()
-    var hotSearches by mutableStateOf<List<art.anjing.tigertv.domain.HotSearchItem>>(emptyList())
+    var hotSearches by mutableStateOf<List<HotSearchItem>>(emptyList())
         private set
     var hotSearchCategories by mutableStateOf<List<HotSearchCategory>>(emptyList())
         private set
@@ -196,94 +234,127 @@ class TigerTVViewModel(
     var hotSearchRevision by mutableIntStateOf(0)
         private set
 
-    var coverFallbacks by mutableStateOf<Map<String, String>>(emptyMap())
-        private set
-    private var startedPlaybackRevision = -1
-    private val changedPlaybackWorks = mutableSetOf<String>()
-    private var latestPlayedSite: String? = null
-    data class PlaybackSession(val workId: String, val site: String, val line: String, val episode: String, val positionMillis: Long, val revision: Int, val sourceKey: String = site, val index: Int = 0)
+    val coverFallbacks = mutableStateMapOf<String, String>()
 
-    val playbackSession: PlaybackSession? get() {
-        val work = selectedWork ?: return null
-        val source = selectedResult ?: return null
-        val line = fetchResponse?.playSources?.getOrNull(selectedPlaybackSourceIndex) ?: return null
-        val episode = episodes.getOrNull(selectedEpisodeIndex) ?: return null
-        return PlaybackSession(work.id, source.site, line.id, episode.name,
-            work.positionFor(source, line, selectedEpisodeIndex), playbackRevision, source.coverKey, selectedEpisodeIndex)
+    data class PlaybackSession(
+        val workId: String,
+        val source: SearchResult,
+        val display: SearchResult,
+        val title: String,
+        val year: String,
+        val line: String,
+        val episodes: List<EpisodeLink>,
+        val index: Int,
+        val positionMillis: Long,
+        val attempt: Int = 0,
+    ) {
+        val site get() = source.site
+        val sourceKey get() = source.coverKey
+        val episode get() = episodes[index].name
+        val url get() = episodes[index].url
     }
+
+    val playbackSession get() = activePlayback?.session
+
+    private fun attemptFor(session: PlaybackSession) = activePlayback?.takeIf { it.session === session }
 
     fun playbackDidStart(session: PlaybackSession) {
-        val active = playbackSession ?: return
-        if (session.copy(positionMillis = active.positionMillis) != active) return
-        val source = selectedResult ?: return
-        val detail = fetchResponse
-        val display = selectedWork?.let(::cardSource) ?: source
-        val cardPoster = workCover(session.workId)
-        val recentSource = source.copy(
-            vodName = source.vodName.ifBlank { detail?.vodName.orEmpty() },
-            vodPic = detail?.vodPic?.takeIf { it.isNotBlank() } ?: source.vodPic,
-        )
-        if (startedPlaybackRevision == session.revision) return
-        startedPlaybackRevision = session.revision
-        changedPlaybackWorks += session.workId
-        latestPlayedSite = session.site
-        fun updateBookmark(work: VideoWork) = work.copy(
-            lastPlayedSite = if (work.id == session.workId) session.site else work.lastPlayedSite,
-            recentPlayedSite = session.site,
-            lastPlayedSourceKey = if (work.id == session.workId) session.sourceKey else work.lastPlayedSourceKey,
-            playback = if (work.id == session.workId) work.playback +
-                (session.sourceKey to PlaybackBookmark(session.line, session.episode, session.index)) else work.playback,
-        )
-        recentWork = recentWork?.let(::updateBookmark)
-        works = works.map(::updateBookmark)
-        repository.recordPlayback(session.workId, session.site, session.line, session.episode, recentSource, display, cardPoster, session.index)
+        val attempt = attemptFor(session) ?: return
+        if (attempt.phase != PlaybackPhase.Preparing) return
+        attempt.phase = PlaybackPhase.Playing
+        persistence.enqueue {
+            core.history.recordPlayback(
+                workId = session.workId,
+                site = session.site,
+                line = session.line,
+                episode = session.episode,
+                source = session.source,
+                index = session.index,
+                cardSource = session.display,
+                cardPoster = workCover(session.workId),
+            )
+        }
     }
 
-    fun savePlaybackPosition(session: PlaybackSession, positionMillis: Long, percent: Int? = null) {
-        if (positionMillis < 0) return
-        fun updatePosition(work: VideoWork): VideoWork {
-            if (work.id != session.workId) return work
-            changedPlaybackWorks += session.workId
-            val sites = work.playbackPositions
-            val lines = sites[session.sourceKey].orEmpty()
-            val episodes = lines[session.line].orEmpty()
-            return work.copy(playbackPositions = sites +
-                (session.sourceKey to (lines + (session.line to (episodes + (episodePositionKey(session.episode, session.index) to positionMillis))))))
+    fun savePlaybackPosition(
+        session: PlaybackSession,
+        positionMillis: Long,
+        percent: Int? = null,
+        force: Boolean = false,
+    ) {
+        val attempt = attemptFor(session) ?: return
+        if (attempt.phase != PlaybackPhase.Playing || positionMillis < 0) return
+        attempt.positionMillis = positionMillis
+        val now = android.os.SystemClock.elapsedRealtime()
+        val shouldPersist = force || positionMillis == 0L || percent == 100 ||
+            attempt.lastDiskSaveAtMillis < 0L || now == 0L || now - attempt.lastDiskSaveAtMillis >= 30_000L
+        if (!shouldPersist) return
+        attempt.lastDiskSaveAtMillis = now
+        persistence.enqueue {
+            core.history.recordPlaybackPosition(
+                workId = session.workId,
+                site = session.site,
+                line = session.line,
+                episode = session.episode,
+                positionMillis = positionMillis,
+                progressPercent = percent,
+                sourceKey = session.sourceKey,
+                index = session.index,
+            )
         }
-        recentWork = recentWork?.let(::updatePosition)
-        works = works.map(::updatePosition)
-        repository.recordPlaybackPosition(session.workId, session.site, session.line, session.episode, positionMillis, percent, session.sourceKey, session.index)
     }
+
+    fun playbackDidEnd(session: PlaybackSession): Boolean {
+        val attempt = attemptFor(session) ?: return false
+        if (attempt.phase != PlaybackPhase.Playing) return false
+        savePlaybackPosition(session, 0, 100)
+        attempt.phase = PlaybackPhase.Ended
+        return true
+    }
+
+    fun playbackDidFail(session: PlaybackSession, message: String) {
+        val attempt = attemptFor(session) ?: return
+        if (attempt.phase == PlaybackPhase.Ended || attempt.phase == PlaybackPhase.Failed) return
+        attempt.phase = PlaybackPhase.Failed
+        Log.w("TigerTV", message)
+    }
+
     private val coverJobs = mutableMapOf<String, Deferred<String?>>()
     private val coverFallbackPermits = Semaphore(3)
     private val attemptedCoverKeys = mutableSetOf<String>()
     private var searchGeneration = 0
     private var historyRevision = 0
 
-    private var prefetchJob: Job? = null
-    private val prefetchedKeys = mutableSetOf<String>()
-
     private var searchJob: Job? = null
     private var fetchJob: Job? = null
     private var configJob: Job? = null
     private var hotSearchGeneration = 0
     private var hotWarmJob: Job? = null
-    private val warmedHotSearches = mutableMapOf<String, List<art.anjing.tigertv.domain.HotSearchItem>>()
+    private val warmedHotSearches = mutableMapOf<String, List<HotSearchItem>>()
 
     init {
         loadConfig()
         loadSearchHistory()
+        viewModelScope.launch { core.history.playback.collect { viewingHistory = it } }
+        viewModelScope.launch { withContext(ioDispatcher) { core.history.snapshot() } }
+    }
+
+    private suspend inline fun <T> runSafely(block: suspend () -> T): Result<T> = try {
+        Result.Success(block())
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        Result.Error(e)
     }
 
     fun loadHotSearchCategories() {
-        hotSearchCategories = repository.hotSearchCategories()
+        hotSearchCategories = core.hotSearch.categories()
         if (selectedHotCategory.isEmpty()) selectedHotCategory = hotSearchCategories.firstOrNull()?.id.orEmpty()
     }
 
     fun cancelHotSearchWarmup() {
         hotWarmJob?.cancel()
         hotWarmJob = null
-        warmedHotSearches.clear()
     }
 
     fun selectHotSearchCategory(category: String) {
@@ -296,7 +367,9 @@ class TigerTVViewModel(
         selectedHotCategory = category
     }
 
-    fun retryHotSearches() { hotSearchRevision++ }
+    fun retryHotSearches() {
+        hotSearchRevision++
+    }
 
     suspend fun loadHotSearches() {
         val category = selectedHotCategory
@@ -304,14 +377,18 @@ class TigerTVViewModel(
         val generation = ++hotSearchGeneration
         isLoadingHotSearches = hotSearches.isEmpty()
         try {
-            val titles = repository.hotSearches(category) { batch ->
-                withContext(Dispatchers.Main.immediate) {
-                    if (generation == hotSearchGeneration && selectedHotCategory == category) {
-                        hotSearches = batch
-                        isLoadingHotSearches = false
+            val titles = runSafely {
+                withContext(ioDispatcher) {
+                    core.hotSearch.load(category) { batch ->
+                        withContext(Dispatchers.Main.immediate) {
+                            if (generation == hotSearchGeneration && selectedHotCategory == category) {
+                                hotSearches = batch
+                                isLoadingHotSearches = false
+                            }
+                        }
                     }
                 }
-            }
+            }.let { if (it is Result.Success) it.data else emptyList() }
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
             if (generation == hotSearchGeneration && selectedHotCategory == category) {
                 if (titles.isNotEmpty()) {
@@ -320,8 +397,12 @@ class TigerTVViewModel(
                 }
                 if (titles.isNotEmpty() && hotWarmJob == null) {
                     hotWarmJob = viewModelScope.launch {
-                        repository.warmHotSearches(category) { warmedCategory, items ->
-                            withContext(Dispatchers.Main.immediate) { warmedHotSearches[warmedCategory] = items }
+                        runSafely {
+                            withContext(ioDispatcher) {
+                                core.hotSearch.warm(category) { warmedCategory, items ->
+                                    withContext(Dispatchers.Main.immediate) { warmedHotSearches[warmedCategory] = items }
+                                }
+                            }
                         }
                     }
                 }
@@ -334,9 +415,9 @@ class TigerTVViewModel(
     private fun loadConfig() {
         configJob?.cancel()
         configJob = viewModelScope.launch {
-            val result = repository.loadConfig()
-            ensureActive()
-            if (result is Result.Success) configuredSites = result.data.apiSite.values.distinctBy { it.name }
+            val result = runSafely { withContext(ioDispatcher) { core.config.load() } }
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            if (result is Result.Success) configuredSites = result.data.apiSite.values.toList()
             configErrorMessage = when (result) {
                 is Result.Success -> null
                 is Result.Error -> "资源暂不可用"
@@ -347,7 +428,7 @@ class TigerTVViewModel(
     private fun loadSearchHistory() {
         val revision = historyRevision
         viewModelScope.launch {
-            val saved = repository.loadHistory()
+            val saved = withContext(ioDispatcher) { core.history.searchHistory() }
             if (revision == historyRevision) {
                 searchHistory.clear()
                 searchHistory.addAll(saved)
@@ -361,7 +442,6 @@ class TigerTVViewModel(
 
     fun loadCoverFallbackIfPossible(work: VideoWork) {
         coverRequest(work).start()
-        ensureCoverPrefetch()
     }
 
     private fun coverRequest(work: VideoWork): Deferred<String?> = coverJobs.getOrPut(work.id) {
@@ -377,11 +457,12 @@ class TigerTVViewModel(
                         coverFallbacks[key]?.let { return@async it }
                         if (!attemptedCoverKeys.add(key)) continue
                         val url = coverFallbackPermits.withPermit {
-                            repository.resolveCoverFallback(source.site, source.vodId)
+                            runSafely { withContext(ioDispatcher) { core.covers.resolve(source) } }
+                                .let { if (it is Result.Success) it.data else null }
                         }?.let(::normalizeCoverUrl)?.takeIf { it.toHttpUrlOrNull() != null }
-                        ensureActive()
+                        kotlinx.coroutines.currentCoroutineContext().ensureActive()
                         if (url != null) {
-                            coverFallbacks = coverFallbacks + (key to url)
+                            coverFallbacks[key] = url
                             return@async url
                         }
                     }
@@ -393,103 +474,51 @@ class TigerTVViewModel(
         }
     }
 
-    private fun ensureCoverPrefetch() {
-        if (works.isEmpty() || prefetchJob?.isActive == true) return
-        val snapshot = works.take(PREFETCH_LIMIT)
-        prefetchJob = viewModelScope.launch {
-            snapshot.chunked(PREFETCH_BATCH).forEach { batch ->
-                ensureActive()
-                coroutineScope { batch.map { work -> async { prefetchCover(appContext, work) } }.awaitAll() }
-            }
-        }
-    }
-
-    private suspend fun prefetchCover(context: Context, work: VideoWork) {
-        if (!prefetchedKeys.add(work.id)) return
-        try {
-            val normalized = coverRequest(work).await() ?: return
-            SingletonImageLoader.get(context).execute(
-                ImageRequest.Builder(context)
-                    .data(normalized)
-                    .size(320, 480)
-                    .memoryCachePolicy(CachePolicy.ENABLED)
-                    .diskCachePolicy(CachePolicy.ENABLED)
-                    .build()
-            )
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-        }
-    }
-
     fun onKeywordChange(value: String) {
         keyword = value
     }
 
-    fun search(): Boolean {
-        val trimmed = keyword.trim()
+    fun search(): Boolean = search(keyword)
+
+    fun retrySearch() = search(submittedKeyword)
+
+    private fun search(query: String): Boolean {
+        val trimmed = query.trim()
         if (trimmed.isEmpty()) return false
         cancelSearch()
-        cancelDetailRequests()
-        submittedKeyword = trimmed
+        cancelDetailRequests(clearAll = true)
+        searchState = SearchState.Loading(trimmed)
         addHistory(trimmed)
-        isSearching = true
-        isFetching = false
-        searchErrorMessage = null
-        fetchErrorMessage = null
-        playbackErrorMessage = null
-        works = emptyList()
-        settledSearchSites = emptySet()
-        changedPlaybackWorks.clear()
-        latestPlayedSite = null
-        selectedResult = null
-        fetchResponse = null
-        selectedEpisodeIndex = -1
+        clearPlayback()
+        detailVisit = null
+        returnWorkId = null
+        resourceDetail = null
 
         searchJob = viewModelScope.launch {
-            ensureActive()
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
             val requestContext = coroutineContext
-            val result = repository.search(trimmed) { update ->
-                withContext(Dispatchers.Main) {
-                    requestContext.ensureActive()
-                    settledSearchSites = update.settledSites
-                    applySearchWorks(update.works)
+            val result = runSafely {
+                withContext(ioDispatcher) {
+                    core.catalog.search(trimmed) { update ->
+                        withContext(Dispatchers.Main) {
+                            if (requestContext[Job]?.isActive != false) {
+                                searchState = SearchState.Loading(trimmed, update)
+                            }
+                        }
+                    }
                 }
             }
-            ensureActive()
-            when (result) {
-                is Result.Success -> {
-                    applySearchWorks(result.data.works)
-                    isSearching = false
-                }
-                is Result.Error -> {
-                    isSearching = false
-                    searchErrorMessage = "搜索失败"
-                }
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            searchState = when (result) {
+                is Result.Success -> SearchState.Complete(result.data.copy(keyword = trimmed))
+                is Result.Error -> SearchState.Failed(trimmed)
             }
         }
         return true
     }
 
-    private fun applySearchWorks(incoming: List<VideoWork>) {
-        if (changedPlaybackWorks.isEmpty()) { works = incoming; return }
-        // A delayed search snapshot must not undo playback performed during that search.
-        val local = works.filter { it.id in changedPlaybackWorks }.associateBy { it.id }
-        works = incoming.map { work ->
-            val played = local[work.id]
-            work.copy(
-                recentPlayedSite = latestPlayedSite ?: work.recentPlayedSite,
-                lastPlayedSite = if (played != null) played.lastPlayedSite else work.lastPlayedSite,
-                lastPlayedSourceKey = played?.lastPlayedSourceKey ?: work.lastPlayedSourceKey,
-                playback = played?.playback ?: work.playback,
-                playbackPositions = played?.playbackPositions ?: work.playbackPositions
-            )
-        }
-    }
-
     private fun cancelCoverLoads() {
         searchGeneration++
-        prefetchJob?.cancel()
         coverJobs.values.forEach { it.cancel() }
         coverJobs.clear()
         attemptedCoverKeys.clear()
@@ -498,27 +527,34 @@ class TigerTVViewModel(
     private fun cancelSearch() {
         searchJob?.cancel()
         cancelCoverLoads()
-        coverFallbacks = emptyMap()
-        prefetchedKeys.clear()
+        coverFallbacks.clear()
     }
 
     fun clearResults() {
         cancelSearch()
-        cancelDetailRequests()
+        cancelDetailRequests(clearAll = true)
         clearPlayback()
-        works = emptyList()
-        changedPlaybackWorks.clear()
-        latestPlayedSite = null
-        submittedKeyword = ""
-        selectedResult = null
-        fetchResponse = null
-        isSearching = false
-        isFetching = false
-        searchErrorMessage = null
-        fetchErrorMessage = null
+        searchState = null
+        detailVisit = null
+        returnWorkId = null
+        resourceDetail = null
     }
 
-    val playbackBookmark get() = selectedResult?.let { selectedWork?.bookmarkFor(it) }
+    val playbackBookmark get() = selectedResult?.let { source ->
+        val work = selectedWork ?: return@let null
+        viewingHistory?.bookmark(work.id, source) ?: recentFor(source)?.bookmark
+    }
+
+    private fun recentFor(source: SearchResult) =
+        detailVisit?.recent?.takeIf { it.source.coverKey == source.coverKey }
+
+    private fun positionFor(work: VideoWork, source: SearchResult, line: PlaybackSource, index: Int): Long {
+        if (viewingHistory?.bookmark(work.id, source) != null) {
+            return viewingHistory?.position(work.id, source, line, index) ?: 0
+        }
+        val episode = line.episodes.getOrNull(index) ?: return 0
+        return recentFor(source)?.positions?.get(line.id)?.get(episodePositionKey(episode.name, index)) ?: 0
+    }
 
     val resumeEpisodeIndex: Int get() = fetchResponse?.playSources
         ?.getOrNull(selectedPlaybackSourceIndex)?.resumeEpisodeIndex(playbackBookmark) ?: 0
@@ -526,67 +562,58 @@ class TigerTVViewModel(
     val resumePositionMillis: Long get() {
         val source = selectedResult ?: return 0
         val line = fetchResponse?.playSources?.getOrNull(selectedPlaybackSourceIndex) ?: return 0
-        return selectedWork?.positionFor(source, line, resumeEpisodeIndex) ?: 0
+        return selectedWork?.let { positionFor(it, source, line, resumeEpisodeIndex) } ?: 0
     }
 
-    fun selectPreferredResult(result: SearchResult) {
-        val work = works.firstOrNull { result in it.sources }
-        val available = work?.sources.orEmpty().filter { cachedDetail(it)?.playSources?.isEmpty() != true }
-        selectResult(work?.preferredSource(available) ?: result)
+    fun openWork(work: VideoWork) {
+        detailVisit = DetailVisit(work)
+        returnWorkId = work.id
+        returnEpisodeIndex = null
+        val available = work.sources.filter { detailRequests.canDefaultTo(it) }
+        selectResult(viewingHistory?.preferredSource(work, available) ?: available.firstOrNull() ?: work.sources.first())
     }
 
     fun selectResult(result: SearchResult, forceRefresh: Boolean = false) {
         if (!forceRefresh && fetchResponse != null && selectedResult?.coverKey == result.coverKey && cachedDetail(result) != null) return
         cancelCoverLoads()
         fetchJob?.cancel()
-        if (recentWork?.lastPlayedSourceKey != result.coverKey) pendingRecentBookmark = null
-        selectedResult = result
-        selectedPlaybackSourceIndex = 0
-        fetchResponse = null
-        selectedEpisodeIndex = -1
-        fetchErrorMessage = null
-        playbackErrorMessage = null
+        if (detailVisit == null) works.firstOrNull { work ->
+            work.sources.any { it.coverKey == result.coverKey }
+        }?.let { detailVisit = DetailVisit(it) }
+        if (recentFor(result) == null) detailVisit = detailVisit?.copy(autoResume = false)
+        returnEpisodeIndex = null
+        clearPlayback()
+        resourceDetail = ResourceDetail.Loading(result)
         val cached = if (forceRefresh) null else cachedDetail(result)
         if (cached != null) {
-            applyDetail(cached)
+            applyDetail(result, cached)
             return
         }
-        isFetching = true
-
         fetchJob = viewModelScope.launch {
-            val fetched = detailRequests.requestDetail(result).await()
-            ensureActive()
+            val fetched = detailRequests.requestDetail(result, forceRefresh).await()
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
             when (fetched) {
-                is Result.Success -> applyDetail(fetched.data)
-                is Result.Error -> {
-                    isFetching = false
-                    fetchErrorMessage = "资源加载失败"
-                }
+                is Result.Success -> applyDetail(result, fetched.data)
+                is Result.Error -> resourceDetail = ResourceDetail.Failed(result)
             }
         }
     }
 
-    private fun applyDetail(detail: FetchResponse) {
-        fetchResponse = detail
+    private fun applyDetail(source: SearchResult, detail: FetchResponse) {
         val lines = detail.playSources
         val remembered = lines.indexOfFirst { it.id == playbackBookmark?.line }
         val direct = lines.indexOfFirst { line -> line.episodes.all { episode ->
             val path = episode.url.substringBefore('?').substringBefore('#')
             path.endsWith(".m3u8", ignoreCase = true) || path.endsWith(".mp4", ignoreCase = true)
         } }
-        selectedPlaybackSourceIndex = if (remembered >= 0) remembered else direct.coerceAtLeast(0)
-        isFetching = false
+        resourceDetail = ResourceDetail.Ready(source, detail, if (remembered >= 0) remembered else direct.coerceAtLeast(0))
     }
 
     fun leaveDetail() {
-        if (recentWork != null) {
-            recentWork = null
-            pendingRecentBookmark = null
-            selectedResult = null
-            fetchResponse = null
-        }
+        detailVisit = null
+        resourceDetail = null
+        returnEpisodeIndex = null
         cancelDetailRequests()
-        isFetching = false
         clearPlayback()
     }
 
@@ -596,24 +623,46 @@ class TigerTVViewModel(
     }
 
     fun selectEpisode(index: Int) {
-        if (index !in episodes.indices) return
-        selectedEpisodeIndex = index
-        playbackErrorMessage = null
-        playbackRevision++
+        val work = selectedWork ?: return
+        val source = selectedResult ?: return
+        val detail = fetchResponse ?: return
+        val line = detail.playSources.getOrNull(selectedPlaybackSourceIndex) ?: return
+        if (index !in line.episodes.indices) return
+        val actual = source.copy(
+            vodName = source.vodName.ifBlank { detail.vodName },
+            vodPic = detail.vodPic.ifBlank { source.vodPic },
+        )
+        val title = detail.vodName.ifBlank { source.vodName }
+        val year = detail.vodYear.takeIf { it.toIntOrNull() in 1900..2099 } ?: source.vodYear
+        startPlayback(PlaybackSession(work.id, actual, cardSource(work), title, year, line.id, line.episodes,
+            index, playbackSession?.takeIf { it.workId == work.id && it.sourceKey == source.coverKey &&
+                it.line == line.id && it.index == index }?.let { attemptFor(it)?.positionMillis }
+                ?: positionFor(work, source, line, index)))
+    }
+
+    fun switchEpisode(session: PlaybackSession, index: Int) {
+        if (playbackSession !== session || index !in session.episodes.indices) return
+        val line = PlaybackSource(session.line, "", session.episodes)
+        val position = viewingHistory?.position(session.workId, session.source, line, index) ?: 0
+        startPlayback(session.copy(index = index, positionMillis = position))
+    }
+
+    fun retryPlayback(session: PlaybackSession) {
+        val attempt = attemptFor(session) ?: return
+        startPlayback(session.copy(positionMillis = attempt.positionMillis))
+    }
+
+    private fun startPlayback(session: PlaybackSession) {
+        activePlayback = PlaybackAttempt(session.copy(attempt = ++nextPlaybackAttempt))
+    }
+
+    fun returnFromPlayback(episodeIndex: Int?) {
+        returnEpisodeIndex = episodeIndex
+        clearPlayback()
     }
 
     fun clearPlayback() {
-        playbackErrorMessage = null
-        selectedEpisodeIndex = -1
-    }
-
-    fun clearSearchError() {
-        searchErrorMessage = null
-    }
-
-    fun setPlaybackError(message: String) {
-        playbackErrorMessage = "无法播放"
-        Log.w("TigerTV", message)
+        activePlayback = null
     }
 
     private fun addHistory(item: String) {
@@ -623,31 +672,25 @@ class TigerTVViewModel(
             searchHistory.removeAt(searchHistory.size - 1)
         }
         historyRevision++
-        repository.addHistory(item)
+        persistence.enqueue { core.history.addSearchHistory(item) }
     }
 
     fun removeHistory(item: String) {
         searchHistory.remove(item)
         historyRevision++
-        repository.removeHistory(item)
+        persistence.enqueue { core.history.removeSearchHistory(item) }
     }
 
     fun clearHistory() {
         searchHistory.clear()
         historyRevision++
-        repository.clearHistory()
+        persistence.enqueue { core.history.clearSearchHistory() }
     }
 
-    override fun onCleared() {
-        searchJob?.cancel()
-        fetchJob?.cancel()
-        prefetchJob?.cancel()
-    }
+    internal suspend fun awaitPersistence() = persistence.awaitPending()
 
     companion object {
-        private const val PREFETCH_BATCH = 2
-        private const val PREFETCH_LIMIT = 16
-
+        private const val MAX_WORK_COVERS = 200
     }
 }
 
@@ -657,7 +700,7 @@ class TigerTVViewModelFactory(
 ) : ViewModelProvider.Factory {
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
         if (modelClass.isAssignableFrom(TigerTVViewModel::class.java)) {
-            return TigerTVViewModel(application.repository, application) as T
+            return TigerTVViewModel(application.core) as T
         }
         throw IllegalArgumentException("Unknown ViewModel class")
     }

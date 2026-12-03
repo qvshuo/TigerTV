@@ -1,0 +1,3 @@
+<resources>
+    <string name="seek_probe_status">状态 %1$d；位置 %2$dms；请检查画面和声音</string>
+</resources>

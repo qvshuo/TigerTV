@@ -1,6 +1,6 @@
 # TigerTV 工程约定
 
-- 活跃产品只有 Android TV、Web/PWA 和原生 CLI。Android TV 和 CLI 依赖 Kotlin Core，Core 依赖 Domain，Domain 不得反向依赖 Core、网络或存储。Web 浏览器和 Bun Gateway 仅共用纯工具与契约，浏览器不得依赖服务器代码。macOS SwiftUI 与 nativeBridge 已归档，不进入活跃构建。
+- 活跃产品只有 Android TV、Web/PWA 和原生 CLI。Android TV 和 CLI 依赖 Kotlin Core，Core 依赖 Domain，Domain 不得反向依赖 Core、网络或存储。Web 浏览器和 Bun Gateway 仅共用纯工具与契约，浏览器不得依赖服务器代码。
 - 新增实现前搜索现有调用方。一个业务概念只保留一份定义，同一职责只保留一种实现。迁移所有真实调用方后删除旧实现。每份可变状态明确读写所有者和生命周期，保留取消传播及播放会话隔离。
 - 跨端规则和默认值以 `shared/` 为准，行为以[契约](docs/contract.md)与[夹具](docs/fixtures/)为准。平台各自实现播放和 UI。没有实际调用方或外部契约的兼容、转发与包装应删除。
 - Bun 只提供 Web、白名单元数据及可选的白名单只读弹幕代理（由运行时环境变量配置）。媒体清单、分片、视频和密钥由客户端直连。弹幕服务独立部署。私有 API 地址、令牌、真实临时媒体 URL 和原始日志不得入库。

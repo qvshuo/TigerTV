@@ -9,7 +9,7 @@ val wireJson = Json { ignoreUnknownKeys = true; encodeDefaults = true; explicitN
 private val decimalNumber = Regex("^([+-]?)(?:([0-9]+)(?:\\.([0-9]*))?|\\.([0-9]+))(?:[eE]([+-]?[0-9]+))?$")
 
 /** Upstream numeric fields may be JSON numbers or strings, but must represent exact integers. */
-fun apiInt(value: JsonElement?, field: String): Int {
+internal fun apiInt(value: JsonElement?, field: String): Int {
     val primitive = value as? JsonPrimitive ?: error("$field 必须是整数")
     val raw = primitive.content.trim()
     raw.toIntOrNull()?.let { return it }
@@ -36,30 +36,34 @@ fun apiInt(value: JsonElement?, field: String): Int {
     return number.toInt()
 }
 
-fun JsonObject.vodId(): Int = apiInt(get("vod_id"), "vod_id").also {
+internal fun JsonObject.vodId(): Int = apiInt(get("vod_id"), "vod_id").also {
     check(it > 0) { "vod_id 必须大于 0" }
 }
 
-fun JsonObject.text(key: String): String = (get(key) as? JsonPrimitive)?.contentOrNull.orEmpty()
+internal fun JsonObject.text(key: String): String = (get(key) as? JsonPrimitive)?.contentOrNull.orEmpty()
 
-fun parseConfig(raw: String): SourceConfig {
+internal fun parseConfig(raw: String): SourceConfig {
     val root = wireJson.parseToJsonElement(raw) as? JsonObject ?: error("配置文件顶层必须是 JSON 对象")
     val sites = root["api_site"] as? JsonObject ?: error("配置缺少 api_site 对象")
     val selected = linkedMapOf<String, SourceSite>()
-    for (value in sites.values) {
+    val seenApis = HashSet<String>()
+    for ((key, value) in sites) {
         val site = value as? JsonObject ?: continue
         val name = site.text("name")
         val api = site.text("api")
-        if (!isCatalogSource(name) || "_comment" in site || api.isEmpty() || api in selected) continue
+        if (!isCatalogSource(name) || "_comment" in site || api.isEmpty() || !seenApis.add(api)) continue
         val recommendation = site.text("recommendation")
-        selected[api] = SourceSite(name, api, site.text("detail"),
-            SourceRecommendation.entries.firstOrNull { it.code == recommendation })
+        selected[key] = SourceSite(name, api,
+            SourceRecommendation.entries.firstOrNull { it.code == recommendation }, key)
     }
     check(selected.isNotEmpty()) { "未找到可用站点，请检查配置格式或过滤条件" }
-    return SourceConfig(selected)
+    val nameCounts = selected.values.groupingBy { it.name }.eachCount()
+    return SourceConfig(selected.mapValues { (_, site) ->
+        site.copy(ambiguousName = nameCounts.getValue(site.name) > 1)
+    })
 }
 
-fun parseVodList(raw: String): List<JsonObject> {
+internal fun parseVodList(raw: String): List<JsonObject> {
     val root = wireJson.parseToJsonElement(raw) as? JsonObject ?: error("无效响应")
     val code = root["code"]
     check(apiInt(code, "code") == 1) { "请求失败: code=$code, msg=${root.text("msg")}" }
@@ -70,7 +74,7 @@ fun parseVodList(raw: String): List<JsonObject> {
 }
 
 /** Preserve group positions, including empty groups, to align vod_play_from with vod_play_url. */
-fun parsePlaybackSources(raw: String, from: String): List<PlaybackSource> {
+internal fun parsePlaybackSources(raw: String, from: String): List<PlaybackSource> {
     val names = from.split("$$$")
     return raw.split("$$$").mapIndexedNotNull { index, group ->
         val episodes = group.split('#').mapNotNull { item ->
@@ -82,8 +86,11 @@ fun parsePlaybackSources(raw: String, from: String): List<PlaybackSource> {
     }
 }
 
-fun plainDescription(raw: String): String = raw.replace(Regex("(?i)<br\\s*/?>|</p>"), "\n")
-    .replace(Regex("<[^>]+>"), "").replace("&nbsp;", " ").replace("&lt;", "<")
+private val brOrParagraphTag = Regex("(?i)<br\\s*/?>|</p>")
+private val htmlTag = Regex("<[^>]+>")
+
+internal fun plainDescription(raw: String): String = raw.replace(brOrParagraphTag, "\n")
+    .replace(htmlTag, "").replace("&nbsp;", " ").replace("&lt;", "<")
     .replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&").trim()
 
 @Serializable
@@ -93,7 +100,7 @@ internal data class SearchPage(
     @SerialName("pagecount") val totalPages: JsonElement = JsonPrimitive(1),
     val list: List<SearchItem>? = emptyList()
 ) {
-    fun results(site: String): List<SearchResult> {
+    fun results(site: SourceSite): List<SearchResult> {
         check(apiInt(code, "code") == 1) { "请求失败: code=$code, msg=${msg.scalarText()}" }
         return list.orEmpty().map { it.result(site) }
     }
@@ -110,11 +117,11 @@ internal data class SearchItem(
     @SerialName("vod_year") val vodYear: JsonElement = JsonNull,
     @SerialName("type_name") val typeName: JsonElement = JsonNull
 ) {
-    fun result(site: String): SearchResult {
+    fun result(site: SourceSite): SearchResult {
         val id = apiInt(vodId, "vod_id")
         check(id > 0) { "vod_id 必须大于 0" }
-        return SearchResult(site, id, vodName.scalarText(), vodTime.scalarText(), vodRemarks.scalarText(),
-            vodPic.scalarText(), vodYear.scalarText(), typeName.scalarText())
+        return SearchResult(site.name, id, vodName.scalarText(), vodTime.scalarText(), vodRemarks.scalarText(),
+            vodPic.scalarText(), vodYear.scalarText(), typeName.scalarText(), site.key, site.ambiguousName)
     }
 }
 

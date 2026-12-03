@@ -1,11 +1,13 @@
 import Hls, { type Fragment, type FragmentLoaderContext, type HlsConfig, type LoaderCallbacks, type LoaderConfiguration } from 'hls.js'
+import heuristics from '../../shared/hls-heuristics.json' with { type: 'json' }
+import productDefaults from '../../shared/product-defaults.json' with { type: 'json' }
 
-const maxBytes = 8 * 1024 * 1024
+const maxBytes = heuristics.maxSegmentBytes
 
 type Progress = { start: number; first: number; loaded: number; total: number; update?: () => void }
 
 async function download(url: string, controller: AbortController, progress: Progress) {
-  const timeout = setTimeout(() => controller.abort(), 8_000)
+  const timeout = setTimeout(() => controller.abort(), heuristics.prefetchTimeoutMs)
   try {
     const response = await fetch(url, { priority: 'low', signal: controller.signal })
     const length = Number(response.headers.get('Content-Length'))
@@ -44,40 +46,54 @@ async function download(url: string, controller: AbortController, progress: Prog
 }
 
 function wholeFragment(frag: Fragment | undefined): frag is Fragment & { sn: number } {
-  return !!frag && typeof frag.sn === 'number' && !frag.byteRange.length && !frag.gap && !frag.initSegment &&
+  return !!frag && typeof frag.sn === 'number' && !frag.byteRange.length && !frag.gap &&
     (!frag.encrypted || frag.decryptdata?.method === 'AES-128') && /^https?:\/\//i.test(frag.url)
 }
 
-type WarmedSegment = {
+type SegmentDownload = {
   controller: AbortController
   progress: Progress
-  result: Promise<{ data: ArrayBuffer; url: string; end: number } | undefined>
-  expiresAt: number
+  result: ReturnType<typeof download>
 }
-const warmedSegments = new Map<string, WarmedSegment>()
+type WarmedSegment = SegmentDownload & {
+  url: string
+  expiresAt: number
+  detach: () => void
+}
+let warmedSegment: WarmedSegment | undefined
 
-export function warmSegment(url: string, signal?: AbortSignal) {
-  if (!/^https?:\/\//i.test(url)) return
-  const existing = warmedSegments.get(url)
-  if (existing && existing.expiresAt > Date.now()) return
-  for (const [, entry] of warmedSegments) entry.controller.abort()
-  warmedSegments.clear()
+export function warmSegment(url: string, signal: AbortSignal) {
+  if (signal.aborted || !/^https?:\/\//i.test(url)) return
+  const existing = warmedSegment
+  if (existing?.url === url && !existing.controller.signal.aborted && existing.expiresAt > Date.now()) return
+  existing?.detach()
+  existing?.controller.abort()
   const controller = new AbortController()
   const onAbort = () => controller.abort()
-  signal?.addEventListener('abort', onAbort, { once: true })
+  signal.addEventListener('abort', onAbort, { once: true })
+  const detach = () => signal.removeEventListener('abort', onAbort)
   const progress: Progress = { start: performance.now(), first: 0, loaded: 0, total: 0 }
-  const result = download(url, controller, progress).finally(() => signal?.removeEventListener('abort', onAbort))
-  warmedSegments.set(url, { controller, progress, result, expiresAt: Date.now() + 60_000 })
+  const entry: WarmedSegment = {
+    url, controller, progress, expiresAt: Date.now() + heuristics.warmSegmentTtlMs, detach,
+    result: download(url, controller, progress).then(result => {
+      detach()
+      if (!result && warmedSegment === entry) warmedSegment = undefined
+      return result
+    }),
+  }
+  warmedSegment = entry
 }
 
 export function fragmentLoader(engine: () => Hls | null, media: EventTarget, signal: AbortSignal) {
   const Base = Hls.DefaultConfig.loader as NonNullable<HlsConfig['fLoader']>
-  type Prefetch = { url: string; level: number; sn: number; controller: AbortController; progress: Progress; result: ReturnType<typeof download> }
-  const pending = new Map<string, Prefetch>()
-  let inFlight = 0
+  const pending = new Map<string, SegmentDownload>()
+  const inFlight = new Set<AbortController>()
   const keyOf = (level: number, sn: number, url: string) => `${level}:${sn}:${url}`
   function cancelPending() {
-    for (const entry of pending.values()) entry.controller.abort()
+    for (const { controller } of pending.values()) {
+      inFlight.delete(controller)
+      controller.abort()
+    }
     pending.clear()
   }
   media.addEventListener('seeking', cancelPending, { signal })
@@ -95,31 +111,38 @@ export function fragmentLoader(engine: () => Hls | null, media: EventTarget, sig
         return super.load(context, config, callbacks)
       }
       const key = keyOf(frag.level, frag.sn, context.url)
-      let cached: { controller: AbortController; progress: Progress; result: ReturnType<typeof download> } | undefined = pending.get(key)
-      if (cached) {
+      const queued = pending.get(key)
+      let cached = queued
+      if (queued) {
         pending.delete(key)
       } else {
         cancelPending()
-        const warmed = warmedSegments.get(context.url)
-        if (warmed) {
-          warmedSegments.delete(context.url)
-          if (warmed.expiresAt > Date.now()) cached = warmed
+        const warmed = warmedSegment
+        if (warmed?.url === context.url) {
+          warmedSegment = undefined
+          warmed.detach()
+          if (!warmed.controller.signal.aborted && warmed.expiresAt > Date.now()) cached = warmed
           else warmed.controller.abort()
         }
       }
 
-      for (const offset of [1, 2]) {
+      if (!cached) super.load(context, config, callbacks)
+      if (signal.aborted) return
+      const lookAhead = productDefaults.hlsPrefetchSegments
+      const limit = productDefaults.hlsPrefetchConcurrency - (queued ? 0 : 1)
+      for (let offset = 1; offset <= lookAhead; offset++) {
+        if (pending.size >= lookAhead || inFlight.size >= limit) break
         const next = details.fragments[frag.sn - details.startSN + offset]
         if (!wholeFragment(next) || next.url === context.url) continue
         const nextKey = keyOf(frag.level, next.sn, next.url)
-        if (pending.has(nextKey) || pending.size >= 2 || inFlight >= (cached ? 3 : 2)) continue
+        if (pending.has(nextKey)) continue
         const controller = new AbortController()
         const progress: Progress = { start: performance.now(), first: 0, loaded: 0, total: 0 }
-        inFlight++
-        const result = download(next.url, controller, progress).finally(() => inFlight--)
-        pending.set(nextKey, { url: next.url, sn: next.sn, level: frag.level, controller, progress, result })
+        inFlight.add(controller)
+        const result = download(next.url, controller, progress).finally(() => inFlight.delete(controller))
+        pending.set(nextKey, { controller, progress, result })
       }
-      if (!cached) return super.load(context, config, callbacks)
+      if (!cached) return
 
       this.context = context
       const { progress } = cached

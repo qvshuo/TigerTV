@@ -3,7 +3,6 @@ import '@videojs/html/video/skin'
 import '@videojs/html/ui/playback-rate-button'
 import '@videojs/html/ui/playback-rate-radio-group'
 import { VideoSkinElement, videoFeatures } from '@videojs/html/video'
-import markup from './player-skin.html?raw'
 
 function supportsElementFullscreen() {
   const doc = document as Document & { webkitFullscreenEnabled?: boolean }
@@ -62,11 +61,35 @@ const { PlayerElement } = createPlayer({
 
 export class TigerVideoPlayer extends PlayerElement {}
 
-export class TigerVideoSkin extends VideoSkinElement {
-  static override readonly template = document.createElement('template')
-  static {
-    this.template.innerHTML = markup
+function playbackSkin() {
+  const template = VideoSkinElement.template!.cloneNode(true) as HTMLTemplateElement
+  const content = template.content
+  content.querySelector<HTMLElement>('media-container')!.style.setProperty('--media-scale', '1')
+  const settings = content.querySelector('.video-controls-settings-button')!
+  const menu = content.getElementById(settings.getAttribute('commandfor')!)!
+  const speed = menu.querySelector('media-playback-rate-radio-group')!
+  const menuContent = menu.querySelector('media-menu-content')!
+  speed.setAttribute('rates', '0.5 0.75 1 1.25 1.5 1.75 2')
+  menuContent.replaceChildren(speed)
+
+  for (const button of [settings, ...content.querySelectorAll('media-cast-button, media-airplay-button')]) {
+    content.querySelector(`media-tooltip[trigger="${button.id}"]`)?.remove()
   }
+  content.querySelectorAll('media-cast-button, media-airplay-button').forEach(button => button.remove())
+  settings.insertAdjacentHTML('beforebegin', `
+    <media-playback-rate-button class="media-button" id="playback-rate-trigger" commandfor="${menu.id}" label="倍速">
+      <media-icon name="speed" class="media-button-icon"></media-icon>
+    </media-playback-rate-button>
+    <media-tooltip trigger="playback-rate-trigger" side="top" class="media-popup media-popup-safe-area media-popup-transition media-popup-surface media-tooltip">
+      <media-tooltip-label></media-tooltip-label>
+    </media-tooltip>
+  `)
+  settings.remove()
+  return template
+}
+
+export class TigerVideoSkin extends VideoSkinElement {
+  static override readonly template = playbackSkin()
 }
 
 declare global {

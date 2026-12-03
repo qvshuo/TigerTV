@@ -1,10 +1,12 @@
 import { untrack } from 'svelte'
 import danmakuRules from '../../../shared/danmaku-selection.json' with { type: 'json' }
 import productDefaults from '../../../shared/product-defaults.json' with { type: 'json' }
-import { episodeIdentity, read, write, type Selection } from '../storage.ts'
+import { getDanmakuChoice, getSavedDanmakuEnabled, saveDanmakuChoice, saveDanmakuEnabled, type Selection } from '../storage.ts'
 import { DanmakuClient, danmakuLoading, type DanmakuEpisode, type Title, type Track } from './client.ts'
 import { matchingEpisode, season } from './matching.ts'
-import { autoMatch, type DanmakuMatch, type SavedDanmakuEpisode } from './selection.ts'
+import { autoMatch, type DanmakuMatch } from './selection.ts'
+
+const emptyDraft = { title: 0, episode: 0, episodes: [] as DanmakuEpisode[] }
 
 export function danmakuSession(
   currentSelection: () => Selection,
@@ -16,18 +18,14 @@ export function danmakuSession(
 ) {
   const selection = $derived(currentSelection())
   const server = $derived(serverAddress())
-  let track = $state.raw<Track>()
   let enabled = $state(productDefaults.danmakuEnabled)
   let keyword = $state('')
   let titles = $state.raw<Title[]>([])
-  let episodes = $state.raw<DanmakuEpisode[]>([])
-  let manualTitle = $state(0)
-  let manualEpisode = $state(0)
-  let activeDanmaku = $state.raw<DanmakuMatch>()
+  let draft = $state.raw(emptyDraft)
+  let activeDanmaku = $state.raw<{ match: DanmakuMatch; track: Track }>()
   let danmakuStatus = $state<{ message: string; transient: boolean }>()
   let manualStatus = $state('')
-  let request: AbortController | undefined
-  let automatic: AbortController | undefined
+  let request: { controller: AbortController; mode: 'auto' | 'manual' } | undefined
 
   function setDanmakuStatus(message: string, transient = false) {
     danmakuStatus = message ? { message, transient } : undefined
@@ -37,47 +35,36 @@ export function danmakuSession(
     setDanmakuStatus(message, true)
   }
 
-  const danmakuTitleKey = (server: string, session: Selection) => 'danmaku-title:' + JSON.stringify([server, session.work.id, session.source.site.name, session.source.id])
-  const danmakuEpisodeKey = (title: string, session: Selection) => 'danmaku-episode:' + JSON.stringify([title, ...episodeIdentity(session)])
-  const titleKey = $derived(danmakuTitleKey(server, selection))
-  const episodeKey = $derived(danmakuEpisodeKey(titleKey, selection))
+  const title = $derived(selection.source.title || selection.work.display.title)
   $effect(() => {
     const session = selection
-    const title = titleKey
-    const episode = episodeKey
-    const showDanmaku = inheritedEnabled() ?? read('danmaku-enabled:' + episode, productDefaults.danmakuEnabled)
+    const showDanmaku = getSavedDanmakuEnabled(session) ?? inheritedEnabled() ?? productDefaults.danmakuEnabled
     enabled = showDanmaku
     untrack(closePicker)
-    keyword = session.work.display.title
+    keyword = title
     titles = []
-    episodes = []
-    manualTitle = 0
-    manualEpisode = 0
-    track = undefined
+    draft = emptyDraft
     activeDanmaku = undefined
     setDanmakuStatus('')
     manualStatus = ''
-    if (server && showDanmaku) untrack(() => startDanmaku(server, session, title, episode))
-    return () => { request?.abort(); request = automatic = undefined }
+    if (server && showDanmaku) untrack(() => startDanmaku(server, session))
+    return () => { request?.controller.abort(); request = undefined }
   })
 
   function owns(controller: AbortController, session: Selection, server: string) {
-    return request === controller && !controller.signal.aborted && session === selection && server === serverAddress()
+    return request?.controller === controller && !controller.signal.aborted && session === selection && server === serverAddress()
   }
 
-  function startDanmaku(server: string, session: Selection, title: string, episode: string) {
+  function startDanmaku(server: string, session: Selection) {
     const controller = new AbortController()
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(danmakuRules.autoTimeoutMs)])
-    request = automatic = controller
+    request = { controller, mode: 'auto' }
     void autoMatch(new DanmakuClient(server, signal, phase => {
-      if (!signal.aborted && owns(controller, session, server) && !track) setDanmakuStatus(danmakuLoading[phase])
-    }), session.work.display.title, session.work.display.year, session.episode,
-      { title: read<number | undefined>(title, undefined),
-        episode: read<SavedDanmakuEpisode | undefined>(episode, undefined) },
+      if (!signal.aborted && owns(controller, session, server) && !activeDanmaku) setDanmakuStatus(danmakuLoading[phase])
+    }), title, session.source.year, session.episode, getDanmakuChoice(session, server),
       (result, match) => {
         if (signal.aborted || !owns(controller, session, server)) return
-        track = result
-        activeDanmaku = match
+        activeDanmaku = { match, track: result }
         if (isPickerOpen()) restoreDanmakuChoice()
         setDanmakuStatus('')
       }, signal,
@@ -85,33 +72,31 @@ export function danmakuSession(
         if (!owns(controller, session, server) || signal.aborted) return
         titles = [...new Map([...titles, ...candidates].map(candidate => [candidate.id, candidate])).values()]
       })
-      .then(() => { if (owns(controller, session, server) && !track) setDanmakuStatus('未找到本集弹幕', true) })
-      .catch(() => { if (owns(controller, session, server) && !track) setDanmakuStatus('无法加载弹幕', true) })
+      .then(() => { if (owns(controller, session, server) && !activeDanmaku) setDanmakuStatus('未找到本集弹幕', true) })
+      .catch(() => { if (owns(controller, session, server) && !activeDanmaku) setDanmakuStatus('无法加载弹幕', true) })
       .finally(() => {
-        if (request === controller) request = undefined
-        if (automatic === controller) automatic = undefined
+        if (request?.controller === controller) request = undefined
       })
   }
   function setDanmakuEnabled(value: boolean) {
     enabled = value
-    write('danmaku-enabled:' + episodeKey, enabled)
-    if (!enabled && automatic) {
-      automatic.abort()
-      if (request === automatic) request = undefined
-      automatic = undefined
+    saveDanmakuEnabled(selection, enabled)
+    if (!enabled && request?.mode === 'auto') {
+      request.controller.abort()
+      request = undefined
       setDanmakuStatus('')
-    } else if (enabled && !track && !request && serverAddress()) {
+    } else if (enabled && !activeDanmaku && !request && serverAddress()) {
       setDanmakuStatus('')
-      startDanmaku(serverAddress(), selection, titleKey, episodeKey)
+      startDanmaku(serverAddress(), selection)
     }
   }
   async function manual<T>(work: (client: DanmakuClient) => Promise<T>, apply: (value: T) => void) {
-    request?.abort()
+    request?.controller.abort()
     setDanmakuStatus('')
     const session = selection
     const server = serverAddress()
     const controller = new AbortController()
-    request = controller
+    request = { controller, mode: 'manual' }
     try {
       const result = await work(new DanmakuClient(server, controller.signal, phase => {
         if (owns(controller, session, server)) {
@@ -127,48 +112,40 @@ export function danmakuSession(
     } catch {
       if (owns(controller, session, server)) manualProblem('无法加载弹幕')
     } finally {
-      if (request === controller) request = undefined
+      if (request?.controller === controller) request = undefined
     }
   }
   function chooseTitle(id: number) {
-    manualTitle = id
-    manualEpisode = 0
-    episodes = []
+    draft = { ...emptyDraft, title: id }
     if (id) void manual(client => client.episodes(id), value => {
-      episodes = value
+      draft = { ...draft, episodes: value }
       if (!value.length) manualProblem('暂无剧集')
     })
   }
   function chooseEpisode(id: number) {
-    const title = titles.find(item => item.id === manualTitle)
-    const episode = episodes.find(item => item.id === id)
+    const title = titles.find(item => item.id === draft.title)
+    const episode = draft.episodes.find(item => item.id === id)
     if (!title || !episode) return
-    const choice = { title, episode, episodes }
-    const savedTitleKey = titleKey
-    const savedEpisodeKey = episodeKey
+    const match = { title, episode, episodes: draft.episodes }
+    const session = selection
+    const address = serverAddress()
     void manual(client => client.track(id, danmakuRules.manualTrackTimeoutMs), value => {
       if (!value.comments.some(comment => comment.mode === 1)) { manualProblem('未找到本集弹幕'); return }
-      manualEpisode = id
-      activeDanmaku = choice
-      track = value
-      write(savedTitleKey, title.id)
-      write(savedEpisodeKey, { title: title.id, id, titleItem: title, episodeItem: episode })
+      draft = { ...draft, episode: id }
+      activeDanmaku = { match, track: value }
+      saveDanmakuChoice(session, address, { title: title.id, id, titleItem: title, episodeItem: episode })
       closePicker()
     })
   }
   function restoreDanmakuChoice() {
-    if (request && request !== automatic) return
-    const match = activeDanmaku
+    if (request?.mode === 'manual') return
+    const match = activeDanmaku?.match
     if (match && !titles.some(item => item.id === match.title.id)) titles = [match.title, ...titles]
-    manualTitle = match?.title.id ?? 0
-    manualEpisode = match?.episode.id ?? 0
-    episodes = match?.episodes ?? []
+    draft = match ? { title: match.title.id, episode: match.episode.id, episodes: match.episodes } : emptyDraft
   }
 
   function search() {
-    manualTitle = 0
-    manualEpisode = 0
-    episodes = []
+    draft = emptyDraft
     if (keyword.trim()) void manual(client => client.search(keyword.trim(), true), value => {
       titles = value
       if (!value.length) manualProblem('未找到本集弹幕')
@@ -177,9 +154,9 @@ export function danmakuSession(
 
   $effect(() => {
     const nextName = nextEpisodeName?.()
-    const match = activeDanmaku
-    if (!enabled || !track || !match || !server || !nextName) return
-    const nextEpisode = matchingEpisode(match.episodes, nextName, season(selection.work.display.title) ?? season(nextName))
+    const match = activeDanmaku?.match
+    if (!enabled || !match || !server || !nextName) return
+    const nextEpisode = matchingEpisode(match.episodes, nextName, season(title) ?? season(nextName))
     if (!nextEpisode || nextEpisode.id === match.episode.id) return
     const controller = new AbortController()
     const timer = window.setTimeout(() => {
@@ -192,15 +169,15 @@ export function danmakuSession(
   })
 
   return {
-    get track() { return track },
+    get track() { return activeDanmaku?.track },
     get enabled() { return enabled },
     get status() { return danmakuStatus },
     clearStatus: () => setDanmakuStatus(''),
     get manualStatus() { return manualStatus },
     get titles() { return titles },
-    get episodes() { return episodes },
-    get manualTitle() { return manualTitle },
-    get manualEpisode() { return manualEpisode },
+    get episodes() { return draft.episodes },
+    get manualTitle() { return draft.title },
+    get manualEpisode() { return draft.episode },
     get keyword() { return keyword },
     set keyword(value: string) { keyword = value },
     chooseTitle, chooseEpisode, search, restoreDanmakuChoice, setDanmakuEnabled,

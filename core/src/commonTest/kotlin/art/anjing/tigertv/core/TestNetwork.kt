@@ -9,3 +9,10 @@ fun TestScope.testEngine(handler: MockRequestHandler): MockEngine = MockEngine(M
     dispatcher = StandardTestDispatcher(testScheduler)
     addHandler(handler)
 })
+
+internal fun contractFixture(name: String): String {
+    val storage = platformStorage()
+    return storage.read("docs/fixtures/$name")
+        ?: storage.read("../docs/fixtures/$name")
+        ?: error("Missing fixture: $name")
+}

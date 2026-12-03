@@ -8,6 +8,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.media3.common.Player
 import androidx.media3.ui.PlayerView
+import art.anjing.tigertv.R
 import art.anjing.tigertv.ui.player.Media3Controller
 
 /** Manual, debug-only probe. Times must be verified against the current media by the operator. */
@@ -45,7 +46,7 @@ class SeekProbeActivity : Activity() {
                 android.util.Log.d("TigerTVProbe", "firstFrameMs=${android.os.SystemClock.elapsedRealtime() - startedAt}")
             }
             override fun onPlaybackStateChanged(playbackState: Int) {
-                status.text = "状态 $playbackState；位置 ${player.currentPosition}ms；请检查画面和声音"
+                status.text = getString(R.string.seek_probe_status, playbackState, player.currentPosition)
             }
         })
         media.load(url, intent.getLongExtra("resume_ms", 0), "实验", {}, {}, { status.text = "播放失败；请检查设备日志" })

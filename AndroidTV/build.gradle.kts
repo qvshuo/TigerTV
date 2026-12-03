@@ -10,7 +10,9 @@ plugins {
 
 android {
     namespace = "art.anjing.tigertv"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) { minorApiLevel = 2 }
+    }
 
     defaultConfig {
         applicationId = "art.anjing.tigertv"
@@ -61,8 +63,14 @@ android {
     buildTypes {
         getByName("release") {
             signingConfig = signingConfigs.getByName("release")
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
+    }
+
+    testOptions {
+        unitTests.isReturnDefaultValues = true
     }
 
     compileOptions {
@@ -91,43 +99,39 @@ android {
 
 dependencies {
     implementation(dependencies.project(mapOf("path" to ":core")))
-    testImplementation("io.ktor:ktor-client-mock:3.6.1")
-    implementation("androidx.core:core-ktx:1.19.1")
-    implementation("androidx.activity:activity-compose:1.13.0")
-    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.11.0")
-    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.0")
-    implementation("androidx.navigation:navigation-compose:2.10.2")
+    runtimeOnly(libs.slf4j.nop)
+    testImplementation(libs.ktor.mock)
+    implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.lifecycle.runtime.ktx)
+    implementation(libs.androidx.lifecycle.viewmodel.compose)
+    implementation(libs.androidx.navigation.compose)
 
-    implementation("androidx.compose.ui:ui:1.12.1")
-    implementation("androidx.compose.material3:material3:1.4.0")
-    implementation("androidx.tv:tv-material:1.1.0")
-    implementation("androidx.compose.material:material-icons-core:1.7.8")
+    implementation(libs.androidx.compose.ui)
+    implementation(libs.androidx.tv.material)
 
-    implementation("androidx.media3:media3-exoplayer:1.11.1")
-    implementation("androidx.media3:media3-exoplayer-hls:1.11.1")
-    implementation("androidx.media3:media3-datasource-okhttp:1.11.1")
-    implementation("androidx.media3:media3-ui:1.11.1")
-    implementation("androidx.media3:media3-session:1.11.1")
+    implementation(libs.androidx.media3.exoplayer)
+    implementation(libs.androidx.media3.hls)
+    implementation(libs.androidx.media3.datasource.okhttp)
+    implementation(libs.androidx.media3.ui)
+    implementation(libs.androidx.media3.session)
 
-    implementation("io.coil-kt.coil3:coil-compose:3.6.3")
-    implementation("io.coil-kt.coil3:coil-network-okhttp:3.6.3")
+    implementation(libs.coil.compose)
+    implementation(libs.coil.network.okhttp)
 
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
+    implementation(libs.kotlinx.coroutines.android)
 
-    androidTestImplementation("androidx.test:runner:1.7.0")
-    androidTestImplementation("androidx.test.ext:junit:1.3.0")
-    androidTestImplementation("androidx.compose.ui:ui-test-junit4:1.12.1")
-    androidTestImplementation("io.ktor:ktor-client-mock:3.6.1")
-    debugImplementation("androidx.compose.ui:ui-test-manifest:1.12.1")
-    testImplementation("junit:junit:4.13.2")
-    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
-    testImplementation("io.mockk:mockk:1.14.12")
+    androidTestImplementation(libs.androidx.test.runner)
+    androidTestImplementation(libs.androidx.test.junit)
+    androidTestImplementation(libs.androidx.compose.test.junit4)
+    androidTestImplementation(libs.ktor.mock)
+    debugImplementation(libs.androidx.compose.test.manifest)
+    testImplementation(libs.junit4)
+    testImplementation(libs.kotlinx.coroutines.test)
 }
 
 // Android unit tests need the same JDK as core, independently of the IDE/Gradle daemon JDK.
 val testJavaToolchains = extensions.getByType<org.gradle.jvm.toolchain.JavaToolchainService>()
 tasks.withType<Test>().configureEach {
     javaLauncher.set(testJavaToolchains.launcherFor { languageVersion.set(JavaLanguageVersion.of(21)) })
-    // MockK instruments bootstrap classes, for which class-data sharing is unavailable.
-    jvmArgs("-Xshare:off")
 }

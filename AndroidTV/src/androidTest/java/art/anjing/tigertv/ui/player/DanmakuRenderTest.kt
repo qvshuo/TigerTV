@@ -41,7 +41,7 @@ class DanmakuRenderTest {
                 media=Media3Controller(context)
                 media.load(file.toURI().toString(),0,"时钟测试",onStarted={},onPosition={},onError={error(it)})
             }
-            compose.setContent { AndroidView(factory={DanmakuView(it).also { v -> view=v;v.bind(media.player,data,true){null} }},modifier=Modifier.fillMaxSize()) }
+            compose.setContent { AndroidView(factory={DanmakuView(it).also { v -> view=v;v.bind(media.player,data,true) }},modifier=Modifier.fillMaxSize()) }
             compose.waitUntil(10_000){main{media.player.playbackState==androidx.media3.common.Player.STATE_READY}}
             main{media.player.seekTo(0);media.player.play()}
             Thread.sleep(300)
@@ -57,12 +57,12 @@ class DanmakuRenderTest {
             Thread.sleep(500)
             assertEquals(frozen,main{view.lastClockMs})
             assertTrue(main{view.drawCount}-paints<=1)
-            main{view.bind(media.player,DanmakuTrack(120_000,emptyList()),true){null}}
+            main{view.bind(media.player,DanmakuTrack(120_000,emptyList()),true)}
             compose.waitUntil(2_000){main{view.drawnCount==0&&view.commentCount==0}}
-            main { view.bind(media.player, null, true, loading = DanmakuPhase.Track) { null } }
+            main { view.bind(media.player, null, true, loading = DanmakuPhase.Track) }
             assertEquals(View.VISIBLE, main { view.visibility })
             assertEquals(DanmakuPhase.Track.label, main { view.contentDescription })
-            main { view.bind(media.player, null, false, loading = DanmakuPhase.Track) { null } }
+            main { view.bind(media.player, null, false, loading = DanmakuPhase.Track) }
             assertEquals(View.GONE, main { view.visibility })
             assertNull(main { view.contentDescription })
         } finally { main{view.release();media.close()};file.delete() }

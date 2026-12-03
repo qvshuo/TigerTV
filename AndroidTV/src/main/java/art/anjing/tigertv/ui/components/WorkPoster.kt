@@ -7,10 +7,16 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import coil3.compose.AsyncImage
+import coil3.network.NetworkHeaders
+import coil3.network.httpHeaders
+import coil3.request.ImageRequest
 
 @Composable
 internal fun WorkPoster(
@@ -18,20 +24,34 @@ internal fun WorkPoster(
     urls: List<String>,
     title: String,
     modifier: Modifier = Modifier,
-    onShown: (String) -> Unit,
+    shape: Shape = MaterialTheme.shapes.small,
+    headers: Map<String, String> = emptyMap(),
+    onShown: (String) -> Unit = {},
 ) {
     Box(
-        modifier = modifier.background(MaterialTheme.colorScheme.surfaceVariant),
+        modifier = modifier.clip(shape).background(MaterialTheme.colorScheme.surfaceVariant),
         contentAlignment = Alignment.Center
     ) {
+        val context = LocalContext.current.applicationContext
         var loadedUrl by rememberSaveable(workId) { mutableStateOf<String?>(null) }
         var failedUrls by remember(workId) { mutableStateOf(emptySet<String>()) }
         val url = loadedUrl ?: urls.firstOrNull { it !in failedUrls }
         var imageReady by remember(url) { mutableStateOf(false) }
+        val request = remember(url, headers, context) {
+            url?.let {
+                ImageRequest.Builder(context).data(it).size(320, 480).apply {
+                    if (headers.isNotEmpty()) {
+                        httpHeaders(NetworkHeaders.Builder().apply {
+                            headers.forEach { (k, v) -> set(k, v) }
+                        }.build())
+                    }
+                }.build()
+            }
+        }
         if (!imageReady) CoverPlaceholder(title)
-        if (url != null) {
+        if (request != null && url != null) {
             AsyncImage(
-                model = url,
+                model = request,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),

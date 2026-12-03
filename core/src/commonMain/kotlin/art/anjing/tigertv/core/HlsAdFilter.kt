@@ -2,9 +2,7 @@ package art.anjing.tigertv.core
 
 import kotlin.math.roundToLong
 
-data class HlsFilterResult(val playlist: String, val removed: List<MediaInterval>) {
-    val timeline: MediaTimeline get() = MediaTimeline(removed)
-}
+data class HlsFilterResult(val playlist: String, val removed: List<MediaInterval>)
 
 internal data class HlsSegment(
     val uri: String, val extinf: String, val micros: Long,
@@ -33,23 +31,98 @@ internal data class HlsVod(
     val headers: List<String>, val segments: List<HlsSegment>, val trailingDiscontinuity: Boolean, val sequence: Long,
 )
 
-private val keyAttribute = Regex("([A-Z-]+)=(\"[^\"]*\"|[^,]+)")
-private val explicitIv = Regex("0[xX][0-9a-fA-F]{32}")
-private val vodHeader = Regex("#EXT-X-(?:VERSION:[0-9]+|TARGETDURATION:[0-9]+|MEDIA-SEQUENCE:[0-9]+|PLAYLIST-TYPE:VOD)")
+private fun isDigits(s: String, start: Int = 0): Boolean {
+    if (start >= s.length) return false
+    for (i in start until s.length) if (s[i] !in '0'..'9') return false
+    return true
+}
+
+private fun isHexLower(s: String): Boolean {
+    if (s.isEmpty()) return false
+    for (i in 0 until s.length) {
+        val c = s[i]
+        if (c !in '0'..'9' && c !in 'a'..'f') return false
+    }
+    return true
+}
+
+private fun isExplicitIv(s: String): Boolean {
+    if (s.length != 34 || s[0] != '0' || (s[1] != 'x' && s[1] != 'X')) return false
+    for (i in 2 until 34) {
+        val c = s[i]
+        if (c !in '0'..'9' && c !in 'a'..'f' && c !in 'A'..'F') return false
+    }
+    return true
+}
+
+private fun isVodHeader(line: String): Boolean = when {
+    line == "#EXT-X-PLAYLIST-TYPE:VOD" -> true
+    line.startsWith("#EXT-X-VERSION:") -> isDigits(line, 15)
+    line.startsWith("#EXT-X-TARGETDURATION:") -> isDigits(line, 22)
+    line.startsWith("#EXT-X-MEDIA-SEQUENCE:") -> isDigits(line, 22)
+    else -> false
+}
+
 private fun quoted(value: String) = value.length > 2 && value.first() == '"' && value.last() == '"'
-private val partialUri = Regex("[0-9a-f]+")
+
+private fun parseHlsAttributes(raw: String): Map<String, String>? {
+    if (raw.isEmpty()) return null
+    val result = LinkedHashMap<String, String>(4)
+    var i = 0
+    val n = raw.length
+    while (i < n) {
+        val keyStart = i
+        while (i < n && (raw[i] in 'A'..'Z' || raw[i] == '-')) i++
+        if (i == keyStart || i >= n || raw[i] != '=') return null
+        val key = raw.substring(keyStart, i)
+        i++
+        if (i >= n) return null
+        val valStart = i
+        if (raw[i] == '"') {
+            val close = raw.indexOf('"', i + 1)
+            if (close < 0) return null
+            i = close + 1
+        } else {
+            val comma = raw.indexOf(',', i)
+            i = if (comma < 0) n else comma
+            if (i == valStart) return null
+        }
+        val value = raw.substring(valStart, i)
+        if (result.put(key, value) != null) return null
+        if (i < n) {
+            if (raw[i] != ',') return null
+            i++
+            if (i == n) return null
+        }
+    }
+    return result
+}
 
 /** A single complete media timeline. Unsupported segment state stays with the upstream playlist. */
 internal fun parseHlsVod(playlist: String): HlsVod? {
-    val lines = playlist.replace("\r\n", "\n").split('\n').filter { it.isNotEmpty() }
+    val lines = ArrayList<String>(256)
+    var pos = 0
+    val n = playlist.length
+    while (pos < n) {
+        var end = playlist.indexOf('\n', pos)
+        val next = if (end < 0) {
+            end = n
+            n
+        } else {
+            end + 1
+        }
+        if (end > pos && playlist[end - 1] == '\r') end--
+        if (end > pos) lines.add(playlist.substring(pos, end))
+        pos = next
+    }
     if (lines.firstOrNull() != "#EXTM3U" || lines.lastOrNull() != "#EXT-X-ENDLIST") return null
     val end = lines.indexOf("#EXT-X-ENDLIST")
     // Some responses append a partial URI and an exact copy of the final discontinuity and segment.
     if (end != lines.lastIndex && (end < 4 || lines.size != end + 6 ||
-            !partialUri.matches(lines[end + 1]) || lines[end - 3] != "#EXT-X-DISCONTINUITY" ||
+            !isHexLower(lines[end + 1]) || lines[end - 3] != "#EXT-X-DISCONTINUITY" ||
             lines.subList(end - 3, end) != lines.subList(end + 2, lines.lastIndex))) return null
     val headers = mutableListOf("#EXTM3U")
-    val segments = mutableListOf<HlsSegment>()
+    val segments = ArrayList<HlsSegment>(maxOf(16, end / 2))
     val tags = mutableListOf<String>()
     var key: String? = null
     var implicitIv = false
@@ -59,22 +132,20 @@ internal fun parseHlsVod(playlist: String): HlsVod? {
     var extinf: String? = null
     var micros = 0L
     var total = 0L
-    for (line in lines.subList(1, end)) {
+    var sequence: Long? = null
+    for (i in 1 until end) {
+        val line = lines[i]
         when {
             line.startsWith("#EXT-X-KEY:") -> {
                 if (extinf != null) return null
-                val raw = line.substringAfter(':')
-                val attributes = keyAttribute.findAll(raw).toList()
-                if (attributes.joinToString(",") { it.value } != raw) return null
-                val values = attributes.associate { it.groupValues[1] to it.groupValues[2] }
-                if (values.size != attributes.size) return null
+                val values = parseHlsAttributes(line.substring(11)) ?: return null
                 val iv = values["IV"]
                 val valid = when (values["METHOD"]) {
-                    "NONE" -> values.keys == setOf("METHOD")
-                    "AES-128" -> values.keys.all { it in setOf("METHOD", "URI", "IV", "KEYFORMAT") } &&
+                    "NONE" -> values.size == 1 && "METHOD" in values
+                    "AES-128" -> values.keys.all { it == "METHOD" || it == "URI" || it == "IV" || it == "KEYFORMAT" } &&
                         values["URI"]?.let { it.startsWith('"') && it.endsWith('"') && it.length > 2 } == true &&
                         (values["KEYFORMAT"] == null || values["KEYFORMAT"] == "\"identity\"") &&
-                        (iv == null || explicitIv.matches(iv))
+                        (iv == null || isExplicitIv(iv))
                     else -> false
                 }
                 if (!valid) return null
@@ -83,11 +154,8 @@ internal fun parseHlsVod(playlist: String): HlsVod? {
             }
             line.startsWith("#EXT-X-MAP:") -> {
                 if (extinf != null || implicitIv) return null
-                val raw = line.substringAfter(':')
-                val parts = keyAttribute.findAll(raw).toList()
-                val attrs = parts.associate { it.groupValues[1] to it.groupValues[2] }
-                if (parts.joinToString(",") { it.value } != raw || attrs.size != parts.size ||
-                    attrs.keys.any { it != "URI" && it != "BYTERANGE" }) return null
+                val attrs = parseHlsAttributes(line.substring(11)) ?: return null
+                if (attrs.keys.any { it != "URI" && it != "BYTERANGE" }) return null
                 val uri = attrs["URI"] ?: return null
                 if (!quoted(uri) || uri.substring(1, uri.lastIndex).any(Char::isWhitespace)) return null
                 val mapRange = attrs["BYTERANGE"]
@@ -96,15 +164,17 @@ internal fun parseHlsVod(playlist: String): HlsVod? {
             }
             line.startsWith("#EXT-X-BYTERANGE:") -> {
                 if (range != null) return null
-                range = line.substringAfter(':')
+                range = line.substring(17)
             }
             line == "#EXT-X-DISCONTINUITY" -> {
                 if (discontinuity || extinf != null) return null
                 discontinuity = true
             }
             line.startsWith("#EXTINF:") -> {
-                if (extinf != null || !line.contains(',')) return null
-                val seconds = line.substringAfter(':').substringBefore(',').toDoubleOrNull() ?: return null
+                if (extinf != null) return null
+                val comma = line.indexOf(',', 8)
+                if (comma <= 8) return null
+                val seconds = line.substring(8, comma).toDoubleOrNull() ?: return null
                 if (!seconds.isFinite() || seconds <= 0 || seconds > 86400) return null
                 micros = (seconds * 1_000_000).roundToLong()
                 if (micros <= 0 || kotlin.math.abs(seconds * 1_000_000 - micros) > 0.000001 || total > Long.MAX_VALUE - micros - 500) return null
@@ -121,22 +191,31 @@ internal fun parseHlsVod(playlist: String): HlsVod? {
                 if (line.any { it.isWhitespace() }) return null
                 val previous = segments.lastOrNull()
                 val segmentRange = range?.let { byteRange(it, previous?.takeIf { it.uri == line }?.byteRange?.end) ?: return null }
-                segments.add(HlsSegment(line, duration, micros, discontinuity, key, implicitIv, tags.toList(), map, segmentRange))
+                segments.add(
+                    HlsSegment(
+                        line, duration, micros, discontinuity, key, implicitIv,
+                        if (tags.isEmpty()) emptyList() else tags.toList(), map, segmentRange,
+                    ),
+                )
                 range = null
                 extinf = null
                 discontinuity = false
-                tags.clear()
+                if (tags.isNotEmpty()) tags.clear()
             }
-            segments.isEmpty() && extinf == null && vodHeader.matches(line) -> headers.add(line)
+            segments.isEmpty() && extinf == null && isVodHeader(line) -> {
+                if (line.startsWith("#EXT-X-MEDIA-SEQUENCE:")) {
+                    if (sequence != null) return null
+                    sequence = line.substring(22).toLongOrNull() ?: return null
+                }
+                headers.add(line)
+            }
             else -> return null
         }
     }
     if (extinf != null || range != null || tags.isNotEmpty() || segments.isEmpty()) return null
-    val sequences = headers.filter { it.startsWith("#EXT-X-MEDIA-SEQUENCE:") }
-    if (sequences.size > 1) return null
-    val sequence = sequences.singleOrNull()?.substringAfter(':')?.let { it.toLongOrNull() ?: return null } ?: 0
-    if (sequence > MAX_SAFE_INTEGER - segments.size) return null
-    return HlsVod(headers, segments, discontinuity, sequence)
+    val resolvedSequence = sequence ?: 0L
+    if (resolvedSequence > MAX_SAFE_INTEGER - segments.size) return null
+    return HlsVod(headers, segments, discontinuity, resolvedSequence)
 }
 
 fun filterHlsAds(playlist: String, matches: (String) -> Boolean): HlsFilterResult? =
@@ -147,7 +226,7 @@ internal fun filterHlsVod(vod: HlsVod, matches: (String) -> Boolean): HlsFilterR
 
 internal fun rewriteHlsVod(vod: HlsVod, dropped: Set<Int>): HlsFilterResult? {
     if (dropped.isEmpty() || dropped.size == vod.segments.size) return null
-    val output = vod.headers.toMutableList()
+    val body = StringBuilder(vod.segments.size * 48)
     val removed = mutableListOf<MediaInterval>()
     var total = 0L
     var pendingDiscontinuity = false
@@ -155,12 +234,13 @@ internal fun rewriteHlsVod(vod: HlsVod, dropped: Set<Int>): HlsFilterResult? {
     var outputMap: HlsMap? = null
     fun emitKey(key: String?) {
         if (key == outputKey) return
-        output.add(key ?: "#EXT-X-KEY:METHOD=NONE")
+        body.append(key ?: "#EXT-X-KEY:METHOD=NONE").append('\n')
         outputKey = key
     }
     var kept = false
     var synthesizedIv = false
-    for ((index, segment) in vod.segments.withIndex()) {
+    for (index in 0 until vod.segments.size) {
+        val segment = vod.segments[index]
         pendingDiscontinuity = pendingDiscontinuity || segment.discontinuity
         val start = (total + 500) / 1000
         total += segment.micros
@@ -171,7 +251,7 @@ internal fun rewriteHlsVod(vod: HlsVod, dropped: Set<Int>): HlsFilterResult? {
             pendingDiscontinuity = true
             continue
         }
-        if (pendingDiscontinuity && kept) output.add("#EXT-X-DISCONTINUITY")
+        if (pendingDiscontinuity && kept) body.append("#EXT-X-DISCONTINUITY\n")
         val key = if (segment.implicitIv && removed.isNotEmpty()) {
             synthesizedIv = true
             segment.key + ",IV=0x" + (vod.sequence + index).toString(16).padStart(32, '0')
@@ -179,23 +259,34 @@ internal fun rewriteHlsVod(vod: HlsVod, dropped: Set<Int>): HlsFilterResult? {
         val map = segment.map
         if (map != null && map != outputMap) {
             emitKey(map.key)
-            output.add(map.tag)
+            body.append(map.tag).append('\n')
             outputMap = map
         }
         emitKey(key)
-        output.addAll(segment.tags.filterNot { it == "#EXT-X-CUE-IN" && index - 1 in dropped })
-        output.add(segment.extinf)
-        segment.byteRange?.let { output.add("#EXT-X-BYTERANGE:${it.length}@${it.offset}") }
-        output.add(segment.uri)
+        if (segment.tags.isNotEmpty()) {
+            val prevDropped = index - 1 in dropped
+            for (tag in segment.tags) {
+                if (!(tag == "#EXT-X-CUE-IN" && prevDropped)) body.append(tag).append('\n')
+            }
+        }
+        body.append(segment.extinf).append('\n')
+        segment.byteRange?.let { body.append("#EXT-X-BYTERANGE:").append(it.length).append('@').append(it.offset).append('\n') }
+        body.append(segment.uri).append('\n')
         kept = true
         pendingDiscontinuity = false
     }
-    if (synthesizedIv) {
-        val version = vod.headers.indexOfFirst { it.startsWith("#EXT-X-VERSION:") }
-        if (version < 0) output.add(1, "#EXT-X-VERSION:2")
-        else if ((output[version].substringAfter(':').toIntOrNull() ?: 2) < 2) output[version] = "#EXT-X-VERSION:2"
+    val headers = if (synthesizedIv) {
+        vod.headers.toMutableList().also { list ->
+            val version = list.indexOfFirst { it.startsWith("#EXT-X-VERSION:") }
+            if (version < 0) list.add(1, "#EXT-X-VERSION:2")
+            else if ((list[version].substringAfter(':').toIntOrNull() ?: 2) < 2) list[version] = "#EXT-X-VERSION:2"
+        }
+    } else vod.headers
+    if (vod.trailingDiscontinuity) body.append("#EXT-X-DISCONTINUITY\n")
+    body.append("#EXT-X-ENDLIST\n")
+    val playlist = buildString(body.length + headers.size * 32) {
+        for (header in headers) append(header).append('\n')
+        append(body)
     }
-    if (vod.trailingDiscontinuity) output.add("#EXT-X-DISCONTINUITY")
-    output.add("#EXT-X-ENDLIST")
-    return HlsFilterResult(output.joinToString("\n", postfix = "\n"), MediaTimeline(removed).ads)
+    return HlsFilterResult(playlist, mergeMediaIntervals(removed))
 }

@@ -13,6 +13,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import art.anjing.tigertv.ui.components.ActionButton
 import art.anjing.tigertv.ui.components.UiMetrics
@@ -38,6 +41,7 @@ fun SearchHistoryRow(
         ) {
             Text(
                 text = stringResource(R.string.history_title),
+                modifier = Modifier.semantics { heading() },
                 style = MaterialTheme.typography.titleLarge
             )
             ActionButton(onClick = onClear, height = UiMetrics.compactControlHeight, colors = androidx.tv.material3.ButtonDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent),
@@ -56,6 +60,7 @@ fun SearchHistoryRow(
                     verticalPadding = UiSpacing.xs,
                     onClick = { onSelect(item) },
                     onLongClick = { onRemove(item) },
+                    modifier = Modifier.semantics { onLongClick(label = "删除记录", action = null) },
                 ) {
                     Text(item, maxLines = 1)
                 }

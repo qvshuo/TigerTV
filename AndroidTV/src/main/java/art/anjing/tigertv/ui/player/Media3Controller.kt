@@ -1,32 +1,34 @@
 package art.anjing.tigertv.ui.player
 
-import art.anjing.tigertv.core.productDefaults
-
 import android.content.Context
-import android.net.Uri
-import androidx.core.net.toUri
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.media3.session.MediaSession
-import androidx.media3.common.MediaMetadata
-import androidx.media3.common.MediaItem
+import androidx.core.net.toUri
 import androidx.media3.common.C
-import androidx.media3.common.Player
+import androidx.media3.common.ForwardingPlayer
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import art.anjing.tigertv.core.USER_AGENT
-import art.anjing.tigertv.core.normalizeUrl
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.hls.HlsDataSourceFactory
 import androidx.media3.exoplayer.hls.HlsManifest
 import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaLoadData
+import androidx.media3.session.MediaSession
+import art.anjing.tigertv.core.USER_AGENT
+import art.anjing.tigertv.core.effectiveToVideoMs
+import art.anjing.tigertv.core.normalizeUrl
+import art.anjing.tigertv.core.productDefaults
+import art.anjing.tigertv.core.videoToEffectiveMs
 
 data class PlayerSnapshot(
     val positionMillis: Long = 0,
@@ -46,14 +48,17 @@ class Media3Controller(context: Context) {
 
     private val appContext = context.applicationContext
     @Volatile private var hlsSession: HlsPlaybackSession? = null
+    internal val removedIntervals get() = hlsSession?.removed.orEmpty()
     private var hlsPrefetch: HlsSegmentPrefetch? = null
     private val upstream = DefaultDataSource.Factory(appContext, OkHttpDataSource.Factory(PlaybackHttp.client).setUserAgent(USER_AGENT))
+    private val cachedMediaSourceFactory = DefaultMediaSourceFactory(MediaDiskCache.factory(appContext, upstream))
+    private val forwardBufferMs = productDefaults.forwardBufferSeconds * 1_000
     val player = ExoPlayer.Builder(appContext)
         .setLoadControl(
             DefaultLoadControl.Builder()
                 .setBufferDurationsMsForStreaming(
-                    100_000,
-                    100_000,
+                    forwardBufferMs,
+                    forwardBufferMs,
                     1_000,
                     2_000,
                 )
@@ -63,10 +68,33 @@ class Media3Controller(context: Context) {
         .setSeekForwardIncrementMs(10_000)
         .setMediaSourceFactory(DefaultMediaSourceFactory(upstream))
         .build()
-    private val mediaSession = MediaSession.Builder(appContext, player).setId(java.util.UUID.randomUUID().toString()).build()
-    val playbackTimeline: art.anjing.tigertv.core.MediaTimeline? get() = hlsSession?.timeline
+
+    private val sessionPlayer = object : ForwardingPlayer(player) {
+        override fun play() = this@Media3Controller.play()
+        override fun pause() = this@Media3Controller.pause()
+        override fun stop() {
+            savePosition(force = true)
+            super.stop()
+        }
+        override fun seekTo(positionMs: Long) = this@Media3Controller.seekTo(positionMs)
+        override fun seekTo(mediaItemIndex: Int, positionMs: Long) {
+            ended = false
+            super.seekTo(mediaItemIndex, positionMs)
+            savePosition(force = true)
+        }
+        override fun setPlayWhenReady(playWhenReady: Boolean) {
+            if (playWhenReady) play() else pause()
+        }
+    }
+    private val mediaSession = MediaSession.Builder(appContext, sessionPlayer)
+        .setId(java.util.UUID.randomUUID().toString())
+        .build()
 
     var snapshot by mutableStateOf(PlayerSnapshot())
+        private set
+    var livePositionMillis by mutableLongStateOf(0L)
+        private set
+    var liveBufferedMillis by mutableLongStateOf(0L)
         private set
     var hasVideoFrame by mutableStateOf(false)
         private set
@@ -74,18 +102,24 @@ class Media3Controller(context: Context) {
     private var inBackground = false
     private var pendingLoad: (() -> Unit)? = null
     private var listener: PlaybackListener? = null
-    private var onPosition: ((Long) -> Unit)? = null
+    private var onPosition: ((Long, Boolean) -> Unit)? = null
     private var lastSavedPosition: Long? = null
     private var didStart = false
     private var restoring = false
+    private var clampPrestartedPosition = false
     private var ended = false
     private var closed = false
 
-    fun load(url: String, positionMillis: Long, title: String, onStarted: () -> Unit, onPosition: (Long) -> Unit, onError: (String) -> Unit, filterAds: Boolean = productDefaults.filterAds, speed: Float = 1f) {
+    fun load(
+        url: String, positionMillis: Long, title: String,
+        onStarted: () -> Unit, onPosition: (Long) -> Unit, onError: (String) -> Unit,
+        filterAds: Boolean = productDefaults.filterAds, speed: Float = 1f, onEnded: () -> Unit = {},
+        onPositionForce: (Long, Boolean) -> Unit = { pos, _ -> onPosition(pos) },
+    ) {
         if (closed) return
         unload()
         if (inBackground) {
-            pendingLoad = { load(url, positionMillis, title, onStarted, onPosition, onError, filterAds, speed) }
+            pendingLoad = { load(url, positionMillis, title, onStarted, onPosition, onError, filterAds, speed, onEnded, onPositionForce) }
             return
         }
         val uri = normalizeUrl(url).toUri()
@@ -102,8 +136,9 @@ class Media3Controller(context: Context) {
         val currentSession = HlsPlaybackSession(uri, filterAds)
         player.setPlaybackSpeed(speed)
         hlsSession = currentSession
-        this.onPosition = onPosition
+        this.onPosition = onPositionForce
         restoring = true
+        clampPrestartedPosition = false
         listener = object : PlaybackListener {
             override fun onEvents(player: Player, events: Player.Events) { if (listener === this) refresh() }
 
@@ -111,7 +146,7 @@ class Media3Controller(context: Context) {
                 if (listener !== this || mediaLoadData.trackType == C.TRACK_TYPE_AUDIO) return
                 val manifest = player.currentManifest as? HlsManifest ?: return
                 val format = mediaLoadData.trackFormat ?: return
-                currentSession.selectVideoVariant(manifest.multivariantPlaylist, Uri.parse(manifest.mediaPlaylist.baseUri), format)
+                currentSession.selectVideoVariant(manifest.multivariantPlaylist, manifest.mediaPlaylist.baseUri.toUri(), format)
             }
 
             override fun onRenderedFirstFrame() {
@@ -120,38 +155,47 @@ class Media3Controller(context: Context) {
 
             override fun onPlaybackStateChanged(state: Int) {
                 if (listener !== this) return
-                if ((state == Player.STATE_READY || state == Player.STATE_ENDED) && restoring) {
+                if (state == Player.STATE_READY || state == Player.STATE_ENDED) {
                     val duration = player.duration
-                    if (mayFilter) {
-                        val effective = currentSession.timeline?.videoToEffective(positionMillis)?.timeMs ?: positionMillis
-                        if (effective > 0) player.seekTo(if (duration != C.TIME_UNSET && effective >= duration) 0 else effective)
-                    } else if (duration != C.TIME_UNSET && positionMillis >= duration) player.seekTo(0)
-                    restoring = false
+                    if (restoring) {
+                        if (mayFilter) {
+                            val effective = videoToEffectiveMs(currentSession.removed, positionMillis)
+                            if (effective > 0) player.seekTo(if (duration != C.TIME_UNSET && effective >= duration) 0 else effective)
+                        } else if (duration != C.TIME_UNSET && positionMillis >= duration) player.seekTo(0)
+                        restoring = false
+                    } else if (clampPrestartedPosition) {
+                        clampPrestartedPosition = false
+                        if (duration != C.TIME_UNSET && player.currentPosition >= duration) player.seekTo(0)
+                    }
                 }
                 if (state == Player.STATE_ENDED && didStart && !ended) {
                     ended = true
                     lastSavedPosition = 0
-                    onPosition(0)
+                    onEnded()
                 }
             }
+
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (listener !== this) return
                 if (isPlaying && !restoring && !didStart) {
                     didStart = true
                     onStarted()
-                } else if (!isPlaying) savePosition()
+                } else if (!isPlaying) savePosition(force = true)
             }
+
             override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
                 if (listener !== this) return
                 if (reason == Player.DISCONTINUITY_REASON_SEEK) {
                     hlsPrefetch?.cancelPending()
                     ended = false
-                    savePosition()
+                    savePosition(force = true)
                 }
             }
+
             override fun onPlayerError(error: PlaybackException) {
                 if (listener !== this) return
-                savePosition()
+                savePosition(force = true)
+                hlsPrefetch?.cancelPending()
                 onError(error.message ?: "播放失败")
             }
         }.also {
@@ -166,18 +210,21 @@ class Media3Controller(context: Context) {
                 !mayFilter -> positionMillis.coerceAtLeast(0)
                 cachedPlaylist != null -> {
                     restoring = false
-                    (cachedPlaylist.timeline?.videoToEffective(positionMillis)?.timeMs ?: positionMillis).coerceAtLeast(0)
+                    clampPrestartedPosition = true
+                    videoToEffectiveMs(cachedPlaylist.removed, positionMillis).coerceAtLeast(0)
                 }
                 else -> 0L
             }
             if (mayFilterHls(uri)) {
-                val prefetch = HlsSegmentPrefetch(upstream)
+                val prefetch = HlsSegmentPrefetch(upstream, MediaDiskCache::isCached)
                 hlsPrefetch = prefetch
                 val hlsFactory = HlsMediaSource.Factory(HlsDataSourceFactory { type ->
-                    if (type == C.DATA_TYPE_MEDIA) prefetch.source()
+                    if (type == C.DATA_TYPE_MEDIA) MediaDiskCache.wrap(appContext, prefetch.source())
                     else HlsAdDataSource(upstream.createDataSource(), currentSession)
                 }).setPlaylistParserFactory(prefetch)
                 player.setMediaSource(hlsFactory.createMediaSource(item), startPosition)
+            } else if (uri.scheme.equals("http", ignoreCase = true) || uri.scheme.equals("https", ignoreCase = true)) {
+                player.setMediaSource(cachedMediaSourceFactory.createMediaSource(item), startPosition)
             } else {
                 player.setMediaItem(item, startPosition)
             }
@@ -190,41 +237,67 @@ class Media3Controller(context: Context) {
 
     fun refresh() {
         if (closed) return
+        val position = player.currentPosition.coerceAtLeast(0)
         val duration = player.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: 0
+        val buffered = player.bufferedPosition.coerceAtLeast(0)
+        livePositionMillis = position
+        liveBufferedMillis = buffered
         snapshot = PlayerSnapshot(
-            positionMillis = player.currentPosition.coerceAtLeast(0), durationMillis = duration,
-            bufferedMillis = player.bufferedPosition.coerceAtLeast(0), playWhenReady = player.playWhenReady && !ended,
+            positionMillis = position, durationMillis = duration,
+            bufferedMillis = buffered, playWhenReady = player.playWhenReady && !ended,
             ready = player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_ENDED,
             buffering = player.playbackState == Player.STATE_BUFFERING || restoring,
             ended = ended, seekable = duration > 0 && player.isCurrentMediaItemSeekable,
             speed = player.playbackParameters.speed
         )
     }
+
+    fun refreshProgress() {
+        if (closed) return
+        val duration = player.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: 0
+        if (duration != snapshot.durationMillis) {
+            refresh()
+            return
+        }
+        livePositionMillis = player.currentPosition.coerceAtLeast(0)
+        liveBufferedMillis = player.bufferedPosition.coerceAtLeast(0)
+    }
+
     fun togglePlayback() {
         if (closed) return
         if (player.playWhenReady && !ended) pause() else {
-            if (ended) player.seekTo(0)
+            if (ended) {
+                ended = false
+                player.seekTo(0)
+            }
             play()
         }
         refresh()
     }
+
     fun seekTo(positionMillis: Long) {
         if (closed) return
-        if (snapshot.seekable) player.seekTo(positionMillis.coerceIn(0, (snapshot.durationMillis - 1_000).coerceAtLeast(0)))
+        if (snapshot.seekable) {
+            ended = false
+            player.seekTo(positionMillis.coerceIn(0, (snapshot.durationMillis - 1_000).coerceAtLeast(0)))
+        }
         refresh()
     }
+
     fun setSpeed(speed: Float) {
         if (closed) return
         player.setPlaybackSpeed(speed)
         refresh()
     }
+
     fun onBackground() {
         if (closed || inBackground) return
         inBackground = true
         resumeOnForeground = player.playWhenReady && !ended
-        savePosition()
+        savePosition(force = true)
         player.pause()
     }
+
     fun onForeground() {
         if (closed || !inBackground) return
         inBackground = false
@@ -243,28 +316,36 @@ class Media3Controller(context: Context) {
         return (100.0 * player.currentPosition / duration).toInt().coerceIn(0, 100)
     }
 
-    fun savePosition() {
+    fun savePosition(force: Boolean = false) {
         if (closed || !didStart || restoring || ended) return
-        val position = hlsSession?.timeline?.effectiveToVideo(player.currentPosition.coerceAtLeast(0)) ?: player.currentPosition.coerceAtLeast(0)
-        if (position == lastSavedPosition) return
+        val current = player.currentPosition.coerceAtLeast(0)
+        val position = hlsSession?.removed?.let { effectiveToVideoMs(it, current) } ?: current
+        if (!force && position == lastSavedPosition) return
         lastSavedPosition = position
-        onPosition?.invoke(position)
+        onPosition?.invoke(position, force)
     }
+
     fun play() {
         if (closed) return
+        if (ended) {
+            ended = false
+            player.seekTo(0)
+        }
         // Loads requested after ON_PAUSE retain playback intent until ON_RESUME.
         if (inBackground) resumeOnForeground = true else player.play()
     }
+
     fun pause() {
         if (closed) return
         resumeOnForeground = false
-        savePosition()
+        savePosition(force = true)
         player.pause()
     }
+
     fun unload() {
         if (closed) return
         pendingLoad = null
-        savePosition()
+        savePosition(force = true)
         listener?.let {
             player.removeListener(it)
             player.removeAnalyticsListener(it)
@@ -275,6 +356,7 @@ class Media3Controller(context: Context) {
         resumeOnForeground = false
         didStart = false
         restoring = false
+        clampPrestartedPosition = false
         ended = false
         player.stop()
         player.clearMediaItems()
@@ -282,11 +364,15 @@ class Media3Controller(context: Context) {
         hlsPrefetch = null
         hlsSession = null
         hasVideoFrame = false
+        livePositionMillis = 0L
+        liveBufferedMillis = 0L
         snapshot = PlayerSnapshot(speed = player.playbackParameters.speed)
     }
+
     fun close() {
         if (closed) return
         unload()
+        HlsSegmentPrefetch.clearWarmed()
         mediaSession.release()
         player.release()
         closed = true

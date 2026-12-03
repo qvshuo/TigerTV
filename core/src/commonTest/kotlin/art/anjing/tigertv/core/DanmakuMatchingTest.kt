@@ -2,32 +2,33 @@ package art.anjing.tigertv.core
 
 import kotlin.test.*
 class DanmakuMatchingTest {
+    private fun regularEpisode(label: String): Int? = episodeLabel(label)?.takeIf { it.part == null && it.variant == null }?.number
+
     @Test fun titleAndSeasonMustAgree() {
-        assertTrue(reasonableDanmakuTitle("嫁金钗", "嫁金钗(2026)【国产剧】from youku"))
-        assertTrue(reasonableDanmakuTitle("示例 第二季", "示例 S02(2026)【国产剧】"))
-        assertFalse(reasonableDanmakuTitle("示例", "示例第二季"))
-        assertFalse(reasonableDanmakuTitle("示例", "示例2"))
-        assertFalse(reasonableDanmakuTitle("示例(2020)", "示例(2026)"))
-        assertFalse(reasonableDanmakuTitle("示例", "示例前传"))
+        assertNotNull(danmakuTitleRank("嫁金钗", "嫁金钗(2026)【国产剧】from youku"))
+        assertNotNull(danmakuTitleRank("示例 第二季", "示例 S02(2026)【国产剧】"))
+        assertNull(danmakuTitleRank("示例", "示例第二季"))
+        assertNull(danmakuTitleRank("示例", "示例2"))
+        assertNull(danmakuTitleRank("示例(2020)", "示例(2026)"))
+        assertNull(danmakuTitleRank("示例", "示例前传"))
     }
     @Test fun ordinalsAreSemanticAndSpecialsStayManual() {
-        for ((label,n) in listOf("第02集" to 2,"第二十一集" to 21,"S02E03" to 3,"Episode 4" to 4,"05" to 5)) assertEquals(n, regularDanmakuEpisode(label), label)
-        for (label in listOf("番外1", "第2期加更", "SP01", "预告第1集", "2.5", "正片", "第1集花絮", "第3期上", "抢鲜版第3期", "第1期前采")) assertNull(regularDanmakuEpisode(label), label)
+        for ((label,n) in listOf("第02集" to 2,"第二十一集" to 21,"S02E03" to 3,"Episode 4" to 4,"05" to 5)) assertEquals(n, regularEpisode(label), label)
+        for (label in listOf("番外1", "第2期加更", "SP01", "预告第1集", "2.5", "正片", "第1集花絮", "第3期上", "抢鲜版第3期", "第1期前采")) assertNull(regularEpisode(label), label)
     }
     @Test fun duplicateOrUnknownMultiSeasonNumbersAreNotGuessed() {
         val first = DanmakuEpisode(1,"正片","2",1,"one")
         val second = DanmakuEpisode(2,"正片","2",2,"two")
-        assertEquals(second, matchingDanmakuEpisode(listOf(first, second), 2, 2))
+        assertEquals(second, matchingDanmakuEpisode(listOf(first, second), "2", 2))
         val namedSecond = second.copy(title = "S02E02", number = "3", season = 1)
-        assertEquals(namedSecond, matchingDanmakuEpisode(listOf(first, namedSecond), 2, 2))
-        assertNull(matchingDanmakuEpisode(listOf(first.copy(season=null),second.copy(season=null)),2,2))
-        assertNull(matchingDanmakuEpisode(listOf(first, first.copy(id=3)),2,1))
+        assertEquals(namedSecond, matchingDanmakuEpisode(listOf(first, namedSecond), "2", 2))
+        assertNull(matchingDanmakuEpisode(listOf(first.copy(season=null),second.copy(season=null)),"2",2))
+        assertNull(matchingDanmakuEpisode(listOf(first, first.copy(id=3)),"2",1))
         val explicitlyNumbered = first.copy(id = 4, title = "第2集")
-        assertEquals(explicitlyNumbered, matchingDanmakuEpisode(listOf(first, explicitlyNumbered), 2, 1))
-        assertNull(matchingDanmakuEpisode(listOf(first),null,1))
-        assertNull(matchingDanmakuEpisode(listOf(first.copy(title="Special 2")),2,1))
-        assertNull(matchingDanmakuEpisode(listOf(first.copy(title="第3集")),2,1))
-        assertNull(matchingDanmakuEpisode(listOf(first.copy(title="第2期上")),2,1))
+        assertEquals(explicitlyNumbered, matchingDanmakuEpisode(listOf(first, explicitlyNumbered), "2", 1))
+        assertNull(matchingDanmakuEpisode(listOf(first.copy(title="Special 2")),"2",1))
+        assertNull(matchingDanmakuEpisode(listOf(first.copy(title="第3集")),"2",1))
+        assertNull(matchingDanmakuEpisode(listOf(first.copy(title="第2期上")),"2",1))
     }
 
     @Test fun titleEvidenceTakesPriorityOverPlatformOrder() {
@@ -36,7 +37,7 @@ class DanmakuMatchingTest {
         assertNull(danmakuTitleRank("逐玉", "逐玉（2025）", "2026"))
         assertNull(danmakuTitleRank("后会友期", "后会友期【沉浸版】"))
         assertNull(danmakuTitleRank("示例", "抢鲜版【别名：示例】"))
-        assertTrue(reasonableDanmakuTitle("《示例》 S02", "Example 第二季（又名：示例）【1080P】"))
+        assertNotNull(danmakuTitleRank("《示例》 S02", "Example 第二季（又名：示例）【1080P】"))
         assertEquals("示例 S02", danmakuSearchKeyword("示例 S02（2026）【高清】"))
     }
 
@@ -52,7 +53,7 @@ class DanmakuMatchingTest {
         assertEquals(extra, matchingDanmakuEpisode(episodes, "第20261023期抢鲜版", null))
         assertNull(matchingDanmakuEpisode(episodes, "20261022 第3期", null))
         assertNull(matchingDanmakuEpisode(episodes, "第3期上", null))
-        assertEquals(2, regularDanmakuEpisode("Ｓ０１Ｅ０２"))
+        assertEquals(2, regularEpisode("Ｓ０１Ｅ０２"))
     }
 
     @Test fun datedSplitVarietyMatchesOnlyItsPart() {

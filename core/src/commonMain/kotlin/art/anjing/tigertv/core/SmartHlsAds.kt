@@ -5,15 +5,21 @@ import kotlinx.serialization.Transient
 import kotlinx.serialization.json.Json
 
 @Serializable
-private data class HlsHeuristics(
-    val common: CommonAdRules, val strategies: List<AdStrategy>,
+internal data class HlsHeuristics(
+    val audioCodecs: Set<String>,
+    val playlistTtlMs: Long,
+    val prefetchTimeoutMs: Long,
+    val warmSegmentTtlMs: Long,
+    val maxSegmentBytes: Int,
+    val common: CommonAdRules,
+    val strategies: List<AdStrategy>,
 )
 
 @Serializable
-private data class CommonAdRules(val minSeconds: Double, val maxSeconds: Double)
+internal data class CommonAdRules(val minSeconds: Double, val maxSeconds: Double)
 
 @Serializable
-private data class AdStrategy(
+internal data class AdStrategy(
     val id: String, val segmentPath: String, val durationsMicros: List<List<Long>> = emptyList(),
     val durationWindowsMicros: List<List<Long>> = emptyList(),
     val repeated: Boolean = false, val allowEnd: Boolean = false, val contentPath: String? = null,
@@ -25,31 +31,55 @@ private data class AdStrategy(
     fun contentSide(path: String): Boolean = contentPattern?.matches(path) ?: !segmentPattern.matches(path)
 }
 
-private val heuristics by lazy { Json.decodeFromString<HlsHeuristics>(hlsHeuristicsJson) }
+data class HlsPrefetchDefaults(
+    val playlistTtlMs: Long,
+    val prefetchTimeoutMs: Long,
+    val warmSegmentTtlMs: Long,
+    val maxSegmentBytes: Int,
+)
+
+val hlsPrefetchDefaults: HlsPrefetchDefaults by lazy {
+    hlsHeuristics.let {
+        HlsPrefetchDefaults(it.playlistTtlMs, it.prefetchTimeoutMs, it.warmSegmentTtlMs, it.maxSegmentBytes)
+    }
+}
+
+internal val hlsHeuristics by lazy { Json.decodeFromString<HlsHeuristics>(hlsHeuristicsJson) }
 private val uriAuthority = Regex("^(?:[A-Za-z][A-Za-z0-9+.-]*:)?//[^/]*")
 private fun uriPath(uri: String) = uri.substringBefore('?').substringBefore('#').replaceFirst(uriAuthority, "")
+
+internal fun normalizePathSegments(rawPath: String, keepTrailingSlash: Boolean = false): String {
+    if (!keepTrailingSlash && '.' !in rawPath && !rawPath.contains("%2e", ignoreCase = true)) return rawPath
+    val parts = rawPath.split('/')
+    val resolved = mutableListOf<String>()
+    for ((index, part) in parts.withIndex()) {
+        when (part.lowercase().replace("%2e", ".")) {
+            "." -> if (keepTrailingSlash && index == parts.lastIndex) resolved.add("")
+            ".." -> {
+                if (resolved.size > 1) resolved.removeAt(resolved.lastIndex)
+                if (keepTrailingSlash && index == parts.lastIndex) resolved.add("")
+            }
+            else -> resolved.add(part)
+        }
+    }
+    return resolved.joinToString("/")
+}
 
 private fun segmentPath(uri: String, baseDirectory: String): String {
     val path = uriPath(uri)
     val absolute = if (path.startsWith('/')) path else baseDirectory + path
-    val parts = mutableListOf<String>()
-    for (part in absolute.drop(1).split('/')) {
-        when (part) {
-            "." -> Unit
-            ".." -> if (parts.isNotEmpty()) parts.removeAt(parts.lastIndex)
-            else -> parts.add(part)
-        }
-    }
-    return "/" + parts.joinToString("/")
+    val normalized = normalizePathSegments(absolute)
+    return if (normalized.startsWith('/')) normalized else "/$normalized"
 }
 
 fun filterSmartHlsAds(playlist: String, playlistUrl: String = ""): HlsFilterResult? {
+    if ("#EXT-X-DISCONTINUITY" !in playlist) return null
     val vod = parseHlsVod(playlist) ?: return null
     return rewriteHlsVod(vod, smartAdIndices(vod, playlistUrl))
 }
 
 private fun smartAdIndices(vod: HlsVod, playlistUrl: String): Set<Int> {
-    val params = heuristics
+    val params = hlsHeuristics
     val segments = vod.segments
     val accepted = mutableSetOf<Int>()
     fun propose(start: Int, end: Int) {
@@ -59,33 +89,43 @@ private fun smartAdIndices(vod: HlsVod, playlistUrl: String): Set<Int> {
         accepted.addAll(start until end)
     }
 
-    val baseDirectory = uriPath(playlistUrl).substringBeforeLast('/', "") + "/"
-    val paths = segments.map { segmentPath(it.uri, baseDirectory) }
-    val spliceBoundaries = segments.indices.filter { segments[it].discontinuity } + segments.size
+    val boundaries = segments.indices.filter { segments[it].discontinuity && it > 0 } + segments.size
+    if (boundaries.size < 2) return accepted
+    val dir = uriPath(playlistUrl).substringBeforeLast('/', "")
+    val baseDirectory = if (dir.isEmpty()) "/" else if (dir.startsWith('/')) "$dir/" else "/$dir/"
+    val paths = arrayOfNulls<String>(segments.size)
+    fun path(index: Int): String = paths[index]
+        ?: segmentPath(segments[index].uri, baseDirectory).also { paths[index] = it }
+
     for (strategy in params.strategies) {
-        val hasInnerBoundary = strategy.innerDiscontinuityOffsets.isNotEmpty()
-        val candidates = spliceBoundaries.windowed(if (hasInnerBoundary) 3 else 2).mapNotNull { boundaries ->
-            val start = boundaries.first()
-            val end = boundaries.last()
-            if (hasInnerBoundary && boundaries[1] - start !in strategy.innerDiscontinuityOffsets) return@mapNotNull null
-            val group = segments.subList(start, end)
-            val matches = start > 0 && (end != segments.size || strategy.allowEnd) &&
-                (group.map { it.micros } in strategy.durationsMicros ||
-                    group.size == strategy.durationWindowsMicros.size && group.indices.all { index ->
-                        val (min, max) = strategy.durationWindowsMicros[index]
-                        group[index].micros in min..max
-                    }) &&
-                (start until end).all { !segments[it].encrypted && strategy.segmentPattern.matches(paths[it]) } &&
-                strategy.contentSide(paths[start - 1]) &&
-                (end == segments.size || strategy.contentSide(paths[end]))
-            if (matches) start to end else null
+        val step = if (strategy.innerDiscontinuityOffsets.isEmpty()) 1 else 2
+        val candidates = buildList {
+            for (index in 0 until boundaries.size - step) {
+                val start = boundaries[index]
+                val end = boundaries[index + step]
+                val count = end - start
+                if (end == segments.size && !strategy.allowEnd || step == 2 &&
+                    boundaries[index + 1] - start !in strategy.innerDiscontinuityOffsets) continue
+                val matchingDurations = strategy.durationsMicros.any { durations ->
+                    durations.size == count && durations.indices.all { segments[start + it].micros == durations[it] }
+                }
+                val windows = strategy.durationWindowsMicros
+                if (!matchingDurations && (windows.size != count || windows.indices.any {
+                    val (min, max) = windows[it]
+                    segments[start + it].micros !in min..max
+                })) continue
+                if (!strategy.contentSide(path(start - 1)) || end < segments.size && !strategy.contentSide(path(end))) continue
+                if ((start until end).all { !segments[it].encrypted && strategy.segmentPattern.matches(path(it)) }) {
+                    add(start to end)
+                }
+            }
         }
         if (strategy.requireAllDurations) {
             val found = candidates.map { (start, end) -> segments.subList(start, end).map { it.micros } }.toSet()
             if (!found.containsAll(strategy.durationsMicros)) continue
         }
         val matching = if (strategy.repeated) {
-            candidates.groupBy { (start, end) -> (start until end).map { paths[it] to segments[it].byteRange } }.values
+            candidates.groupBy { (start, end) -> (start until end).map { path(it) to segments[it].byteRange } }.values
                 .filter { it.size > 1 }.flatten()
         } else candidates
         for ((start, end) in matching) propose(start, end)

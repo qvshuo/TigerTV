@@ -9,6 +9,7 @@ data class SearchResponse(
     @SerialName("query") val keyword: String,
     val works: List<VideoWork>,
     @Transient val settledSites: Set<String> = emptySet(),
+    @Transient val failedSites: Int = 0,
 )
 
 @Serializable
@@ -20,10 +21,16 @@ data class SearchResult(
     @SerialName("vod_remarks") val vodRemarks: String = "",
     @SerialName("vod_pic") val vodPic: String = "",
     @SerialName("vod_year") val vodYear: String = "",
-    @SerialName("type_name") val typeName: String = ""
+    @SerialName("type_name") val typeName: String = "",
+    @SerialName("site_key") val siteKey: String? = null,
+    @SerialName("ambiguous_site_name") val ambiguousSiteName: Boolean = false,
 ) {
-    val coverKey: String get() = coverCacheKey(site, vodId)
+    val siteId: String = siteKey ?: site
+    val resourceId: ResourceId get() = ResourceId(siteId, vodId)
+    val coverKey: String = coverCacheKey(siteKey?.let { "site:$it" } ?: site, vodId)
 }
+
+data class ResourceId(val site: String, val vodId: Int)
 
 fun coverCacheKey(site: String, vodId: Int): String = "$site-$vodId"
 fun displaySourceName(site: String): String = site.replace("🎬", "").trim()
@@ -62,9 +69,12 @@ data class SourceConfig(
 data class SourceSite(
     val name: String,
     val api: String,
-    val detail: String? = null,
     val recommendation: SourceRecommendation? = null,
-)
+    @Transient val key: String? = null,
+    @Transient val ambiguousName: Boolean = false,
+) {
+    val id: String get() = key ?: name
+}
 
 @Serializable
 enum class SourceRecommendation(val code: String) {
@@ -78,21 +88,13 @@ enum class SourceRecommendation(val code: String) {
 data class VideoWork(
     val id: String, val title: String, val sources: List<SearchResult>,
     @SerialName("display_source") val displaySourceId: String,
-    @SerialName("last_played_site") val lastPlayedSite: String? = null,
-    @SerialName("recent_played_site") val recentPlayedSite: String? = null,
-    val playback: Map<String, PlaybackBookmark> = emptyMap(),
-    @SerialName("playback_positions") val playbackPositions: Map<String, Map<String, Map<String, Long>>> = emptyMap(),
-    val lastPlayedSourceKey: String? = null
 ) {
-    val displaySource: SearchResult get() = sources.first { it.coverKey == displaySourceId }
-    val orderedSources: List<SearchResult> get() = listOf(displaySource) + sources.filter { it.coverKey != displaySourceId }
-    fun bookmarkFor(source: SearchResult): PlaybackBookmark? = playback[source.coverKey]
-
-    fun positionFor(source: SearchResult, line: PlaybackSource, index: Int): Long {
-        val episode = line.episodes.getOrNull(index) ?: return 0
-        return playbackPositions[source.coverKey]?.get(line.id)?.get(episodePositionKey(episode.name, index))
-            ?: 0
-    }
+    val displaySource: SearchResult get() = sources.firstOrNull { it.coverKey == displaySourceId } ?: sources.first()
+    val orderedSources: List<SearchResult>
+        get() {
+            val first = displaySource
+            return listOf(first) + sources.filter { it.coverKey != first.coverKey }
+        }
 }
 
 @Serializable
@@ -122,20 +124,62 @@ internal fun foldWidth(text: String): String {
     }
 }
 
-private fun workIdentity(title: String, year: String, coverKey: String): String {
-    val normalizedTitle = title.filterNot { it.isWhitespace() }.lowercase()
-    val identity = if (normalizedTitle.isEmpty() || year.isEmpty()) listOf(kotlinx.serialization.json.JsonNull,
-        kotlinx.serialization.json.JsonPrimitive(coverKey))
-    else listOf(kotlinx.serialization.json.JsonPrimitive(normalizedTitle), kotlinx.serialization.json.JsonPrimitive(year))
-    return kotlinx.serialization.json.JsonArray(identity).toString()
+private fun isIdentityWhitespace(ch: Char): Boolean =
+    ch.isWhitespace() || ch == '\u00A0' || ch == '\uFEFF' || ch in '\u001C'..'\u001F'
+
+private fun appendJsonString(out: StringBuilder, value: String) {
+    out.append('"')
+    for (i in 0 until value.length) {
+        when (val c = value[i]) {
+            '"' -> out.append("\\\"")
+            '\\' -> out.append("\\\\")
+            '\b' -> out.append("\\b")
+            '\u000C' -> out.append("\\f")
+            '\n' -> out.append("\\n")
+            '\r' -> out.append("\\r")
+            '\t' -> out.append("\\t")
+            else -> if (c < ' ') {
+                out.append("\\u00")
+                out.append("0123456789abcdef"[c.code shr 4])
+                out.append("0123456789abcdef"[c.code and 15])
+            } else out.append(c)
+        }
+    }
+    out.append('"')
 }
+
+private fun workIdentity(title: String, year: String, coverKey: String): String {
+    val normalizedTitle = buildString(title.length) {
+        for (i in 0 until title.length) {
+            val ch = title[i]
+            if (!isIdentityWhitespace(ch)) append(ch.lowercaseChar())
+        }
+    }
+    if (normalizedTitle.isEmpty() || year.isEmpty()) {
+        return buildString(coverKey.length + 10) {
+            append("[null,")
+            appendJsonString(this, coverKey)
+            append(']')
+        }
+    }
+    return buildString(normalizedTitle.length + year.length + 7) {
+        append('[')
+        appendJsonString(this, normalizedTitle)
+        append(",\"")
+        append(year)
+        append("\"]")
+    }
+}
+
+private fun endsWithBracket(text: String): Boolean =
+    text.isNotEmpty() && text[text.lastIndex].let { it == ')' || it == '）' || it == '】' }
 
 fun workId(source: SearchResult): String {
     val title = foldWidth(source.vodName).trim()
-    val withoutAlias = taggedAlias.replace(title, "").ifBlank { title }
-    val rawYear = foldWidth(source.vodYear).trim().takeUnless { it == "0" }.orEmpty()
+    val withoutAlias = if (endsWithBracket(title)) taggedAlias.replace(title, "").trimEnd().ifBlank { title } else title
+    val rawYear = foldWidth(source.vodYear).trim()
     val year = yearWithUnit.matchEntire(rawYear)?.groupValues?.get(1).orEmpty()
-    val tagged = taggedYear.find(withoutAlias)
+    val tagged = if (endsWithBracket(withoutAlias)) taggedYear.find(withoutAlias) else null
     if (tagged != null && (year.isEmpty() || year == tagged.groupValues[1])) {
         val main = withoutAlias.substring(0, tagged.range.first).trimEnd()
         if (main.isNotEmpty()) return workIdentity(main, tagged.groupValues[1], source.coverKey)
@@ -143,8 +187,51 @@ fun workId(source: SearchResult): String {
     return workIdentity(withoutAlias, year, source.coverKey)
 }
 
-fun aggregateWorks(results: List<SearchResult>): List<VideoWork> = results.distinctBy { it.coverKey }.groupBy(::workId)
-    .map { (id, sources) -> VideoWork(id, sources.first().vodName, sources, sources.first().coverKey) }
+internal class WorkIndex(private val sourceOrder: Map<String, Int>) {
+    private class Group(val display: SearchResult) {
+        val sources = mutableListOf<SearchResult>()
+        var snapshot: VideoWork? = null
+    }
+
+    private val seen = mutableSetOf<ResourceId>()
+    private val groups = linkedMapOf<String, Group>()
+    private var published: List<VideoWork>? = null
+    val sourceCount get() = seen.size
+
+    fun addPage(page: List<SearchResult>) {
+        val hasOrder = sourceOrder.isNotEmpty()
+        for (result in page) {
+            if (!seen.add(result.resourceId)) continue
+            val group = groups.getOrPut(workId(result)) { Group(result) }
+            val list = group.sources
+            if (!hasOrder || list.isEmpty()) {
+                list.add(result)
+            } else {
+                val order = sourceOrder[result.siteId] ?: Int.MAX_VALUE
+                if (order >= (sourceOrder[list[list.lastIndex].siteId] ?: Int.MAX_VALUE)) {
+                    list.add(result)
+                } else {
+                    var lo = 0
+                    var hi = list.size
+                    while (lo < hi) {
+                        val mid = (lo + hi) ushr 1
+                        val midOrder = sourceOrder[list[mid].siteId] ?: Int.MAX_VALUE
+                        if (midOrder <= order) lo = mid + 1 else hi = mid
+                    }
+                    list.add(lo, result)
+                }
+            }
+            group.snapshot = null
+            published = null
+        }
+    }
+
+    fun snapshot(): List<VideoWork> = published ?: groups.map { (id, group) ->
+        group.snapshot ?: VideoWork(id, group.display.vodName, group.sources.toList(), group.display.coverKey).also {
+            group.snapshot = it
+        }
+    }.also { published = it }
+}
 
 @Serializable
 data class PlaybackBookmark(val line: String, val episode: String, val index: Int? = null)

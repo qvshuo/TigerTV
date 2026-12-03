@@ -17,14 +17,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
+import art.anjing.tigertv.ui.components.CardFocusScroll
 import androidx.compose.ui.platform.testTag
-import androidx.tv.material3.Icon
-import androidx.tv.material3.IconButton
-import androidx.tv.material3.IconButtonDefaults
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -55,11 +55,13 @@ import art.anjing.tigertv.ui.components.ErrorMessage
 import art.anjing.tigertv.ui.components.LoadingOverlay
 import art.anjing.tigertv.ui.components.ActionButton
 import art.anjing.tigertv.ui.components.ScreenTitle
+import art.anjing.tigertv.ui.components.SectionHeading
+import art.anjing.tigertv.ui.components.ToolbarAction
 import art.anjing.tigertv.ui.components.UiMetrics
 import art.anjing.tigertv.ui.components.UiSpacing
 import art.anjing.tigertv.ui.components.SelectionChip
-import art.anjing.tigertv.ui.components.SearchButton
 import art.anjing.tigertv.ui.components.TvTextInput
+import art.anjing.tigertv.ui.components.primaryActionColors
 import art.anjing.tigertv.R
 import art.anjing.tigertv.domain.RecentPlayback
 import art.anjing.tigertv.ui.requestFocusSafely
@@ -76,26 +78,17 @@ fun HomeScreen(viewModel: TigerTVViewModel, onSearch: () -> Unit, onSettings: ()
     val listState = rememberLazyListState()
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
     val active = lifecycle == Lifecycle.State.RESUMED && LocalWindowInfo.current.isWindowFocused
-    var returningFromSearch by rememberSaveable { mutableStateOf(false) }
-    var entryFocusPending by rememberSaveable { mutableStateOf(true) }
-    var returnCard by rememberSaveable { mutableStateOf<String?>(null) }
-    var returnRecent by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingFocus by rememberSaveable(stateSaver = PendingFocus.Saver) { mutableStateOf<PendingFocus>(PendingFocus.Header) }
 
-    LaunchedEffect(active) {
-        if (active) viewModel.refreshRecentPlayback()
-    }
     val recent = viewModel.recentPlayback
-    val desiredRecent = if (active) returnRecent else null
+    val desiredRecent = if (active) (pendingFocus as? PendingFocus.Recent)?.id else null
 
     LaunchedEffect(Unit) { viewModel.loadHotSearchCategories() }
-    LaunchedEffect(active) {
-        if (!active || returnCard != null || returnRecent != null) return@LaunchedEffect
-        if (entryFocusPending || returningFromSearch) {
-            if (listState.firstVisibleItemIndex != 0) listState.scrollToItem(0)
-            requestFocusSafely(searchFocus)
-            entryFocusPending = false
-            returningFromSearch = false
-        }
+    LaunchedEffect(active, pendingFocus) {
+        if (!active || pendingFocus != PendingFocus.Header) return@LaunchedEffect
+        if (listState.firstVisibleItemIndex != 0) listState.scrollToItem(0)
+        requestFocusSafely(searchFocus)
+        pendingFocus = PendingFocus.None
     }
     DisposableEffect(viewModel) {
         onDispose { viewModel.cancelHotSearchWarmup() }
@@ -103,8 +96,8 @@ fun HomeScreen(viewModel: TigerTVViewModel, onSearch: () -> Unit, onSettings: ()
     LaunchedEffect(viewModel.selectedHotCategory, viewModel.hotSearchRevision) {
         viewModel.loadHotSearches()
     }
-    val desiredCard = if (active && desiredRecent == null && viewModel.recentPlaybackLoaded && !viewModel.isLoadingHotSearches) {
-        returnCard
+    val desiredCard = if (active && viewModel.recentPlaybackLoaded && !viewModel.isLoadingHotSearches) {
+        (pendingFocus as? PendingFocus.HotCard)?.id
     } else null
     val hotItems = viewModel.hotSearches
     LaunchedEffect(desiredCard, hotItems, recent.isNotEmpty()) {
@@ -117,16 +110,14 @@ fun HomeScreen(viewModel: TigerTVViewModel, onSearch: () -> Unit, onSettings: ()
         } else {
             requestFocusSafely(contentFocus)
         }
-        returnCard = null
-        entryFocusPending = false
+        pendingFocus = PendingFocus.None
     }
 
+    CompositionLocalProvider(LocalBringIntoViewSpec provides CardFocusScroll) {
     LazyColumn(
         modifier = Modifier.fillMaxSize().onPreviewKeyEvent {
             if (it.type == KeyEventType.KeyDown && it.key in homeNavigationKeys) {
-                entryFocusPending = false
-                returnCard = null
-                returnRecent = null
+                pendingFocus = PendingFocus.None
             }
             false
         },
@@ -135,27 +126,22 @@ fun HomeScreen(viewModel: TigerTVViewModel, onSearch: () -> Unit, onSettings: ()
         verticalArrangement = Arrangement.spacedBy(UiMetrics.cardGap),
     ) {
         item("home-header") {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp),
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(UiSpacing.choiceColumn),
                 verticalAlignment = Alignment.CenterVertically) {
                 ScreenTitle(stringResource(R.string.app_name), Modifier.weight(1f))
-                IconButton(scale = IconButtonDefaults.scale(focusedScale = UiMetrics.focusedScale), onClick = { returningFromSearch = true; onSearch() },
-                    modifier = Modifier.size(UiMetrics.controlHeight).focusRequester(searchFocus).testTag("home-search")) {
-                    Icon(Icons.Rounded.Search, contentDescription = "搜索")
-                }
-                IconButton(scale = IconButtonDefaults.scale(focusedScale = UiMetrics.focusedScale), onClick = { entryFocusPending = false; onSettings() },
-                    modifier = Modifier.size(UiMetrics.controlHeight).testTag("home-settings")) {
-                    Icon(Icons.Rounded.Settings, contentDescription = "设置")
-                }
+                ToolbarAction(R.drawable.ic_search, "搜索", { pendingFocus = PendingFocus.Header; onSearch() },
+                    Modifier.focusRequester(searchFocus).testTag("home-search"))
+                ToolbarAction(R.drawable.ic_settings, "设置", { pendingFocus = PendingFocus.None; onSettings() },
+                    Modifier.testTag("home-settings"))
             }
         }
         if (recent.isNotEmpty()) {
             item("home-recent") {
                 Column {
                     RecentPlaybackRow(recent, viewModel::workCover, viewModel::rememberRecentCover, desiredRecent, onFocusRestored = {
-                        returnRecent = null
-                        entryFocusPending = false
+                        if (pendingFocus is PendingFocus.Recent) pendingFocus = PendingFocus.None
                     }) {
-                        returnRecent = it.workId
+                        pendingFocus = PendingFocus.Recent(it.workId)
                         onRecent(it)
                     }
                 }
@@ -164,7 +150,7 @@ fun HomeScreen(viewModel: TigerTVViewModel, onSearch: () -> Unit, onSettings: ()
         if (viewModel.hotSearchCategories.isNotEmpty()) {
             item("hot-categories") {
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(UiMetrics.cardGap)) {
-                    Text("热门推荐", style = MaterialTheme.typography.titleLarge)
+                    SectionHeading("热门推荐")
                     LazyRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(UiSpacing.choiceColumn),
                         contentPadding = PaddingValues(vertical = UiSpacing.xs)) {
                         items(viewModel.hotSearchCategories, key = { it.id }) { category ->
@@ -190,12 +176,41 @@ fun HomeScreen(viewModel: TigerTVViewModel, onSearch: () -> Unit, onSettings: ()
                 hotSearchRows(hotItems, desiredCard, cardFocus) { item ->
                     viewModel.onKeywordChange(item.title)
                     if (viewModel.search()) {
-                        returnCard = item.id
+                        pendingFocus = PendingFocus.HotCard(item.id)
                         onResults()
                     }
                 }
             }
         }
+    }
+    }
+}
+
+private sealed interface PendingFocus {
+    data object Header : PendingFocus
+    data object None : PendingFocus
+    data class HotCard(val id: String) : PendingFocus
+    data class Recent(val id: String) : PendingFocus
+
+    companion object {
+        val Saver: Saver<PendingFocus, List<String>> = Saver(
+            save = { focus ->
+                when (focus) {
+                    Header -> listOf("header")
+                    None -> listOf("none")
+                    is HotCard -> listOf("hot", focus.id)
+                    is Recent -> listOf("recent", focus.id)
+                }
+            },
+            restore = { saved ->
+                when (saved.firstOrNull()) {
+                    "none" -> None
+                    "hot" -> HotCard(saved.getOrElse(1) { "" })
+                    "recent" -> Recent(saved.getOrElse(1) { "" })
+                    else -> Header
+                }
+            }
+        )
     }
 }
 
@@ -215,11 +230,19 @@ internal fun SearchScreen(viewModel: TigerTVViewModel, onResults: () -> Unit) {
             horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             TvTextInput(viewModel.keyword, viewModel::onKeywordChange, ::search, focus, Modifier.weight(1f),
                 hint = stringResource(R.string.search_hint), focusedScale = 1f)
-            SearchButton(viewModel.isSearching, onClick = ::search)
+            ActionButton(
+                onClick = ::search,
+                enabled = !viewModel.isSearching,
+                colors = primaryActionColors(),
+                modifier = Modifier.semantics { stateDescription = if (viewModel.isSearching) "正在搜索…" else "" },
+                contentPadding = PaddingValues(horizontal = UiSpacing.md, vertical = 0.dp),
+            ) {
+                Text(stringResource(R.string.search_button), style = MaterialTheme.typography.titleMedium)
+            }
         }
         viewModel.configErrorMessage?.let { error ->
             Text(error, color = MaterialTheme.colorScheme.error)
-            ActionButton(onClick = viewModel::retryLoadConfig) { Text(stringResource(R.string.retry_load_config)) }
+            ActionButton(onClick = viewModel::retryLoadConfig) { Text(stringResource(R.string.retry)) }
         }
         if (viewModel.searchHistory.isNotEmpty()) {
             SearchHistoryRow(viewModel.searchHistory,

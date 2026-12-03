@@ -4,11 +4,12 @@ import re
 from subprocess import check_output
 
 root = Path(__file__).resolve().parents[1]
-files = check_output(["git", "ls-files", "-z"], cwd=root).decode().split("\0")
+files = check_output(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], cwd=root).decode().split("\0")
 domain = "core/src/commonMain/kotlin/art/anjing/tigertv/domain/"
 active = ("AndroidTV/", "core/", "cli/", "web/", ".github/workflows/")
 collections = {item["collection"] for item in loads((root / "shared/douban-categories.json").read_text())}
 defaults = loads((root / "shared/product-defaults.json").read_text())
+config_apis = {site["api"] for site in loads((root / "shared/LunaTV-config.json").read_text())["api_site"].values()}
 infrastructure = (
     "art.anjing.tigertv.core.", "io.ktor.", "kotlinx.coroutines.", "java.", "javax.",
     "android.", "androidx.", "okhttp3.", "kotlinx.io.",
@@ -24,6 +25,8 @@ for key, value in defaults.items():
         default_patterns[key] = re.compile(
             r'(?:\bsearchHistoryLimit\s*[:=]\s*\d+|\bMAX_SEARCH_HISTORY\s*=\s*\d+)'
         )
+    elif key in {"hlsPrefetchSegments", "hlsPrefetchConcurrency", "forwardBufferSeconds"}:
+        default_patterns[key] = re.compile(rf'\b{re.escape(key)}\s*[:=]\s*\d+')
 errors = []
 
 def is_test_file(path):
@@ -38,6 +41,8 @@ def is_test_file(path):
 
 for name in files:
     path = Path(name)
+    if not (root / path).is_file():
+        continue
     if not name.startswith(active) or path.suffix not in {".kt", ".kts", ".ts", ".svelte", ".mjs", ".yml", ".yaml"}:
         continue
     if is_test_file(path):
@@ -52,10 +57,8 @@ for name in files:
                 break
     if name.startswith("core/src/") and "art.anjing.tigertv.ui." in text:
         errors.append(f"{name}: Core depends on Android UI")
-    if name.startswith("web/src/") and "../server/" in text:
-        errors.append(f"{name}: browser code depends on Gateway")
-    if any(value in text for value in (":nativeBridge", "macOS/App", "art.anjing.tigertv.bridge")):
-        errors.append(f"{name}: active module references the macOS archive")
+    if name.startswith(("web/src/", "web/common/")) and "../server/" in text:
+        errors.append(f"{name}: browser/shared code depends on Gateway")
     if any(
         f'"{collection}"' in text or f"'{collection}'" in text for collection in collections
     ):
@@ -69,5 +72,19 @@ for name in files:
 snapshot = loads((root / "web/src/douban-snapshot.json").read_text())
 if set(snapshot["categories"]) != collections:
     errors.append("Web recommendation snapshot keys differ from the shared categories")
+
+dockerfile = (root / "web/Dockerfile").read_text()
+if "COPY shared/ /app/shared/" not in dockerfile:
+    errors.append("web/Dockerfile must copy shared/ into runtime stage")
+
+metadata_ts = (root / "web/server/metadata.ts").read_text()
+trusted_block = re.search(r"const trustedHttp =.*?(?=\nexport )", metadata_ts, re.DOTALL)
+if not trusted_block:
+    errors.append("web/server/metadata.ts trusted URL block missing")
+else:
+    for url in re.findall(r"https?://[^\s'\"`]+", trusted_block.group(0)):
+        if url not in config_apis:
+            errors.append(f"web/server/metadata.ts trusted URL missing from shared/LunaTV-config.json: {url}")
+
 if errors:
     raise SystemExit("\n".join(errors))

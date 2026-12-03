@@ -1,0 +1,12 @@
+<!-- Google Material Symbols Rounded, Apache-2.0.
+     Source: https://fonts.gstatic.com/s/i/short-term/release/materialsymbolsrounded/search/24px.xml
+     Path data unchanged; Compose supplies tint. See assets/material-symbols-LICENSE.txt. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="960"
+    android:viewportHeight="960">
+  <path
+      android:fillColor="@android:color/white"
+      android:pathData="M380,640Q271,640 195.5,564.5Q120,489 120,380Q120,271 195.5,195.5Q271,120 380,120Q489,120 564.5,195.5Q640,271 640,380Q640,424 626,464Q612,504 588,536L812,760Q823,771 823,788Q823,805 812,816Q801,827 784,827Q767,827 756,816L532,592Q500,616 460,628Q420,640 380,640ZM380,560Q455,560 507.5,507.5Q560,455 560,380Q560,305 507.5,252.5Q455,200 380,200Q305,200 252.5,252.5Q200,305 200,380Q200,455 252.5,507.5Q305,560 380,560Z"/>
+</vector>

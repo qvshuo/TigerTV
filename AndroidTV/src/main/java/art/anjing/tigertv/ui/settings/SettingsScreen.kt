@@ -11,6 +11,11 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.MaterialTheme
@@ -21,6 +26,8 @@ import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import art.anjing.tigertv.ui.components.ActionButton
 import art.anjing.tigertv.ui.components.ScreenTitle
+import art.anjing.tigertv.ui.components.SectionHeading
+import art.anjing.tigertv.ui.components.UiSpacing
 import art.anjing.tigertv.ui.components.UiMetrics
 import art.anjing.tigertv.ui.components.TvTextInput
 import art.anjing.tigertv.ui.player.DanmakuPreferences
@@ -34,12 +41,10 @@ internal fun SettingsScreen() {
     val context = LocalContext.current
     val keyboard = LocalSoftwareKeyboardController.current
     val scope = rememberCoroutineScope()
-    val preferences = remember(context) { DanmakuPreferences(context) }
+    val preferences = remember(context) { DanmakuPreferences.of(context) }
     val hasDefault = preferences.hasDefaultServer
-    val playback = remember { PlaybackPreferences(context) }
-    var autoNext by remember { mutableStateOf(playback.autoNext) }
-    var rememberSpeed by remember { mutableStateOf(playback.rememberSpeed) }
-    var filterAds by remember { mutableStateOf(playback.filterAds) }
+    val playback = remember(context) { PlaybackPreferences.of(context) }
+    val playbackSettings by playback.settings.collectAsState()
     var saved by remember { mutableStateOf(preferences.customServer) }
     var draft by remember { mutableStateOf(saved) }
     var savedNotice by remember { mutableStateOf("") }
@@ -52,31 +57,36 @@ internal fun SettingsScreen() {
     val playbackFocus = remember { FocusRequester() }
     val danmakuFocus = remember { FocusRequester() }
     val address = draft.trim().trimEnd('/')
-    val valid = address.isEmpty() || address.toHttpUrlOrNull()?.let { it.query == null && it.fragment == null } == true
-    LaunchedEffect(hasDefault) { requestFocusSafely(if (hasDefault) playbackFocus else danmakuFocus) }
+    val valid = address.isEmpty() || address.toHttpUrlOrNull()?.let {
+        it.username.isEmpty() && it.password.isEmpty() && it.query == null && it.fragment == null
+    } == true
+    val canSave = valid && address != saved.trimEnd('/')
+    fun saveServer() {
+        if (!canSave) return
+        keyboard?.hide()
+        preferences.customServer = address
+        saved = address
+        draft = address
+        savedNotice = if (address.isEmpty() && hasDefault) "已恢复默认" else "已保存"
+    }
+    LaunchedEffect(Unit) { requestFocusSafely(if (hasDefault) playbackFocus else danmakuFocus) }
 
     Surface(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = UiMetrics.pageHorizontalPadding, vertical = UiMetrics.pageVerticalPadding),
-            verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            verticalArrangement = Arrangement.spacedBy(UiSpacing.md)) {
             ScreenTitle("设置")
             Column(Modifier.widthIn(max = 840.dp).fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("播放", style = MaterialTheme.typography.titleLarge)
-                PlaybackSetting("自动连播", autoNext, Modifier.focusRequester(playbackFocus)) { autoNext = it; playback.autoNext = it }
-                PlaybackSetting("记忆倍速", rememberSpeed) { rememberSpeed = it; playback.rememberSpeed = it }
-                PlaybackSetting("去除广告", filterAds) { filterAds = it; playback.filterAds = it }
-                Text("弹幕", style = MaterialTheme.typography.titleLarge)
+                verticalArrangement = Arrangement.spacedBy(UiSpacing.choiceColumn)) {
+                SectionHeading("播放")
+                PlaybackSetting("自动连播", playbackSettings.autoNext, Modifier.focusRequester(playbackFocus)) { playback.autoNext = it }
+                PlaybackSetting("记忆倍速", playbackSettings.rememberSpeed) { playback.rememberSpeed = it }
+                PlaybackSetting("去除广告", playbackSettings.filterAds) { playback.filterAds = it }
+                SectionHeading("弹幕")
                 Text(if (hasDefault) "自定义服务地址" else "弹幕服务地址", style = MaterialTheme.typography.bodyMedium)
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    TvTextInput(draft, { draft = it; savedNotice = "" }, {}, danmakuFocus, Modifier.weight(1f).testTag("danmaku-server"),
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(UiSpacing.md)) {
+                    TvTextInput(draft, { draft = it; savedNotice = "" }, { keyboard?.hide() }, danmakuFocus, Modifier.weight(1f).testTag("danmaku-server"),
                         hint = "https://danmu.example.com", imeAction = ImeAction.Done, focusedScale = 1f)
-                    ActionButton(onClick = {
-                        keyboard?.hide()
-                        preferences.customServer = address
-                        saved = address
-                        draft = address
-                        savedNotice = if (address.isEmpty() && hasDefault) "已恢复默认" else "已保存"
-                    }, enabled = valid && address != saved.trimEnd('/'), modifier = Modifier.testTag("danmaku-save")) { Text("保存") }
+                    ActionButton(onClick = ::saveServer, enabled = canSave, modifier = Modifier.testTag("danmaku-save")) { Text("保存") }
                     if (hasDefault && saved.isNotEmpty()) {
                         ActionButton(onClick = {
                             keyboard?.hide()
@@ -107,7 +117,10 @@ internal fun SettingsScreen() {
 private fun PlaybackSetting(label: String, enabled: Boolean, modifier: Modifier = Modifier, onChange: (Boolean) -> Unit) {
     DenseListItem(
         selected = enabled,
-        modifier = modifier,
+        modifier = modifier.semantics {
+            role = Role.Switch
+            toggleableState = ToggleableState(enabled)
+        },
         scale = ListItemDefaults.scale(focusedScale = UiMetrics.quarterFocusScale),
         onClick = { onChange(!enabled) },
         headlineContent = { Text(label, style = MaterialTheme.typography.titleMedium) },

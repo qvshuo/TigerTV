@@ -7,7 +7,7 @@ import kotlin.test.*
 /** Opt-in integration test against the authorized development server. */
 class DanmakuLiveTest {
     @Test fun deployedServerReturnsRealEpisodesAndComments() = runBlocking {
-        val base = System.getenv("TIGERTV_DANMU_URL") ?: return@runBlocking
+        val base = System.getenv("DANMU_API_URL") ?: return@runBlocking
         val http = configureClient(HttpClient())
         try {
             val client = DanmakuClient(Network(http), base)

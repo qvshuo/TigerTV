@@ -70,7 +70,7 @@ class DetailChoiceTest {
         listOf("逐玉", "清空历史").forEach { title ->
             val layouts = mutableListOf<TextLayoutResult>()
             compose.onNodeWithText(title, useUnmergedTree = true)
-                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(layouts)) }
             assertFalse("Text was clipped: $title", layouts.single().hasVisualOverflow)
         }
     }
@@ -107,7 +107,7 @@ class DetailChoiceTest {
         fun checkContents(tag: String, withIcon: Boolean) {
             val label = compose.onNodeWithTag("$tag-label", useUnmergedTree = true)
             val layouts = mutableListOf<TextLayoutResult>()
-            label.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            label.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(layouts)) }
             val layout = layouts.single()
             assertFalse("Label is clipped", layout.hasVisualOverflow)
             val labelBounds = label.fetchSemanticsNode().boundsInRoot
@@ -122,7 +122,7 @@ class DetailChoiceTest {
         }
         listOf("retry-text", "retry-icon").forEach { tag ->
             checkContents(tag, withIcon = tag == "retry-icon")
-            compose.onNodeWithTag(tag).performSemanticsAction(SemanticsActions.RequestFocus) { it() }
+            compose.onNodeWithTag(tag).performSemanticsAction(SemanticsActions.RequestFocus) { assertTrue(it()) }
             compose.mainClock.advanceTimeBy(500)
             checkContents(tag, withIcon = tag == "retry-icon")
         }
@@ -153,7 +153,7 @@ class DetailChoiceTest {
                 val node = compose.onNodeWithText(title, useUnmergedTree = true)
                 node.assertIsDisplayed()
                 val layouts = mutableListOf<TextLayoutResult>()
-                node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+                node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(layouts)) }
                 val layout = layouts.single()
                 assertFalse("Text was clipped: $title", layout.hasVisualOverflow)
                 assertTrue("Text has no width: $title", layout.size.width > 0)
@@ -177,7 +177,7 @@ class DetailChoiceTest {
     }
 
     private fun activate(title: String) {
-        button(title).performSemanticsAction(SemanticsActions.RequestFocus) { it() }
+        button(title).performSemanticsAction(SemanticsActions.RequestFocus) { assertTrue(it()) }
         compose.waitForIdle()
         InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
         compose.waitForIdle()
