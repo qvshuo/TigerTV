@@ -7,10 +7,8 @@
     submitted,
     searchBusy,
     errorMessage,
-    failedSites,
     results,
     resultLimit = $bindable(16),
-    resultsHeading = $bindable<HTMLElement | undefined>(),
     cardMetadata,
     posterCandidates,
     onRememberPoster,
@@ -20,10 +18,8 @@
     submitted: string
     searchBusy: boolean
     errorMessage?: string
-    failedSites: number
     results: Work[]
     resultLimit: number
-    resultsHeading?: HTMLElement
     cardMetadata: (work: Work) => Source
     posterCandidates: (work: Work) => string[]
     onRememberPoster: (work: Work, url: string) => void
@@ -33,7 +29,7 @@
 </script>
 
 {#if submitted}
-  <h1 class="catalog-lead search-results-title" bind:this={resultsHeading} tabindex="-1">
+  <h1 class="catalog-lead search-results-title">
     <span>“{submitted}”的搜索结果</span>
     {#if searchBusy}<span class="spinner" role="status" aria-label="正在搜索"></span>{/if}
   </h1>
@@ -42,12 +38,8 @@
       <p role="status">{errorMessage}</p>
       <button class="quiet" onclick={onRetry}>重试</button>
     </div>
-  {:else if !searchBusy}
-    {#if !results.length}
-      <p class="muted status-note" role="status">未找到相关作品</p>
-    {:else if failedSites}
-      <p class="muted status-note" role="status">部分资源暂不可用</p>
-    {/if}
+  {:else if !searchBusy && !results.length}
+    <p class="muted status-note" role="status">未找到相关作品</p>
   {/if}
   <ul class="poster-grid">
     {#each results.slice(0, resultLimit) as work, index (work.id)}

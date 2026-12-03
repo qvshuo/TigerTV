@@ -69,7 +69,7 @@ internal fun SettingsScreen() {
         draft = address
         savedNotice = if (address.isEmpty() && hasDefault) "已恢复默认" else "已保存"
     }
-    LaunchedEffect(Unit) { requestFocusSafely(if (hasDefault) playbackFocus else danmakuFocus) }
+    LaunchedEffect(Unit) { requestFocusSafely(playbackFocus) }
 
     Surface(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = UiMetrics.pageHorizontalPadding, vertical = UiMetrics.pageVerticalPadding),
@@ -84,7 +84,7 @@ internal fun SettingsScreen() {
                 SectionHeading("弹幕")
                 Text(if (hasDefault) "自定义服务地址" else "弹幕服务地址", style = MaterialTheme.typography.bodyMedium)
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(UiSpacing.md)) {
-                    TvTextInput(draft, { draft = it; savedNotice = "" }, { keyboard?.hide() }, danmakuFocus, Modifier.weight(1f).testTag("danmaku-server"),
+                    TvTextInput(draft, { draft = it; savedNotice = "" }, { if (canSave) saveServer() else keyboard?.hide() }, danmakuFocus, Modifier.weight(1f).testTag("danmaku-server"),
                         hint = "https://danmu.example.com", imeAction = ImeAction.Done, focusedScale = 1f)
                     ActionButton(onClick = ::saveServer, enabled = canSave, modifier = Modifier.testTag("danmaku-save")) { Text("保存") }
                     if (hasDefault && saved.isNotEmpty()) {
@@ -101,12 +101,6 @@ internal fun SettingsScreen() {
                 if (address.isNotEmpty() && !valid) Text("请输入有效的弹幕服务地址", color = MaterialTheme.colorScheme.error)
                 else if (savedNotice.isNotEmpty()) {
                     Text(savedNotice, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                } else if (hasDefault) {
-                    Text(
-                        if (saved.isNotEmpty()) "当前使用自定义服务" else "当前使用默认服务",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                 }
             }
         }

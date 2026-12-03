@@ -32,15 +32,17 @@ fun MediaCard(onClick: () -> Unit, modifier: Modifier = Modifier, content: @Comp
 }
 
 @Composable
-fun MediaCardDetails(title: String, footer: String, information: @Composable () -> Unit) {
+fun MediaCardDetails(title: String, footer: String = "", information: @Composable () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(title, style = MaterialTheme.typography.titleMedium,
             maxLines = 2, overflow = TextOverflow.Ellipsis)
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             information()
-            Text(footer, style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (footer.isNotBlank()) {
+                Text(footer, style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         }
     }
 }

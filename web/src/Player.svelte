@@ -24,6 +24,7 @@
   let dialog = $state<HTMLDialogElement>()
   let episodeDialog = $state<HTMLDialogElement>()
   let danmakuTrigger = $state<HTMLButtonElement>()
+  let danmakuInput = $state<HTMLInputElement>()
   let retryButton = $state<HTMLButtonElement>()
 
   let danmakuPickerOpen = $state(false)
@@ -85,9 +86,9 @@
     action()
   }
   export function closeAttempt() { releaseAttempt?.() }
-  function showPicker(trigger: HTMLButtonElement, picker?: HTMLDialogElement) {
-    trigger.focus({ preventScroll: true })
-    picker?.showModal()
+  function showEpisodePicker() {
+    episodeDialog?.showModal()
+    episodeDialog?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'center' })
   }
   function shortcut(event: KeyboardEvent) {
     if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || document.querySelector(':modal, :popover-open')) return
@@ -200,9 +201,9 @@
     }
   })
 
-  function showDanmakuPicker(trigger: HTMLButtonElement) {
+  function showDanmakuPicker() {
     danmaku.restoreDanmakuChoice()
-    showPicker(trigger, dialog)
+    dialog?.showModal()
   }
 </script>
 
@@ -234,12 +235,12 @@
     <p class="muted">{[selection.episode || `第 ${selection.index + 1} 集`, displaySourceName(selection.source.site.name)].filter(Boolean).join(' · ')}</p>
   </div>
   <div class="player-actions">
-    <button class="quiet" onclick={event => showPicker(event.currentTarget, episodeDialog)} aria-haspopup="dialog">选集</button>
+    <button class="quiet" onclick={showEpisodePicker} aria-haspopup="dialog">选集</button>
     <label class="danmaku-toggle">
       <input type="checkbox" role="switch" checked={danmaku.enabled} onchange={event => danmaku.setDanmakuEnabled(event.currentTarget.checked)} />
       弹幕
     </label>
-    <button class="quiet" bind:this={danmakuTrigger} onclick={event => showDanmakuPicker(event.currentTarget)} aria-haspopup="dialog">选择弹幕</button>
+    <button class="quiet" bind:this={danmakuTrigger} onclick={showDanmakuPicker} aria-haspopup="dialog">选择弹幕</button>
   </div>
 </div>
 
@@ -251,8 +252,7 @@
   <ol class="episode-picker" role="list">
     {#each playbackEpisodes as item, index (index)}
       <li>
-        <!-- svelte-ignore a11y_autofocus (focus the current episode when the native dialog opens) -->
-        <button class="choice" autofocus={index === selection.index} aria-current={index === selection.index ? 'true' : undefined}
+        <button class="choice" aria-current={index === selection.index ? 'true' : undefined}
           onclick={() => {
             episodeDialog?.close()
             if (index !== selection.index) exit(() => onSelectEpisode(index))
@@ -271,9 +271,10 @@
   {#if danmakuServer}
     <form class="search-form" onsubmit={event => {
       event.preventDefault()
+      if (!danmaku.keyword.trim()) { danmakuInput?.focus(); return }
       danmaku.search()
     }}>
-      <input type="search" aria-label="弹幕作品名" enterkeyhint="search" bind:value={danmaku.keyword} required />
+      <input type="search" aria-label="弹幕作品名" enterkeyhint="search" bind:this={danmakuInput} bind:value={danmaku.keyword} />
       <button class="primary">搜索</button>
     </form>
     {#if danmaku.titles.length}

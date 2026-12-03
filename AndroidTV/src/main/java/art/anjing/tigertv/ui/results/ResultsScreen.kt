@@ -97,13 +97,6 @@ fun ResultsScreen(
             }
             Spacer(modifier = Modifier.height(UiSpacing.choiceColumn))
 
-            if (viewModel.hasPartialSearchResults) {
-                Text(
-                    "部分资源暂不可用",
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                )
-            }
             when {
                 viewModel.submittedKeyword.isEmpty() -> Unit
                 viewModel.isSearching && viewModel.works.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -227,7 +220,6 @@ private fun WorkCard(
         )
         art.anjing.tigertv.ui.components.MediaCardDetails(
             title = if (result.vodYear.isBlank() || result.vodYear == "0") result.vodName else "${result.vodName} (${result.vodYear})",
-            footer = result.vodTime
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)) {

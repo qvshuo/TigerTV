@@ -46,10 +46,10 @@ import art.anjing.tigertv.ui.components.UiSpacing
 import art.anjing.tigertv.ui.components.UiMetrics
 import art.anjing.tigertv.ui.components.ScreenTitle
 import art.anjing.tigertv.ui.components.SectionHeading
-import art.anjing.tigertv.ui.components.ToolbarAction
 import art.anjing.tigertv.ui.components.SelectionChip
 import art.anjing.tigertv.ui.components.ErrorMessage
 import art.anjing.tigertv.ui.components.ActionButton
+import art.anjing.tigertv.ui.components.primaryActionBorder
 import art.anjing.tigertv.ui.components.primaryActionColors
 import art.anjing.tigertv.ui.components.LoadingIndicator
 import art.anjing.tigertv.ui.components.LoadingOverlay
@@ -148,11 +148,7 @@ fun DetailScreen(viewModel: TigerTVViewModel, onBack: () -> Unit, onPlay: (Int) 
             }
             false
         }.padding(horizontal = UiMetrics.pageHorizontalPadding, vertical = UiMetrics.pageVerticalPadding)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(UiSpacing.md)) {
-                ScreenTitle(overviewDetail?.vodName.orEmpty().ifBlank { result?.vodName.orEmpty() }, Modifier.weight(1f))
-                ToolbarAction(R.drawable.ic_arrow_back, "返回", onBack)
-            }
+            ScreenTitle(overviewDetail?.vodName.orEmpty().ifBlank { result?.vodName.orEmpty() }, Modifier.fillMaxWidth())
             Spacer(Modifier.height(UiSpacing.choiceColumn))
             BoxWithConstraints(Modifier.weight(1f)) {
                 val viewportHeight = maxHeight
@@ -189,9 +185,6 @@ fun DetailScreen(viewModel: TigerTVViewModel, onBack: () -> Unit, onPlay: (Int) 
                         }
                         Column(verticalArrangement = Arrangement.spacedBy(UiSpacing.choiceRow)) {
                             SectionHeading("资源", Modifier.padding(top = UiSpacing.sm))
-                            if (viewModel.hasPendingSources) {
-                                Text("仍在搜索其他资源", style = MaterialTheme.typography.bodyMedium)
-                            }
                             for ((title, group) in listOf("推荐资源" to recommended, "其他资源" to other)) {
                                 if (group.isEmpty()) continue
                                 Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Normal)
@@ -305,6 +298,7 @@ private fun DetailOverview(result: SearchResult, detail: FetchResponse?, poster:
             ActionButton(onClick = onPlay, enabled = canPlay,
                 height = UiMetrics.compactControlHeight,
                 colors = primaryActionColors(),
+                border = primaryActionBorder(),
                 contentPadding = PaddingValues(horizontal = UiSpacing.lg, vertical = 0.dp),
                 modifier = Modifier.padding(vertical = UiSpacing.sm).focusRequester(playFocus).onPreviewKeyEvent {
                     if (onResources != null && it.key == Key.DirectionDown && it.type == KeyEventType.KeyDown) {
@@ -321,7 +315,8 @@ private fun DetailOverview(result: SearchResult, detail: FetchResponse?, poster:
             }
             if (!detail?.vodContent.isNullOrBlank()) {
                 Text(detail.vodContent, style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 4, overflow = TextOverflow.Ellipsis)
             }
         }
     }

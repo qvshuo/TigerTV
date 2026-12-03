@@ -96,7 +96,7 @@ class DanmakuRenderTest {
                 }
                 LaunchedEffect(state) {
                     state.configure("https://fixture.test")
-                    state.search("测试")
+                    state.search("测试", useSaved = false)
                 }
                 Box(Modifier.fillMaxSize()) {
                     AndroidView(factory = { PlayerView(it).apply { player = media.player } }, modifier = Modifier.fillMaxSize())
@@ -114,7 +114,7 @@ class DanmakuRenderTest {
                 compose.runOnIdle { media.hasVideoFrame && overlay(root)?.contentDescription == DanmakuPhase.Search.label }
             }
             response.complete(Unit)
-            compose.waitUntil(5_000) { compose.runOnIdle { overlay(root)?.contentDescription == "未找到本集弹幕" } }
+            compose.waitUntil(5_000) { compose.runOnIdle { overlay(root)?.contentDescription == "未找到匹配作品" } }
             compose.mainClock.advanceTimeBy(4_100)
             compose.waitUntil(5_000) { compose.runOnIdle { overlay(root)?.contentDescription == null } }
         } finally {

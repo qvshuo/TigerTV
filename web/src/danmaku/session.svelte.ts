@@ -59,9 +59,7 @@ export function danmakuSession(
     const controller = new AbortController()
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(danmakuRules.autoTimeoutMs)])
     request = { controller, mode: 'auto' }
-    void autoMatch(new DanmakuClient(server, signal, phase => {
-      if (!signal.aborted && owns(controller, session, server) && !activeDanmaku) setDanmakuStatus(danmakuLoading[phase])
-    }), title, session.source.year, session.episode, getDanmakuChoice(session, server),
+    void autoMatch(new DanmakuClient(server, signal), title, session.source.year, session.episode, getDanmakuChoice(session, server),
       (result, match) => {
         if (signal.aborted || !owns(controller, session, server)) return
         activeDanmaku = { match, track: result }
@@ -72,8 +70,7 @@ export function danmakuSession(
         if (!owns(controller, session, server) || signal.aborted) return
         titles = [...new Map([...titles, ...candidates].map(candidate => [candidate.id, candidate])).values()]
       })
-      .then(() => { if (owns(controller, session, server) && !activeDanmaku) setDanmakuStatus('未找到本集弹幕', true) })
-      .catch(() => { if (owns(controller, session, server) && !activeDanmaku) setDanmakuStatus('无法加载弹幕', true) })
+      .catch(() => {})
       .finally(() => {
         if (request?.controller === controller) request = undefined
       })

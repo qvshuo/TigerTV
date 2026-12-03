@@ -12,11 +12,9 @@
     selectedLine,
     detailBusy,
     detailError,
-    pendingSources,
     sourceGroups,
     resumeIndex,
     resumesPlayback,
-    detailHeading = $bindable<HTMLElement | undefined>(),
     cachedDetail,
     sourceState,
     onBack,
@@ -34,11 +32,9 @@
     selectedLine?: string
     detailBusy: boolean
     detailError: boolean
-    pendingSources: boolean
     sourceGroups: { title: string; sources: Source[] }[]
     resumeIndex: number
     resumesPlayback: boolean
-    detailHeading?: HTMLElement
     cachedDetail: (key: string) => Detail | undefined
     sourceState: (key: string) => 'loading' | 'failed' | undefined
     onBack: () => void
@@ -62,7 +58,7 @@
       <Poster title={source.title} candidates={[detailPoster, source.poster]} eager priority />
     {/key}
     <div class="work-summary">
-      <h1 bind:this={detailHeading} tabindex="-1">{detail?.source.title || source.title}</h1>
+      <h1>{detail?.source.title || source.title}</h1>
       {#if metadata}<p class="muted work-meta">{metadata}</p>{/if}
       {#if detail?.overview}<p class="synopsis">{detail.overview}</p>{/if}
       <button class="primary hero-play" disabled={detailBusy || !line} onclick={() => onPlay(playIndex)}>
@@ -72,7 +68,6 @@
   </div>
   <section class="detail-section" aria-labelledby="resources-heading">
     <h2 id="resources-heading">资源</h2>
-    {#if pendingSources}<p class="muted" role="status">仍在搜索其他资源</p>{/if}
     {#each sourceGroups as group (group.title)}
       {#if group.sources.length}
         <div class="source-group">

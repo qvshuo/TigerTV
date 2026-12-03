@@ -10,7 +10,7 @@
   --selected-fill: #3a3a43;
   --selected-line: #85858f;
   --hover: #303036;
-  --pressed: #494950;
+  --pressed: #35353d;
   --ink: #17171b;
   --radius-control: .5rem;
   --radius-card: .75rem;
@@ -44,7 +44,10 @@ img, svg { display: block; max-width: 100%; }
 button, a { touch-action: manipulation; }
 button:not(:disabled), select, input[type="checkbox"], input[type="range"] { cursor: pointer; }
 button:disabled { cursor: default; opacity: .5; }
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+:where(a, button, input, select, textarea, summary):focus-visible { outline: 1.5px solid var(--selected-line); outline-offset: 2px; }
+[tabindex="-1"]:focus, [tabindex="-1"]:focus-visible { outline: none; }
+:where(input:not([type="checkbox"], [type="range"])):focus,
+:where(input:not([type="checkbox"], [type="range"]), select):focus-visible { outline: none; border-color: var(--selected-line); }
 h1, h2, p, ul { margin: 0; }
 h1 { font-size: clamp(1.5rem, 3vw, 2.3rem); line-height: 1.2; font-weight: 720; }
 h2, .search-results-title { font-size: clamp(1.08rem, 2vw, 1.25rem); line-height: 1.35; font-weight: 670; }
@@ -54,8 +57,9 @@ h2, .search-results-title { font-size: clamp(1.08rem, 2vw, 1.25rem); line-height
 .site-nav { display: flex; align-items: center; gap: var(--space-1); }
 .brand { display: inline-flex; align-items: center; gap: .52rem; font-weight: 750; font-size: 1.03rem; }
 .brand img { border-radius: 23%; }
-.nav-link { display: inline-grid; place-items: center; inline-size: var(--target-size); block-size: var(--target-size); border-radius: var(--radius-control); color: var(--muted); }
-.nav-link[aria-current], .nav-link:active { color: var(--accent); background: var(--selected-fill); }
+.nav-link { display: inline-grid; place-items: center; inline-size: var(--target-size); block-size: var(--target-size); border-radius: var(--radius-control); color: var(--muted); transition: color 120ms, opacity 120ms; }
+.nav-link[aria-current] { color: var(--accent); }
+.nav-link:not(:disabled):active { opacity: .7; }
 .page { padding-block: clamp(1rem, 2vw, 1.75rem) 3rem; }
 .update-banner { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); margin-bottom: var(--space-4); }
 .search-panel {
@@ -70,11 +74,12 @@ h2, .search-results-title { font-size: clamp(1.08rem, 2vw, 1.25rem); line-height
 .history-section { min-height: 0; display: flex; flex-direction: column; margin-top: .85rem; }
 .history-section h2 { color: var(--muted); font-size: .875rem; font-weight: 500; }
 .history-section .section-heading { align-items: center; margin-bottom: .25rem; }
-.history-clear { min-height: var(--compact-control-height); padding-inline: .55rem; border-radius: var(--radius-control); color: var(--muted); font-size: var(--control-font); }
+.history-clear { min-height: var(--compact-control-height); padding-inline: .55rem; border-radius: var(--radius-control); color: var(--muted); font-size: var(--control-font); transition: color 120ms, opacity 120ms; }
+.history-clear:not(:disabled):active { opacity: .7; }
 .search-history { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: .2rem; list-style: none; }
 .search-history button {
   width: 100%; min-height: var(--compact-control-height); padding: .35rem .55rem; border-radius: var(--radius-control);
-  text-align: start; font-size: var(--control-font); overflow-wrap: anywhere;
+  text-align: start; font-size: var(--control-font); overflow-wrap: anywhere; transition: background-color 120ms;
 }
 .search-history button:focus-visible { outline-offset: -2px; }
 .source-grid {
@@ -101,6 +106,7 @@ input::placeholder { color: #a9a9a9; }
 .primary, .quiet, .choice {
   min-height: var(--control-height); display: inline-flex; align-items: center; justify-content: center;
   border-radius: var(--radius-control); padding: .35rem .7rem; font-size: var(--control-font); font-weight: 600;
+  transition: background-color 120ms, color 120ms, border-color 120ms;
 }
 .primary { background: var(--accent); color: var(--ink); }
 .quiet, .choice { background: var(--surface-raised); border: 1px solid transparent; }
@@ -109,13 +115,14 @@ input::placeholder { color: #a9a9a9; }
   color: var(--accent); background: var(--selected-fill); border-color: var(--selected-line);
 }
 .primary:active:not(:disabled) { background: #c9c9d0; }
-:where(.quiet, .choice, .nav-link, .history-clear, .search-history button, .picker-field li button):not(:disabled):active {
+:where(.quiet, .choice, .search-history button, .picker-field li button):not(:disabled):active {
   background: var(--pressed);
 }
 :is(.poster-card, .recent-card):active .poster { opacity: .8; }
 @media (hover: hover) and (pointer: fine) {
   .primary:hover:not(:disabled, :active) { background: #dcdce2; }
-  :where(.quiet, .choice, .nav-link, .history-clear, .search-history button, .picker-trigger, .picker-field li button):not(:disabled, :active):hover {
+  :where(.nav-link, .history-clear):not(:disabled):hover { color: var(--accent); }
+  :where(.quiet, .choice, .search-history button, .picker-trigger, .picker-field li button):not(:disabled, :active):hover {
     background: var(--hover);
   }
   :is(.poster-card, .recent-card):hover:not(:active) .poster { opacity: .92; }
@@ -223,7 +230,7 @@ dialog::backdrop { background: #000b; overflow: hidden; overscroll-behavior: con
   display: flex; align-items: center; justify-content: space-between; gap: var(--space-3);
   min-height: var(--control-height); padding: var(--space-2) var(--space-3); font-size: var(--control-font);
   border: 1px solid var(--line); border-radius: var(--radius-control); list-style: none; cursor: pointer;
-  overflow-wrap: anywhere;
+  overflow-wrap: anywhere; transition: background-color 120ms;
 }
 .picker-field svg { flex: none; color: var(--muted); }
 .picker-trigger[aria-expanded="true"], .picker-trigger:has(+ :popover-open) { background: var(--hover); }
@@ -236,7 +243,7 @@ dialog::backdrop { background: #000b; overflow: hidden; overscroll-behavior: con
 .picker-field ul:not([data-positioned]) { visibility: hidden; }
 .picker-field li button {
   width: 100%; min-height: var(--compact-control-height); padding: var(--space-2) var(--space-3); font-size: var(--control-font);
-  border-radius: var(--radius-control); text-align: start; overflow-wrap: anywhere;
+  border-radius: var(--radius-control); text-align: start; overflow-wrap: anywhere; transition: background-color 120ms;
 }
 .picker-field li button[aria-current="true"], .picker-field li button:focus-visible { background: var(--selected-fill); }
 .picker-field li button:focus-visible { outline-offset: -2px; }
@@ -253,6 +260,6 @@ dialog::backdrop { background: #000b; overflow: hidden; overscroll-behavior: con
 
 .recent-progress { display: block; width: 100%; height: .25rem; margin-top: var(--space-2); }
 @media (forced-colors: active) {
-  :focus-visible { outline-color: Highlight; }
+  :where(a, button, input, select, textarea, summary):focus-visible { outline: 2px solid Highlight; }
   .choice:is([aria-pressed="true"], [aria-current="true"]) { border-color: ButtonText; }
 }

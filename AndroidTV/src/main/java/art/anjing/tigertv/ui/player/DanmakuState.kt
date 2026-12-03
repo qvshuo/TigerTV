@@ -25,6 +25,7 @@ internal class DanmakuState(
     val track get() = activeChoice?.track
     val hasComments get() = track?.comments?.isNotEmpty() == true
     var loadingStep by mutableStateOf<DanmakuPhase?>(null); private set
+    val manualLoadingStep get() = loadingStep.takeIf { requestMode == RequestMode.Manual }
     val busy: Boolean get() = loadingStep != null
     var error by mutableStateOf<String?>(null); private set
     private var job: Job? = null
@@ -56,11 +57,11 @@ internal class DanmakuState(
         job = scope.launch {
             try { block() }
             catch (e: TimeoutCancellationException) {
-                if (ticket == generation && (!automatic || track == null)) error = message
+                if (ticket == generation && !automatic) error = message
             }
             catch (e: CancellationException) { throw e }
             catch (e: Exception) {
-                if (ticket == generation && (!automatic || track == null)) error = message
+                if (ticket == generation && !automatic) error = message
                 android.util.Log.w("TigerTVDanmaku", "request failed: ${e.javaClass.simpleName}")
             }
             finally { if (ticket == generation) { loadingStep = null; requestMode = null } }
@@ -108,7 +109,6 @@ internal class DanmakuState(
                 onTitles = { results -> titles = (titles + results).distinctBy { it.id } },
                 onMatch = { match -> activeChoice = match },
             )
-            if (track == null) error = "未找到本集弹幕"
         }
     }
 

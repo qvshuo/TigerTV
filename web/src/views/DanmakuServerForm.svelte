@@ -29,6 +29,7 @@
   const normalizedSaved = $derived(savedServer.trim().replace(/\/+$/, ''))
   const draftServer = $derived(server.trim().replace(/\/+$/, ''))
   const canSave = $derived(draftServer !== normalizedSaved)
+  const statusText = $derived(serverError || (savedAt ? savedNotice : ''))
 
   function apply(address: string) {
     onSave(address)
@@ -65,7 +66,7 @@
       bind:value={server}
       placeholder="https://danmu.example.com"
       aria-invalid={!!serverError}
-      aria-describedby={inPlayer ? 'player-server-status' : 'server-status'}
+      aria-describedby={statusText ? (inPlayer ? 'player-server-status' : 'server-status') : undefined}
       oninput={() => { savedAt = 0; serverError = '' }}
     />
     <button class="primary" disabled={!canSave}>保存</button>
@@ -73,7 +74,5 @@
       <button type="button" class="quiet" onclick={() => { apply(''); draft?.focus() }}>恢复默认</button>
     {/if}
   </div>
-  <p class="muted" role="status" id={inPlayer ? 'player-server-status' : 'server-status'}>
-    {serverError || (savedAt ? savedNotice : '') || (defaultDanmaku ? (normalizedSaved ? '当前使用自定义服务' : '当前使用默认服务') : '')}
-  </p>
+  <p class="muted" role="status" id={inPlayer ? 'player-server-status' : 'server-status'} hidden={!statusText}>{statusText}</p>
 </form>

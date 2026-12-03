@@ -28,6 +28,7 @@ import art.anjing.tigertv.ui.components.SelectionChip
 import art.anjing.tigertv.ui.components.TvTextInput
 import art.anjing.tigertv.ui.components.UiMetrics
 import art.anjing.tigertv.ui.components.UiSpacing
+import art.anjing.tigertv.ui.components.primaryActionBorder
 import art.anjing.tigertv.ui.components.primaryActionColors
 import art.anjing.tigertv.ui.requestFocusSafely
 import kotlinx.coroutines.delay
@@ -49,7 +50,7 @@ internal fun DanmakuPlayback(
         update = {
             it.bind(
                 controller.player, state.track, state.enabled,
-                loading = state.loadingStep.takeIf { showStatus },
+                loading = state.manualLoadingStep.takeIf { showStatus },
                 message = errorStatus.takeIf { showStatus && !expiredError },
             )
         },
@@ -96,6 +97,7 @@ internal fun DanmakuPlayback(
                                 ActionButton(onClick = ::match, enabled = keyword.isNotBlank(),
                                     height = UiMetrics.compactControlHeight,
                                     colors = primaryActionColors(),
+                                    border = primaryActionBorder(),
                                     modifier = Modifier.testTag("danmaku-search")) { Text("搜索") }
                             }
                         }

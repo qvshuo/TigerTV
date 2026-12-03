@@ -61,6 +61,7 @@ import art.anjing.tigertv.ui.components.UiMetrics
 import art.anjing.tigertv.ui.components.UiSpacing
 import art.anjing.tigertv.ui.components.SelectionChip
 import art.anjing.tigertv.ui.components.TvTextInput
+import art.anjing.tigertv.ui.components.primaryActionBorder
 import art.anjing.tigertv.ui.components.primaryActionColors
 import art.anjing.tigertv.R
 import art.anjing.tigertv.domain.RecentPlayback
@@ -78,12 +79,16 @@ fun HomeScreen(viewModel: TigerTVViewModel, onSearch: () -> Unit, onSettings: ()
     val listState = rememberLazyListState()
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
     val active = lifecycle == Lifecycle.State.RESUMED && LocalWindowInfo.current.isWindowFocused
-    var pendingFocus by rememberSaveable(stateSaver = PendingFocus.Saver) { mutableStateOf<PendingFocus>(PendingFocus.Header) }
+    var pendingFocus by rememberSaveable(stateSaver = PendingFocus.Saver) { mutableStateOf<PendingFocus>(PendingFocus.Initial) }
 
     val recent = viewModel.recentPlayback
     val desiredRecent = if (active) (pendingFocus as? PendingFocus.Recent)?.id else null
 
     LaunchedEffect(Unit) { viewModel.loadHotSearchCategories() }
+    LaunchedEffect(active, pendingFocus, viewModel.recentPlaybackLoaded, recent) {
+        if (!active || pendingFocus != PendingFocus.Initial || !viewModel.recentPlaybackLoaded) return@LaunchedEffect
+        pendingFocus = recent.firstOrNull()?.let { PendingFocus.Recent(it.workId) } ?: PendingFocus.Header
+    }
     LaunchedEffect(active, pendingFocus) {
         if (!active || pendingFocus != PendingFocus.Header) return@LaunchedEffect
         if (listState.firstVisibleItemIndex != 0) listState.scrollToItem(0)
@@ -187,6 +192,7 @@ fun HomeScreen(viewModel: TigerTVViewModel, onSearch: () -> Unit, onSettings: ()
 }
 
 private sealed interface PendingFocus {
+    data object Initial : PendingFocus
     data object Header : PendingFocus
     data object None : PendingFocus
     data class HotCard(val id: String) : PendingFocus
@@ -196,6 +202,7 @@ private sealed interface PendingFocus {
         val Saver: Saver<PendingFocus, List<String>> = Saver(
             save = { focus ->
                 when (focus) {
+                    Initial -> listOf("initial")
                     Header -> listOf("header")
                     None -> listOf("none")
                     is HotCard -> listOf("hot", focus.id)
@@ -204,10 +211,11 @@ private sealed interface PendingFocus {
             },
             restore = { saved ->
                 when (saved.firstOrNull()) {
+                    "header" -> Header
                     "none" -> None
                     "hot" -> HotCard(saved.getOrElse(1) { "" })
                     "recent" -> Recent(saved.getOrElse(1) { "" })
-                    else -> Header
+                    else -> Initial
                 }
             }
         )
@@ -234,6 +242,7 @@ internal fun SearchScreen(viewModel: TigerTVViewModel, onResults: () -> Unit) {
                 onClick = ::search,
                 enabled = !viewModel.isSearching,
                 colors = primaryActionColors(),
+                border = primaryActionBorder(),
                 modifier = Modifier.semantics { stateDescription = if (viewModel.isSearching) "正在搜索…" else "" },
                 contentPadding = PaddingValues(horizontal = UiSpacing.md, vertical = 0.dp),
             ) {

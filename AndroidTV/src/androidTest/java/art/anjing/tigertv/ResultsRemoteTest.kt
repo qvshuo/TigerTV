@@ -24,7 +24,6 @@ import java.util.concurrent.ConcurrentHashMap
 import java.io.File
 import org.junit.Rule
 import org.junit.Assert.assertTrue
-import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -148,7 +147,7 @@ class ResultsRemoteTest {
             remote(KeyEvent.KEYCODE_DPAD_RIGHT)
             compose.onNodeWithTag("home-settings").assertIsFocused()
             remote(KeyEvent.KEYCODE_DPAD_CENTER)
-            compose.onNodeWithTag("danmaku-server").assertIsFocused()
+            compose.onNodeWithText("自动连播").assertIsFocused()
             remote(KeyEvent.KEYCODE_BACK)
             compose.onNodeWithTag("home-settings").assertIsFocused()
 
@@ -157,15 +156,12 @@ class ResultsRemoteTest {
             val work = hasText("热门验收") and hasClickAction()
             compose.waitUntil(10_000) { compose.onAllNodes(work and isFocused()).fetchSemanticsNodes().isNotEmpty() }
             compose.waitUntil(10_000) { !model.isSearching }
-            val searchBounds = compose.onNodeWithContentDescription("搜索").fetchSemanticsNode().boundsInRoot
             remote(KeyEvent.KEYCODE_DPAD_CENTER)
             compose.waitUntil(10_000) {
                 compose.onAllNodes(hasText("播放 · 第一集") and isFocused()).fetchSemanticsNodes().isNotEmpty()
             }
-            assertEquals(searchBounds, compose.onNodeWithContentDescription("返回").fetchSemanticsNode().boundsInRoot)
-            remote(KeyEvent.KEYCODE_DPAD_UP)
-            compose.onNodeWithContentDescription("返回").assertIsFocused()
-            remote(KeyEvent.KEYCODE_DPAD_CENTER)
+            compose.onNodeWithContentDescription("返回").assertDoesNotExist()
+            remote(KeyEvent.KEYCODE_BACK)
             compose.waitUntil(10_000) { compose.onAllNodes(work and isFocused()).fetchSemanticsNodes().isNotEmpty() }
             remote(KeyEvent.KEYCODE_DPAD_CENTER)
             compose.waitUntil(10_000) {

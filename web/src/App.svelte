@@ -24,6 +24,7 @@
   let playbackSettingsDialog = $state<HTMLDialogElement>()
   let settingsDialogTrigger: HTMLElement | null = null
   let pendingFocus = $state<string>()
+  let keyboardMode = false
   let main = $state<HTMLElement>()
 
   const initialSettings = getSettings()
@@ -43,9 +44,9 @@
   let workPosters = $state.raw(read<Record<string, string>>('work-posters', {}))
 
   type SearchState =
-    | { kind: 'loading'; works: Work[]; settled: Set<string> }
-    | { kind: 'ready'; works: Work[]; settled: Set<string>; failed: number }
-    | { kind: 'failed'; works: Work[]; settled: Set<string>; message: string }
+    | { kind: 'loading'; works: Work[] }
+    | { kind: 'ready'; works: Work[] }
+    | { kind: 'failed'; works: Work[]; message: string }
   let searchVisit = $state.raw<SearchRoute>()
   let searchState = $state.raw<SearchState>()
   const submitted = $derived(searchVisit?.query ?? '')
@@ -70,8 +71,6 @@
   let detailSelection = 0
   let Player = $state<typeof PlayerComponent>()
   let playerLoadFailed = $state(false)
-  let detailHeading = $state<HTMLElement>()
-  let resultsHeading = $state<HTMLElement>()
   let searchInput = $state<HTMLInputElement>()
   let searchPanel = $state<HTMLElement>()
 
@@ -84,8 +83,6 @@
     { title: '推荐资源', sources: visibleWork?.sources.filter(item => item.site.recommendation) ?? [] },
     { title: '其他资源', sources: visibleWork?.sources.filter(item => !item.site.recommendation) ?? [] },
   ])
-  const pendingSources = $derived(!!activeDetail?.search && activeDetail.search.id === searchVisit?.id &&
-    searchState?.kind === 'loading' && configuredSites.some(site => !searchState?.settled.has(site.gateway ?? site.name)))
   const bookmark = $derived.by(() => {
     const saved = visibleWork ? recentById.get(visibleWork.id) : undefined
     const matched = saved && source && sameSource(source, saved.source) ? saved : undefined
@@ -112,11 +109,10 @@
     const target = focus ? document.getElementById(focus) : undefined
     if (target) {
       pendingFocus = undefined
-      target.focus({ preventScroll: true })
       target.scrollIntoView({ block: 'nearest' })
-    } else if (allowFallback) {
-      const fallback = page === 'detail' ? detailHeading : page === 'search' ? resultsHeading : main
-      fallback?.focus({ preventScroll: true })
+      if (keyboardMode) target.focus({ preventScroll: true })
+    } else if (allowFallback && keyboardMode) {
+      main?.focus({ preventScroll: true })
     }
   }
 
@@ -294,25 +290,24 @@
     searchRequest = request
     searchVisit = visit
     const works: Work[] = []
-    const settled = new Set<string>()
-    searchState = { kind: 'loading', works, settled }
+    searchState = { kind: 'loading', works }
     resultLimit = 16
     void refreshCatalog()
-    void search(visit.query, request.signal, (works, settled) => {
+    void search(visit.query, request.signal, works => {
       if (request.signal.aborted) return
-      searchState = { kind: 'loading', works, settled }
+      searchState = { kind: 'loading', works }
       if (route.id === visit.id && pendingFocus) void tick().then(() => focusAfterNavigation(visit.id))
     }).then(report => {
       if (request.signal.aborted) return
-      const { works, settled } = searchState!
+      const { works } = searchState!
       searchState = !works.length && report.failed === report.total
-        ? { kind: 'failed', works, settled, message: '资源暂不可用' }
-        : { kind: 'ready', works, settled, failed: report.failed }
+        ? { kind: 'failed', works, message: '资源暂不可用' }
+        : { kind: 'ready', works }
     }).catch(error => {
       if (request.signal.aborted) return
       console.info('搜索失败', error)
-      const { works, settled } = searchState!
-      searchState = { kind: 'failed', works, settled, message: '搜索失败' }
+      const { works } = searchState!
+      searchState = { kind: 'failed', works, message: '搜索失败' }
     })
   }
 
@@ -527,8 +522,9 @@
   }
 </script>
 
-<svelte:window onpopstate={restorePage} onkeydown={() => { pendingFocus = undefined }}
-  onpointerdown={() => { pendingFocus = undefined }} />
+<svelte:window onpopstate={restorePage}
+  onkeydown={event => { pendingFocus = undefined; if (!event.metaKey && !event.ctrlKey && !event.altKey) keyboardMode = true }}
+  onpointerdown={() => { pendingFocus = undefined; keyboardMode = false }} />
 <header class="site-header">
   <div class="shell header-inner">
     <a class="brand" href="./" aria-current={page === 'home' ? 'page' : undefined} onclick={event => { event.preventDefault(); show('home') }}>
@@ -552,7 +548,7 @@
     onbeforetoggle={event => { if (event.newState === 'open') query = '' }}>
     <form class="search-form" role="search" onsubmit={event => { event.preventDefault(); if (!searchBusy || query.trim() !== submitted) void runSearch() }}>
       <!-- svelte-ignore a11y_autofocus (native popover focuses only when opened) -->
-      <input type="search" bind:this={searchInput} bind:value={query} placeholder="搜索电影、剧集或综艺" aria-label="作品名称" enterkeyhint="search" autofocus required />
+      <input type="search" bind:this={searchInput} bind:value={query} placeholder="搜索电影、剧集或综艺" aria-label="作品名称" enterkeyhint="search" autofocus />
       <button class="primary" disabled={searchBusy && query.trim() === submitted}>搜索</button>
     </form>
     {#if matchingHistory.length}
@@ -597,10 +593,8 @@
       {submitted}
       {searchBusy}
       errorMessage={searchState?.kind === 'failed' ? searchState.message : undefined}
-      failedSites={searchState?.kind === 'ready' ? searchState.failed : 0}
       {results}
       bind:resultLimit
-      bind:resultsHeading
       {cardMetadata}
       {posterCandidates}
       onRememberPoster={rememberPoster}
@@ -617,11 +611,9 @@
       {selectedLine}
       {detailBusy}
       {detailError}
-      {pendingSources}
       {sourceGroups}
       {resumeIndex}
       {resumesPlayback}
-      bind:detailHeading
       cachedDetail={details.cached}
       sourceState={details.state}
       onBack={back}

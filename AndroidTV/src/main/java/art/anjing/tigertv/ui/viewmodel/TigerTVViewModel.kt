@@ -70,7 +70,6 @@ class TigerTVViewModel(
     val submittedKeyword get() = searchState?.query.orEmpty()
     val isSearching get() = searchState is SearchState.Loading
     val searchErrorMessage get() = if (searchState is SearchState.Failed) "搜索失败" else null
-    val hasPartialSearchResults get() = (searchState as? SearchState.Complete)?.response?.failedSites?.let { it > 0 } == true
     val works get() = when (val state = searchState) {
         is SearchState.Loading -> state.response?.works.orEmpty()
         is SearchState.Complete -> state.response.works
@@ -154,9 +153,6 @@ class TigerTVViewModel(
         get() = selectedWork?.sources.orEmpty()
     var configuredSites by mutableStateOf<List<SourceSite>>(emptyList())
         private set
-    val hasPendingSources get() = detailVisit?.recent == null && (searchState as? SearchState.Loading)?.let { pending ->
-        configuredSites.any { it.id !in pending.response?.settledSites.orEmpty() }
-    } == true
     val selectedPlaybackSourceIndex get() = (resourceDetail as? ResourceDetail.Ready)?.lineIndex ?: 0
     val episodes get() = fetchResponse?.playSources?.getOrNull(selectedPlaybackSourceIndex)?.episodes
         ?: emptyList()

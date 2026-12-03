@@ -296,8 +296,12 @@ private fun PlaybackTimeline(
             if (progress > 0f) {
                 drawRoundRect(activeColor, Offset(0f, trackTop), Size(size.width * progress, trackHeight), radius)
             }
+            val thumbCenter = Offset(size.width * progress, size.height / 2f)
+            if (focused) {
+                drawCircle(colors.primary.copy(alpha = 0.28f), radius = 12.dp.toPx(), center = thumbCenter)
+            }
             val thumbRadius = (if (focused) 8.dp else 6.dp).toPx()
-            drawCircle(thumbColor, radius = thumbRadius, center = Offset(size.width * progress, size.height / 2f))
+            drawCircle(thumbColor, radius = thumbRadius, center = thumbCenter)
         }
     }
 }
