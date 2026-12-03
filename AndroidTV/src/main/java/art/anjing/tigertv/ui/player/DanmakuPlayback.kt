@@ -50,7 +50,7 @@ internal fun DanmakuPlayback(
         update = {
             it.bind(
                 controller.player, state.track, state.enabled,
-                loading = state.manualLoadingStep.takeIf { showStatus },
+                loading = state.loadingStep.takeIf { showStatus },
                 message = errorStatus.takeIf { showStatus && !expiredError },
             )
         },
