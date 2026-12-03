@@ -33,6 +33,23 @@ export async function readBounded<T>(response: Response, limit: number, consume:
 }
 
 
+export function readBytes(response: Response, limit: number): Promise<Uint8Array<ArrayBuffer>> {
+  const chunks: Uint8Array[] = []
+  let totalBytes = 0
+  return readBounded(response, limit, bytes => {
+    chunks.push(bytes)
+    totalBytes += bytes.byteLength
+  }, () => {
+    const joined = new Uint8Array(totalBytes)
+    let offset = 0
+    for (const chunk of chunks) {
+      joined.set(chunk, offset)
+      offset += chunk.byteLength
+    }
+    return joined
+  })
+}
+
 export function readText(response: Response) {
   const decoder = new TextDecoder()
   let text = ''

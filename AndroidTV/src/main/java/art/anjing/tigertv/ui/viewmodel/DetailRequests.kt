@@ -28,9 +28,7 @@ internal class DetailRequests(
 
     fun cachedDetail(source: SearchResult): FetchResponse? {
         val entry = entries[source.resourceId] as? Entry.Ready ?: return null
-        if (entry.at.elapsedNow() < 5.minutes) return entry.detail
-        entries.remove(source.resourceId)
-        return null
+        return entry.detail.takeIf { entry.at.elapsedNow() < 5.minutes }
     }
 
     fun isDetailLoading(source: SearchResult): Boolean = entries[source.resourceId] is Entry.Loading
@@ -55,6 +53,10 @@ internal class DetailRequests(
             val outcome = fetch(source)
             ensureActive()
             if (outcome is Result.Success) {
+                entries.keys.toList().forEach { entryKey ->
+                    val expired = (entries[entryKey] as? Entry.Ready)?.at?.elapsedNow()?.let { it >= 5.minutes } == true
+                    if (expired) entries.remove(entryKey)
+                }
                 if (entries.size >= 64 && key !in entries) {
                     entries.entries.filter { it.value is Entry.Ready }
                         .maxByOrNull { (it.value as Entry.Ready).at.elapsedNow() }

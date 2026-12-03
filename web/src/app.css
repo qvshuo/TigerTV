@@ -51,7 +51,10 @@ button:disabled { cursor: default; opacity: .5; }
 h1, h2, p, ul { margin: 0; }
 h1 { font-size: clamp(1.5rem, 3vw, 2.3rem); line-height: 1.2; font-weight: 720; }
 h2, .search-results-title { font-size: clamp(1.08rem, 2vw, 1.25rem); line-height: 1.35; font-weight: 670; }
-.shell { width: min(100% - 2 * var(--page-gutter), var(--shell-width)); margin-inline: auto; }
+.shell {
+  width: min(100% - max(var(--page-gutter), env(safe-area-inset-left)) - max(var(--page-gutter), env(safe-area-inset-right)), var(--shell-width));
+  margin-inline: auto;
+}
 .site-header { border-bottom: 1px solid var(--line); background: var(--surface); }
 .header-inner { min-height: calc(var(--target-size) + var(--space-3)); display: flex; align-items: center; justify-content: space-between; gap: .4rem; }
 .site-nav { display: flex; align-items: center; gap: var(--space-1); }
@@ -146,7 +149,6 @@ input::placeholder { color: #a9a9a9; }
 .recent-card { width: 100%; height: 100%; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-card); text-align: left; padding: .38rem; display: grid; grid-template-columns: minmax(1.8rem, 3rem) minmax(0, 1fr); align-items: center; gap: .55rem; }
 .recent-card-meta { min-width: 0; }
 .hot-categories { margin-bottom: var(--space-3); }
-.retry-action { margin-top: var(--space-4); }
 .status-note { margin-bottom: var(--space-4); }
 .error-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-4); }
 .work-summary { min-width: 0; align-self: center; }
@@ -229,12 +231,12 @@ dialog::backdrop { background: #000b; overflow: hidden; overscroll-behavior: con
 .picker-trigger {
   display: flex; align-items: center; justify-content: space-between; gap: var(--space-3);
   min-height: var(--control-height); padding: var(--space-2) var(--space-3); font-size: var(--control-font);
-  border: 1px solid var(--line); border-radius: var(--radius-control); list-style: none; cursor: pointer;
+  border: 1px solid var(--line); border-radius: var(--radius-control); cursor: pointer;
   overflow-wrap: anywhere; transition: background-color 120ms;
 }
 .picker-field svg { flex: none; color: var(--muted); }
-.picker-trigger[aria-expanded="true"], .picker-trigger:has(+ :popover-open) { background: var(--hover); }
-.picker-trigger[aria-expanded="true"] svg, .picker-trigger:has(+ :popover-open) svg { transform: rotate(180deg); }
+.picker-trigger:has(+ :popover-open) { background: var(--hover); }
+.picker-trigger:has(+ :popover-open) svg { transform: rotate(180deg); }
 .picker-field ul {
   max-height: 14rem; overflow-y: auto; overscroll-behavior: contain; list-style: none;
   position: fixed; inset: auto; margin: 0; z-index: 1;

@@ -219,10 +219,9 @@ internal fun parseHlsVod(playlist: String): HlsVod? {
 }
 
 fun filterHlsAds(playlist: String, matches: (String) -> Boolean): HlsFilterResult? =
-    parseHlsVod(playlist)?.let { filterHlsVod(it, matches) }
-
-internal fun filterHlsVod(vod: HlsVod, matches: (String) -> Boolean): HlsFilterResult? =
-    rewriteHlsVod(vod, vod.segments.indices.filterTo(mutableSetOf()) { matches(vod.segments[it].uri) })
+    parseHlsVod(playlist)?.let { vod ->
+        rewriteHlsVod(vod, vod.segments.indices.filterTo(mutableSetOf()) { matches(vod.segments[it].uri) })
+    }
 
 internal fun rewriteHlsVod(vod: HlsVod, dropped: Set<Int>): HlsFilterResult? {
     if (dropped.isEmpty() || dropped.size == vod.segments.size) return null

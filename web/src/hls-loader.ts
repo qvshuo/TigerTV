@@ -2,11 +2,9 @@ import Hls, { type HlsConfig, type LoaderCallbacks, type LoaderConfiguration, ty
 import productDefaults from '../../shared/product-defaults.json' with { type: 'json' }
 import { filterPlaylist, type Interval } from './hls.ts'
 import {
-  cachedRemovedIntervals, getCachedPlaylist, hlsVideoVariants, joinPlaylistPrefetch,
-  playlistCache, playlistCacheKey, prefetchPlaylist, prefetchTimeoutMs, type PrefetchedPlaylist,
+  getCachedPlaylist, hlsVideoVariants, joinPlaylistPrefetch,
+  playlistCache, playlistCacheKey, prefetchTimeoutMs, type PrefetchedPlaylist,
 } from './hls-prefetch-playlist.ts'
-
-export { cachedRemovedIntervals, hlsVideoVariants, prefetchPlaylist, type PrefetchedPlaylist }
 
 export function rateAwareAbr(playbackRate: number) {
   const scale = Math.max(1, playbackRate)

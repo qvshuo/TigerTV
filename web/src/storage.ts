@@ -93,6 +93,15 @@ function trackGroupKey(key: string) {
 
 function evictOnQuota(excludeKey: string) {
   const store = currentStorage()
+  if (store) {
+    for (let i = 0; i < store.length; i++) {
+      const fullKey = store.key(i)
+      if (fullKey?.startsWith('tigertv:hot:all:')) {
+        try { store.removeItem(fullKey) } catch { }
+        return true
+      }
+    }
+  }
   const state = cacheFor(store)
   for (const group of ['position:', 'danmaku-episode:', 'danmaku-display:', 'danmaku-title:', 'bookmark:']) {
     const keys = groupKeys(group)
@@ -133,8 +142,11 @@ export function write(key: string, value: unknown) {
   try {
     store?.setItem(prefix + key, payload)
   } catch {
-    if (evictOnQuota(key)) {
-      try { store?.setItem(prefix + key, payload) } catch { }
+    while (evictOnQuota(key)) {
+      try {
+        store?.setItem(prefix + key, payload)
+        break
+      } catch { }
     }
   }
 }
@@ -220,10 +232,6 @@ const danmakuDisplayKey = (identity: ReturnType<typeof resource>, selection: Sel
 
 export function getSavedDanmakuEnabled(selection: Selection): boolean | undefined {
   return read<boolean | undefined>(danmakuDisplayKey(resource(selection.work.id, selection.source), selection), undefined)
-}
-
-export function getDanmakuEnabled(selection: Selection): boolean {
-  return getSavedDanmakuEnabled(selection) ?? productDefaults.danmakuEnabled
 }
 
 export function saveDanmakuEnabled(selection: Selection, enabled: boolean) {

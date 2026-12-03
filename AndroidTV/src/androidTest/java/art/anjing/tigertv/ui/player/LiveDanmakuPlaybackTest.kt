@@ -94,7 +94,7 @@ class LiveDanmakuPlaybackTest {
             }
             fun openMenu() {
                 openQuick()
-                compose.onNodeWithTag("danmaku-action-4").performSemanticsAction(SemanticsActions.RequestFocus) { assertTrue(it()) }
+                compose.onNodeWithTag("danmaku-action-1").performSemanticsAction(SemanticsActions.RequestFocus) { assertTrue(it()) }
                 InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
                 compose.waitUntil(5_000) { compose.onAllNodesWithTag("danmaku-options").fetchSemanticsNodes().isNotEmpty() }
             }

@@ -104,10 +104,11 @@ class CoverResolver internal constructor(
             deferred.cancel(e)
             throw e
         } catch (e: Exception) {
-            log(source.site, e)
             deferred.complete(null)
+            log(source.site, e)
             return null
         } finally {
+            if (!deferred.isCompleted) deferred.cancel()
             withContext(NonCancellable) {
                 mutex.withLock { if (inFlight[key] === deferred) inFlight.remove(key) }
             }

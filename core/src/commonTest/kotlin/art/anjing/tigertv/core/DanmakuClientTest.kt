@@ -32,8 +32,8 @@ class DanmakuClientTest {
             requests += request.url.encodedPath
             respond("""{"comments":[{"p":"1,1,0","m":"测试"}]}""")
         }))
+        val cache = DanmakuTrackCache(clock = { now })
         try {
-            val cache = DanmakuTrackCache(clock = { now })
             val network = Network(http)
             fun client(path: String) = DanmakuClient(network, "https://example.test/$path", cache)
             val first = client("a").comments(7)
@@ -43,6 +43,9 @@ class DanmakuClientTest {
             now = selectionRules.trackTtlMs
             assertNotSame(first, client("a").comments(7))
             assertEquals(listOf("/a/api/v2/comment/7", "/b/api/v2/comment/7", "/a/api/v2/comment/8", "/a/api/v2/comment/7"), requests)
-        } finally { http.close() }
+        } finally {
+            cache.close()
+            http.close()
+        }
     }
 }

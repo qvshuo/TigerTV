@@ -36,7 +36,7 @@ class HotSearchStore internal constructor(
         return slot.lock.withLock {
             val now = clock()
             val path = "$directory/hot-cards-v2-${collection.id}.json"
-            val cached = slot.cached?.takeIf { now - it.fetchedAtMillis in 0 until CoreService.DAY }
+            val cached = slot.cached
                 ?: cacheRead { storage.read(path)?.let { text -> wireJson.decodeFromString<HotSearchCache>(text) } }
                     ?.also { slot.cached = it }
             val age = cached?.let { now - it.fetchedAtMillis }

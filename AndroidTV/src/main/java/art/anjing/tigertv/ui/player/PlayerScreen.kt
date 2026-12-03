@@ -86,7 +86,7 @@ fun PlayerScreen(
     val workTitle = session?.title.orEmpty()
     val workYear = session?.year.orEmpty()
     val nextEpisode = session?.episodes?.getOrNull(session.index + 1)
-    val episodePreferences = remember(preferences, session?.copy(positionMillis = 0, attempt = 0)) {
+    val episodePreferences = remember(preferences, session?.workId, session?.sourceKey, session?.line, session?.episode, session?.index) {
         preferences.forEpisode(session)
     }
     val initialDanmakuEnabled = if (episodePreferences.hasSavedEnabled()) {
@@ -190,8 +190,7 @@ fun PlayerScreen(
                 PlayerFocusArea.Timeline -> requestFocusSafely(timelineFocus)
                 PlayerFocusArea.SpeedButton -> requestFocusSafely(speedFocus)
                 PlayerFocusArea.Danmaku -> requestFocusSafely(danmakuFocus)
-                PlayerFocusArea.Actions -> requestFocusSafely(playFocus)
-                PlayerFocusArea.Surface, PlayerFocusArea.Speed, PlayerFocusArea.DanmakuOption -> requestFocusSafely(surfaceFocus)
+                PlayerFocusArea.Actions, PlayerFocusArea.Surface, PlayerFocusArea.Speed, PlayerFocusArea.DanmakuOption -> requestFocusSafely(playFocus)
             }
         }
     }
@@ -238,12 +237,12 @@ fun PlayerScreen(
             val title = listOf(session.title, session.episode).filter { it.isNotBlank() }.joinToString(" · ")
             controller.load(url, session.positionMillis, title,
                 onStarted = { viewModel.playbackDidStart(session) },
-                onPosition = { viewModel.savePlaybackPosition(session, it, controller.playbackProgressPercent(it)) },
+                onPosition = { pos, force -> viewModel.savePlaybackPosition(session, pos, controller.playbackProgressPercent(pos), force = force) },
                 onError = { viewModel.playbackDidFail(session, it) },
-                onEnded = { viewModel.playbackDidEnd(session) },
                 filterAds = playbackSettings.filterAds,
                 speed = playbackPreferences.speed(session.workId),
-                onPositionForce = { pos, force -> viewModel.savePlaybackPosition(session, pos, controller.playbackProgressPercent(pos), force = force) })
+                onEnded = { viewModel.playbackDidEnd(session) },
+                onResumed = { viewModel.playbackDidResume(session) })
             controller.play()
         }
         onDispose { controller.unload() }
@@ -263,11 +262,7 @@ fun PlayerScreen(
             delay(5_000)
             controller.savePosition()
             if (preheated || !playbackSettings.autoNext || nextEpisode == null) continue
-            controller.refresh()
-            val current = controller.snapshot
-            if (!current.ended && current.durationMillis > 0 && current.durationMillis - current.positionMillis <= 30_000L &&
-                (current.bufferedMillis >= (current.durationMillis - 2_000L).coerceAtLeast(0L) ||
-                    current.bufferedMillis - current.positionMillis >= 15_000L)) {
+            if (controller.shouldPreheatNextEpisode()) {
                 preheated = true
                 val nextUri = normalizeUrl(nextEpisode.url).toUri()
                 if (mayFilterHls(nextUri)) launch {

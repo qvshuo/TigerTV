@@ -137,23 +137,22 @@ function vodPage(value: unknown) {
   return { rows: (page.list ?? []) as unknown[], pages: 'pagecount' in page ? integer(page.pagecount) : 1 }
 }
 
-const searchCache = new Map<string, { expires: number; works: Work[]; sites: Set<string>; sourceCount: number }>()
+const searchCache = new Map<string, { expires: number; works: Work[]; siteCount: number; sourceCount: number }>()
 const searchCacheTtl = 10 * 60_000
 
-export async function search(query: string, signal: AbortSignal, publish: (works: Work[], settled: Set<string>) => void) {
+export async function search(query: string, signal: AbortSignal, publish: (works: Work[]) => void) {
   signal.throwIfAborted()
   const now = Date.now()
   for (const [key, value] of searchCache) if (value.expires <= now) searchCache.delete(key)
   const cached = searchCache.get(query)
   if (cached) {
-    publish(cached.works, cached.sites)
-    return { failed: 0, total: cached.sites.size }
+    publish(cached.works)
+    return { failed: 0, total: cached.siteCount }
   }
   const config = await catalogSites()
   signal.throwIfAborted()
   const order = new Map<Site, number>(config.map((site, index) => [site, index]))
   const works = new Map<string, Work>()
-  const settled = new Set<string>()
   let snapshot: Work[] = []
   let sourceCount = 0
   let failures = 0
@@ -166,7 +165,7 @@ export async function search(query: string, signal: AbortSignal, publish: (works
     }
     if (!dirty || signal.aborted) return
     dirty = false
-    publish(snapshot, new Set(settled))
+    publish(snapshot)
   }
   const enqueuePublish = () => {
     dirty = true
@@ -210,10 +209,6 @@ export async function search(query: string, signal: AbortSignal, publish: (works
       failures++
       console.info('资源站搜索失败', site.name, error)
     }
-    if (!signal.aborted) {
-      settled.add(site.gateway)
-      enqueuePublish()
-    }
   }
   let next = 0
   try {
@@ -229,7 +224,7 @@ export async function search(query: string, signal: AbortSignal, publish: (works
   signal.throwIfAborted()
   if (!failures && sourceCount <= 10_000) {
     searchCache.delete(query)
-    searchCache.set(query, { expires: Date.now() + searchCacheTtl, works: snapshot, sites: settled, sourceCount })
+    searchCache.set(query, { expires: Date.now() + searchCacheTtl, works: snapshot, siteCount: config.length, sourceCount })
     while (searchCache.size > 5 || [...searchCache.values()].reduce((total, entry) => total + entry.sourceCount, 0) > 10_000) {
       searchCache.delete(searchCache.keys().next().value!)
     }

@@ -126,14 +126,17 @@ internal object HlsPlaylistCache {
         suspendCancellableCoroutine { continuation ->
             continuation.invokeOnCancellation { cancel() }
             enqueue(object : Callback {
-                override fun onFailure(call: Call, e: IOException) = continuation.resume(null)
+                override fun onFailure(call: Call, e: IOException) {
+                    if (continuation.isActive) continuation.resume(null)
+                }
 
                 override fun onResponse(call: Call, response: Response) {
-                    try {
-                        continuation.resume(response.use(parse))
+                    val parsed = try {
+                        response.use(parse)
                     } catch (_: Exception) {
-                        continuation.resume(null)
+                        null
                     }
+                    if (continuation.isActive) continuation.resume(parsed)
                 }
             })
         }
@@ -269,9 +272,8 @@ internal class HlsAdDataSource(
             delegated = true
             return upstream.open(dataSpec)
         }
-        val filterStart = SystemClock.elapsedRealtimeNanos()
         val original = collected.toByteArray()
-        val text = original.toString(Charsets.UTF_8)
+        val text = original.toString(Charsets.UTF_8).trimStart('\uFEFF', ' ', '\t', '\r', '\n')
         val master = text.lineSequence().any { it.startsWith("#EXT-X-STREAM-INF:") }
         if (master && playback.isMainOrAliased(dataSpec.uri)) {
             playback.registerVideoVariants(hlsVideoVariants(text, finalUri.toString()).mapKeys { it.key.toUri() })
@@ -280,7 +282,6 @@ internal class HlsAdDataSource(
             if (master) null else if (filter != null) filter(text)
             else filterSmartHlsAds(text, finalUri.toString())
         } catch (_: IllegalArgumentException) { null }
-        android.util.Log.d("TigerTVHls", "matched=${filtered != null} filterMs=${(SystemClock.elapsedRealtimeNanos() - filterStart) / 1_000_000.0}")
         if (!master) playback.updateRemoved(dataSpec.uri, filtered?.removed.orEmpty())
         bytes = filtered?.playlist?.toByteArray(Charsets.UTF_8) ?: original
         position = 0

@@ -19,7 +19,7 @@ class PlayerInputTest {
                     var error: String? = null
                     controller.load(url, 0, "fixture",
                         onStarted = { fail("Invalid input started playback") },
-                        onPosition = { fail("Invalid input wrote progress") },
+                        onPosition = { _, _ -> fail("Invalid input wrote progress") },
                         onError = { error = it })
                     assertNotNull("Expected playback error for $url", error)
                     assertEquals(0, controller.player.mediaItemCount)
@@ -29,7 +29,7 @@ class PlayerInputTest {
             }
             controller.load("https://fixture.test/video.mp4", 0, "closed",
                 onStarted = { fail("Closed player started playback") },
-                onPosition = { fail("Closed player wrote progress") },
+                onPosition = { _, _ -> fail("Closed player wrote progress") },
                 onError = { fail("Closed player accepted a load") })
         }
     }

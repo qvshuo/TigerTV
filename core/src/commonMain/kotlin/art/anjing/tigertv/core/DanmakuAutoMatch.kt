@@ -45,8 +45,8 @@ suspend fun DanmakuClient.autoMatch(
         var budget = selectionRules.requestBudget
         var lastError: Exception? = null
         var blocked = false
-        suspend fun takeBudget(allowWhenBlocked: Boolean = false): Boolean = stateLock.withLock {
-            if (budget <= 0 || (!allowWhenBlocked && blocked)) return@withLock false
+        suspend fun takeBudget(): Boolean = stateLock.withLock {
+            if (budget <= 0 || blocked) return@withLock false
             budget--
             true
         }
@@ -73,9 +73,8 @@ suspend fun DanmakuClient.autoMatch(
         suspend fun readTrack(id: Long): DanmakuTrack? =
             attempt { comments(id) }?.takeIf { it.comments.isNotEmpty() }
 
-        if (savedEpisode != null) {
+        if (savedEpisode != null && takeBudget()) {
             val (title, episode) = savedEpisode
-            takeBudget()
             onPhase(DanmakuPhase.Track)
             val track = readTrack(episode.id)
             if (track != null) {
@@ -108,12 +107,9 @@ suspend fun DanmakuClient.autoMatch(
                 .sortedWith(compareBy({ it.first }, { danmakuProbePriority(it.second.source) }))
             var best: DanmakuTrack? = null
             var bestPriority = Int.MAX_VALUE
-            var bestRank: Int? = null
             var index = 0
             while (index < candidates.size && canContinue()) {
                 val rank = candidates[index].first
-                val currentBestRank = stateLock.withLock { bestRank }
-                if (currentBestRank != null && rank > currentBestRank) break
                 var downloads = 0
                 val trackTasks = mutableListOf<Deferred<Unit>>()
                 while (downloads < 2 && canContinue() && candidates.getOrNull(index)?.first == rank) {
@@ -147,7 +143,6 @@ suspend fun DanmakuClient.autoMatch(
                                 if (shouldReplaceDanmaku(best, bestPriority, track, candidatePriority)) {
                                     best = track
                                     bestPriority = candidatePriority
-                                    bestRank = rank
                                     onMatch(candidate.withTrack(track))
                                 }
                             }

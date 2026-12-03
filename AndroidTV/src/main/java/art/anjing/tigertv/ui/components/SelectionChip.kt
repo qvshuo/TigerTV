@@ -35,13 +35,14 @@ internal fun SelectionChip(
         shape = SelectableSurfaceDefaults.shape(MaterialTheme.shapes.medium),
         colors = SelectableSurfaceDefaults.colors(
             containerColor = colors.surfaceVariant, contentColor = colors.onSurface,
-            selectedContainerColor = colors.inverseSurface, selectedContentColor = colors.inverseOnSurface,
+            selectedContainerColor = colors.primaryContainer, selectedContentColor = colors.onPrimaryContainer,
             focusedContainerColor = colors.surfaceVariant, focusedContentColor = colors.onSurface,
-            focusedSelectedContainerColor = colors.inverseSurface, focusedSelectedContentColor = colors.inverseOnSurface,
+            focusedSelectedContainerColor = colors.primaryContainer, focusedSelectedContentColor = colors.onPrimaryContainer,
         ),
         border = SelectableSurfaceDefaults.border(
+            selectedBorder = Border(BorderStroke(1.5.dp, colors.border)),
             focusedBorder = focusBorder,
-            focusedSelectedBorder = Border(BorderStroke(2.dp, colors.inverseOnSurface), inset = 2.dp),
+            focusedSelectedBorder = focusBorder,
         ),
         scale = SelectableSurfaceDefaults.scale(focusedScale = focusedScale),
     ) {

@@ -72,16 +72,14 @@ internal val realHlsFixture = buildString {
     appendLine("#EXT-X-ENDLIST")
 }
 
-internal val crossWorkHlsFixtures = List(4) {
-    buildString {
-        appendLine("#EXTM3U")
-        appendLine("#EXT-X-MEDIA-SEQUENCE:0")
-        seg("1", "before.ts")
-        appendLine("#EXT-X-DISCONTINUITY")
-        for (i in 0..7) seg("3", "/video/adjump/time/$i.ts")
-        seg("1.76", "/video/adjump/time/8.ts")
-        appendLine("#EXT-X-DISCONTINUITY")
-        seg("1", "after.ts")
-        appendLine("#EXT-X-ENDLIST")
-    }
+internal val crossWorkHlsFixture = buildString {
+    appendLine("#EXTM3U")
+    appendLine("#EXT-X-MEDIA-SEQUENCE:0")
+    seg("1", "before.ts")
+    appendLine("#EXT-X-DISCONTINUITY")
+    for (i in 0..7) seg("3", "/video/adjump/time/$i.ts")
+    seg("1.76", "/video/adjump/time/8.ts")
+    appendLine("#EXT-X-DISCONTINUITY")
+    seg("1", "after.ts")
+    appendLine("#EXT-X-ENDLIST")
 }

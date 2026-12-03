@@ -52,6 +52,8 @@ actual fun platformStorage(): Storage = object : Storage {
         val fd = mkstemp(template)
         check(fd >= 0) { "Cannot create temporary file for $path" }
         val temp = template.toKString()
+        var closed = false
+        var renamed = false
         try {
             val bytes = text.encodeToByteArray()
             bytes.usePinned { pinned ->
@@ -63,7 +65,13 @@ actual fun platformStorage(): Storage = object : Storage {
                     offset += count.toInt()
                 }
             }
+            closed = true
+            check(close(fd) == 0) { "Cannot close $path" }
             check(rename(temp, path) == 0) { "Cannot replace $path" }
-        } finally { close(fd); unlink(temp) }
+            renamed = true
+        } finally {
+            if (!closed) close(fd)
+            if (!renamed) unlink(temp)
+        }
     }
 }

@@ -8,8 +8,6 @@ import kotlinx.serialization.Transient
 data class SearchResponse(
     @SerialName("query") val keyword: String,
     val works: List<VideoWork>,
-    @Transient val settledSites: Set<String> = emptySet(),
-    @Transient val failedSites: Int = 0,
 )
 
 @Serializable
@@ -27,12 +25,11 @@ data class SearchResult(
 ) {
     val siteId: String = siteKey ?: site
     val resourceId: ResourceId get() = ResourceId(siteId, vodId)
-    val coverKey: String = coverCacheKey(siteKey?.let { "site:$it" } ?: site, vodId)
+    val coverKey: String = "${siteKey?.let { "site:$it" } ?: site}-$vodId"
 }
 
 data class ResourceId(val site: String, val vodId: Int)
 
-fun coverCacheKey(site: String, vodId: Int): String = "$site-$vodId"
 fun displaySourceName(site: String): String = site.replace("🎬", "").trim()
 fun isCatalogSource(name: String): Boolean = "🎬" in name && "🔞" !in name
 

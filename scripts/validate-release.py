@@ -52,11 +52,10 @@ def main():
     version = versions["tigertv"]
     if not re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", version):
         raise SystemExit("Release version must be MAJOR.MINOR.PATCH")
-    if os.environ.get("GITHUB_EVENT_NAME") != "workflow_dispatch":
-        return
-
     code = versions["androidVersionCode"]
     validate_version_code(code, 0)
+    if os.environ.get("GITHUB_EVENT_NAME") != "workflow_dispatch":
+        return
     tag = f"refs/tags/v{version}"
     remote = subprocess.run(["git", "ls-remote", "--exit-code", "--tags", "origin", tag],
                             capture_output=True, text=True, timeout=30)

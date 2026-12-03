@@ -1,5 +1,5 @@
 import heuristics from '../../shared/hls-heuristics.json' with { type: 'json' }
-import { dedupeRequest, joinRequest } from './lib/in-flight.ts'
+import { dedupeRequest, joinRequest } from '../common/in-flight.ts'
 import { LruCache } from './lib/lru-cache.ts'
 import { readText } from '../common/http.ts'
 import { filterPlaylist, type Interval } from './hls.ts'

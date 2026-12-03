@@ -92,7 +92,7 @@ class DetailChoiceTest {
                             Text("重试", Modifier.testTag("retry-text-label"))
                         }
                         ActionButton(onClick = {}, modifier = Modifier.widthIn(min = 144.dp).testTag("retry-icon")) {
-                            Icon(painterResource(R.drawable.player_refresh), contentDescription = null,
+                            Icon(painterResource(R.drawable.player_replay), contentDescription = null,
                                 modifier = Modifier.size(24.dp).testTag("retry-icon-image"))
                             Spacer(Modifier.width(8.dp))
                             Text("重试", Modifier.testTag("retry-icon-label"))

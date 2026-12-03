@@ -78,7 +78,7 @@ class Media3Controller(context: Context) {
         }
         override fun seekTo(positionMs: Long) = this@Media3Controller.seekTo(positionMs)
         override fun seekTo(mediaItemIndex: Int, positionMs: Long) {
-            ended = false
+            clearEnded()
             super.seekTo(mediaItemIndex, positionMs)
             savePosition(force = true)
         }
@@ -103,6 +103,7 @@ class Media3Controller(context: Context) {
     private var pendingLoad: (() -> Unit)? = null
     private var listener: PlaybackListener? = null
     private var onPosition: ((Long, Boolean) -> Unit)? = null
+    private var onResumed: (() -> Unit)? = null
     private var lastSavedPosition: Long? = null
     private var didStart = false
     private var restoring = false
@@ -110,16 +111,23 @@ class Media3Controller(context: Context) {
     private var ended = false
     private var closed = false
 
+    private fun clearEnded() {
+        if (ended) {
+            ended = false
+            onResumed?.invoke()
+        }
+    }
+
     fun load(
         url: String, positionMillis: Long, title: String,
-        onStarted: () -> Unit, onPosition: (Long) -> Unit, onError: (String) -> Unit,
+        onStarted: () -> Unit, onPosition: (Long, Boolean) -> Unit, onError: (String) -> Unit,
         filterAds: Boolean = productDefaults.filterAds, speed: Float = 1f, onEnded: () -> Unit = {},
-        onPositionForce: (Long, Boolean) -> Unit = { pos, _ -> onPosition(pos) },
+        onResumed: () -> Unit = {},
     ) {
         if (closed) return
         unload()
         if (inBackground) {
-            pendingLoad = { load(url, positionMillis, title, onStarted, onPosition, onError, filterAds, speed, onEnded, onPositionForce) }
+            pendingLoad = { load(url, positionMillis, title, onStarted, onPosition, onError, filterAds, speed, onEnded, onResumed) }
             return
         }
         val uri = normalizeUrl(url).toUri()
@@ -136,7 +144,8 @@ class Media3Controller(context: Context) {
         val currentSession = HlsPlaybackSession(uri, filterAds)
         player.setPlaybackSpeed(speed)
         hlsSession = currentSession
-        this.onPosition = onPositionForce
+        this.onPosition = onPosition
+        this.onResumed = onResumed
         restoring = true
         clampPrestartedPosition = false
         listener = object : PlaybackListener {
@@ -187,7 +196,7 @@ class Media3Controller(context: Context) {
                 if (listener !== this) return
                 if (reason == Player.DISCONTINUITY_REASON_SEEK) {
                     hlsPrefetch?.cancelPending()
-                    ended = false
+                    clearEnded()
                     savePosition(force = true)
                 }
             }
@@ -263,11 +272,20 @@ class Media3Controller(context: Context) {
         liveBufferedMillis = player.bufferedPosition.coerceAtLeast(0)
     }
 
+    fun shouldPreheatNextEpisode(): Boolean {
+        if (closed || ended) return false
+        val duration = player.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: return false
+        val position = player.currentPosition.coerceAtLeast(0)
+        val buffered = player.bufferedPosition.coerceAtLeast(0)
+        return duration - position <= 30_000L &&
+            (buffered >= (duration - 2_000L).coerceAtLeast(0L) || buffered - position >= 15_000L)
+    }
+
     fun togglePlayback() {
         if (closed) return
         if (player.playWhenReady && !ended) pause() else {
             if (ended) {
-                ended = false
+                clearEnded()
                 player.seekTo(0)
             }
             play()
@@ -278,7 +296,7 @@ class Media3Controller(context: Context) {
     fun seekTo(positionMillis: Long) {
         if (closed) return
         if (snapshot.seekable) {
-            ended = false
+            clearEnded()
             player.seekTo(positionMillis.coerceIn(0, (snapshot.durationMillis - 1_000).coerceAtLeast(0)))
         }
         refresh()
@@ -328,7 +346,7 @@ class Media3Controller(context: Context) {
     fun play() {
         if (closed) return
         if (ended) {
-            ended = false
+            clearEnded()
             player.seekTo(0)
         }
         // Loads requested after ON_PAUSE retain playback intent until ON_RESUME.
@@ -352,6 +370,7 @@ class Media3Controller(context: Context) {
         }
         listener = null
         onPosition = null
+        onResumed = null
         lastSavedPosition = null
         resumeOnForeground = false
         didStart = false

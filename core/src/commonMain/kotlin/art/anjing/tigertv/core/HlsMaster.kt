@@ -1,9 +1,5 @@
 package art.anjing.tigertv.core
 
-import io.ktor.http.URLBuilder
-import io.ktor.http.encodedPath
-import io.ktor.http.takeFrom
-
 private val masterAttribute = Regex("([A-Z0-9-]+)=(\"[^\"]*\"|[^,]+)")
 private fun masterAttributes(line: String) = masterAttribute.findAll(line.substringAfter(':'))
     .associate { it.groupValues[1] to it.groupValues[2].removeSurrounding("\"") }
@@ -16,13 +12,7 @@ fun hlsVideoVariants(playlist: String, baseUrl: String): Map<String, Boolean> {
         it.startsWith("#EXTINF:") || it.startsWith("#EXT-X-DEFINE:") || it.startsWith("#EXT-X-SESSION-KEY:")
     }) return emptyMap()
     fun resolve(uri: String): String? = uri.takeIf { it.isNotBlank() && !it.startsWith('#') && it.none(Char::isWhitespace) }
-        ?.let { value -> runCatching {
-            URLBuilder(normalizeUrl(baseUrl)).apply {
-                takeFrom(normalizeUrl(value))
-                // Media3 and browsers resolve dot segments before loading the child URI.
-                encodedPath = normalizePathSegments(encodedPath, keepTrailingSlash = true)
-            }.buildString()
-        }.getOrNull() }
+        ?.let { value -> runCatching { resolveUrl(baseUrl, value) }.getOrNull() }
     val audio = lines.filter { it.startsWith("#EXT-X-MEDIA:") }.map(::masterAttributes)
         .filter { it["TYPE"] == "AUDIO" && "URI" in it }
     val audioUrls = audio.mapNotNull { it["URI"]?.let(::resolve) }.toSet()

@@ -88,7 +88,7 @@ class HlsAdFilterTest {
     }
     @Test fun unverifiedRepeatedGroupsAndAdPathsAreKept() {
         assertNull(filterSmartHlsAds(realHlsFixture))
-        for (fixture in crossWorkHlsFixtures) assertNull(filterSmartHlsAds(fixture))
+        assertNull(filterSmartHlsAds(crossWorkHlsFixture))
     }
 
     @Test fun fractionalDurationsRoundCumulativeTimeline() {

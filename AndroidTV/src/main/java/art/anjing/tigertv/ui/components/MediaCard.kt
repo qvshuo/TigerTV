@@ -35,7 +35,7 @@ fun MediaCard(onClick: () -> Unit, modifier: Modifier = Modifier, content: @Comp
 fun MediaCardDetails(title: String, footer: String = "", information: @Composable () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(title, style = MaterialTheme.typography.titleMedium,
-            maxLines = 2, overflow = TextOverflow.Ellipsis)
+            minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis)
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             information()
             if (footer.isNotBlank()) {

@@ -36,6 +36,8 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.first
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -110,7 +112,10 @@ fun HomeScreen(viewModel: TigerTVViewModel, onSearch: () -> Unit, onSettings: ()
         val index = hotItems.indexOfFirst { it.id == desiredCard }
         if (index >= 0) {
             val rowIndex = index / 5 + if (recent.isEmpty()) 2 else 3
-            if (listState.layoutInfo.visibleItemsInfo.none { it.index == rowIndex }) listState.scrollToItem(rowIndex)
+            if (listState.layoutInfo.visibleItemsInfo.none { it.index == rowIndex }) {
+                listState.scrollToItem(rowIndex)
+                snapshotFlow { listState.layoutInfo.visibleItemsInfo.any { it.index == rowIndex } }.first { it }
+            }
             requestFocusSafely(cardFocus)
         } else {
             requestFocusSafely(contentFocus)
@@ -142,13 +147,11 @@ fun HomeScreen(viewModel: TigerTVViewModel, onSearch: () -> Unit, onSettings: ()
         }
         if (recent.isNotEmpty()) {
             item("home-recent") {
-                Column {
-                    RecentPlaybackRow(recent, viewModel::workCover, viewModel::rememberRecentCover, desiredRecent, onFocusRestored = {
-                        if (pendingFocus is PendingFocus.Recent) pendingFocus = PendingFocus.None
-                    }) {
-                        pendingFocus = PendingFocus.Recent(it.workId)
-                        onRecent(it)
-                    }
+                RecentPlaybackRow(recent, viewModel::workCover, viewModel::rememberRecentCover, desiredRecent, onFocusRestored = {
+                    if (pendingFocus is PendingFocus.Recent) pendingFocus = PendingFocus.None
+                }) {
+                    pendingFocus = PendingFocus.Recent(it.workId)
+                    onRecent(it)
                 }
             }
         }
@@ -250,8 +253,7 @@ internal fun SearchScreen(viewModel: TigerTVViewModel, onResults: () -> Unit) {
             }
         }
         viewModel.configErrorMessage?.let { error ->
-            Text(error, color = MaterialTheme.colorScheme.error)
-            ActionButton(onClick = viewModel::retryLoadConfig) { Text(stringResource(R.string.retry)) }
+            ErrorMessage(error, onRetry = viewModel::retryLoadConfig, compact = true, focusRetry = false)
         }
         if (viewModel.searchHistory.isNotEmpty()) {
             SearchHistoryRow(viewModel.searchHistory,

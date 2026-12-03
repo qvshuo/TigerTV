@@ -52,10 +52,7 @@ class SourceConfigStore internal constructor(
             }
         }
         if (raw != null) {
-            cacheRead { parseConfig(raw) }?.let {
-                memory = timestamp to it
-                return@withLock it
-            }
+            cacheRead { parseConfig(raw) }?.let { return@withLock it }
         }
         error("加载配置失败: ${errors.joinToString("; ")}")
     }

@@ -25,10 +25,11 @@ internal fun output(text: String, error: Boolean = false) {
 
 @OptIn(ExperimentalNativeApi::class)
 internal fun cliPaths(): CliPaths? {
-    fun absoluteEnv(name: String) = getenv(name)?.toKString()?.takeIf { it.startsWith('/') }?.trimEnd('/')
+    fun String.asAbsoluteDir() = takeIf { it.startsWith('/') }?.let { it.trimEnd('/').ifEmpty { "/" } }
+    fun absoluteEnv(name: String) = getenv(name)?.toKString()?.asAbsoluteDir()
     val macOS = Platform.osFamily == OsFamily.MACOSX
     val home = absoluteEnv("HOME")
-        ?: getpwuid(getuid())?.pointed?.pw_dir?.toKString()
+        ?: getpwuid(getuid())?.pointed?.pw_dir?.toKString()?.asAbsoluteDir()
         ?: return null
     val xdgCache = absoluteEnv("XDG_CACHE_HOME")?.let { "$it/tigertv" }
     val xdgState = absoluteEnv("XDG_STATE_HOME")?.let { "$it/tigertv" }

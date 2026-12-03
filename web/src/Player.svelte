@@ -184,7 +184,7 @@
       reset = false
       if (!selected || !el || el.paused || el.seeking || buffering || el.ended) return
       if (next === 0) frame = requestAnimationFrame(paint)
-      else if (Number.isFinite(next)) timer = window.setTimeout(paint, Math.max(1, (next - time) * 1000 / el.playbackRate))
+      else if (Number.isFinite(next) && el.playbackRate > 0) timer = window.setTimeout(paint, Math.max(1, (next - time) * 1000 / el.playbackRate))
     }
     wakeDanmaku = (seekReset = false) => {
       reset ||= seekReset

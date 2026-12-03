@@ -94,7 +94,7 @@ fun PlaybackControls(
                             scale = ListItemDefaults.scale(focusedScale = UiMetrics.focusedScale),
                             shape = ListItemDefaults.shape(shape = MaterialTheme.shapes.large),
                             headlineContent = { Text("选择弹幕", style = MaterialTheme.typography.labelLarge) },
-                            modifier = Modifier.fillMaxWidth().heightIn(min = UiMetrics.compactControlHeight).testTag("danmaku-action-4").focusRequester(danmakuOptionFocus)
+                            modifier = Modifier.fillMaxWidth().heightIn(min = UiMetrics.compactControlHeight).testTag("danmaku-action-1").focusRequester(danmakuOptionFocus)
                                 .focusProperties { left = FocusRequester.Cancel; right = FocusRequester.Cancel; down = danmakuFocus }
                                 .onFocusChanged { if (it.isFocused) onFocus(PlayerFocusArea.DanmakuOption) })
 

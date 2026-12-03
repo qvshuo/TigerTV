@@ -165,7 +165,7 @@ class WorkSelectionTest {
         viewModel.openRecentPlayback(recent.copy(bookmark = PlaybackBookmark("removed", second.name, 1)))
         advanceUntilIdle()
         assertNull(viewModel.takeExactRecentEpisode())
-        assertNull(viewModel.playbackUrl)
+        assertNull(viewModel.playbackSession?.url)
         assertEquals(listOf(first, second), viewModel.episodes)
 
         viewModel.leaveDetail()
@@ -175,7 +175,7 @@ class WorkSelectionTest {
         viewModel.openRecentPlayback(recent)
         advanceUntilIdle()
         assertEquals(1, viewModel.takeExactRecentEpisode())
-        assertNull(viewModel.playbackUrl)
+        assertNull(viewModel.playbackSession?.url)
     }
 
     @Test fun recentPlaybackKeepsMatchingSourcesWhenOriginalFails() = runTest(dispatcher) {
@@ -651,7 +651,7 @@ class WorkSelectionTest {
         val callsBefore = detailCalls.values.sumOf { it.get() }
         raw.forEachIndexed { index, episode ->
             viewModel.selectEpisode(index)
-            assertEquals(episode.url, viewModel.playbackUrl)
+            assertEquals(episode.url, viewModel.playbackSession?.url)
             assertEquals(index, viewModel.selectedEpisodeIndex)
             assertEquals(a, viewModel.selectedResult)
             assertEquals(0, viewModel.selectedPlaybackSourceIndex)
@@ -747,11 +747,11 @@ class WorkSelectionTest {
         assertEquals(listOf(first, second), viewModel.episodes)
         viewModel.selectEpisode(1)
         advanceUntilIdle()
-        assertEquals(second.url, viewModel.playbackUrl)
+        assertEquals(second.url, viewModel.playbackSession?.url)
         viewModel.selectPlaybackSource(1)
         assertEquals(listOf(backup), viewModel.episodes)
         assertEquals(-1, viewModel.selectedEpisodeIndex)
-        assertNull(viewModel.playbackUrl)
+        assertNull(viewModel.playbackSession?.url)
         viewModel.selectEpisode(1)
         assertEquals(-1, viewModel.selectedEpisodeIndex)
     }
@@ -810,7 +810,7 @@ class WorkSelectionTest {
         viewModel.selectResult(b)
         advanceUntilIdle()
         advanceUntilIdle()
-        assertNull(viewModel.playbackUrl)
+        assertNull(viewModel.playbackSession?.url)
         assertEquals(0, viewModel.selectedPlaybackSourceIndex)
         assertEquals(-1, viewModel.selectedEpisodeIndex)
         assertEquals(listOf(a, b), viewModel.availableSources)

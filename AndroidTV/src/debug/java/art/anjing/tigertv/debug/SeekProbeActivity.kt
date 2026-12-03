@@ -49,7 +49,7 @@ class SeekProbeActivity : Activity() {
                 status.text = getString(R.string.seek_probe_status, playbackState, player.currentPosition)
             }
         })
-        media.load(url, intent.getLongExtra("resume_ms", 0), "实验", {}, {}, { status.text = "播放失败；请检查设备日志" })
+        media.load(url, intent.getLongExtra("resume_ms", 0), "实验", {}, { _, _ -> }, { status.text = "播放失败；请检查设备日志" })
     }
 
     override fun onStop() {

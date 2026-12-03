@@ -125,6 +125,23 @@ internal fun apiUrl(api: String, parameters: Map<String, String>, depth: Int = 0
     return builder.buildString()
 }
 
-internal fun resolveUrl(base: String, relative: String): String = URLBuilder(normalizeUrl(base)).apply {
-    takeFrom(normalizeUrl(relative))
-}.buildString()
+private val urlSchemePattern = Regex("^[A-Za-z][A-Za-z0-9+.-]*:")
+
+internal fun resolveUrl(base: String, relative: String): String {
+    val normBase = normalizeUrl(base)
+    val normRel = normalizeUrl(relative)
+    val builder = when {
+        urlSchemePattern.containsMatchIn(normRel) -> URLBuilder(normRel)
+        normRel.startsWith("//") -> URLBuilder("${Url(normBase).protocol.name}:$normRel")
+        normRel.startsWith("#") -> URLBuilder(normBase).apply { encodedFragment = normRel.substring(1) }
+        normRel.isEmpty() -> URLBuilder(normBase).apply { encodedFragment = "" }
+        else -> URLBuilder(normBase).apply {
+            encodedParameters.clear()
+            trailingQuery = false
+            encodedFragment = ""
+            takeFrom(normRel)
+        }
+    }
+    builder.encodedPath = normalizePathSegments(builder.encodedPath, keepTrailingSlash = true)
+    return builder.buildString()
+}

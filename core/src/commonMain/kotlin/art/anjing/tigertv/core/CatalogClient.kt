@@ -40,7 +40,6 @@ class CatalogClient internal constructor(
         var successfulSites = 0
         var snapshotVersion = 0L
         var publishedVersion = 0L
-        val settledSites = mutableSetOf<String>()
 
         suspend fun publish(versioned: Pair<Long, SearchResponse>?) {
             if (onUpdate == null || versioned == null) return
@@ -58,12 +57,11 @@ class CatalogClient internal constructor(
                     concurrency.withPermit {
                         try {
                             val complete = withTimeoutOrNull(networkTimeouts.searchSiteMs) {
-                                searchSite(site, keyword) { page, complete ->
+                                searchSite(site, keyword) { page ->
                                     val snapshot = indexMutex.withLock {
                                         index.addPage(page)
-                                        if (complete) settledSites += site.id
                                         if (onUpdate != null && index.sourceCount > 0) {
-                                            ++snapshotVersion to SearchResponse(keyword, index.snapshot(), settledSites.toSet())
+                                            ++snapshotVersion to SearchResponse(keyword, index.snapshot())
                                         } else null
                                     }
                                     publish(snapshot)
@@ -77,18 +75,12 @@ class CatalogClient internal constructor(
                         } catch (e: Exception) {
                             log(site.name, e)
                         }
-                        val snapshot = indexMutex.withLock {
-                            if (settledSites.add(site.id) && onUpdate != null && index.sourceCount > 0) {
-                                ++snapshotVersion to SearchResponse(keyword, index.snapshot(), settledSites.toSet())
-                            } else null
-                        }
-                        publish(snapshot)
                     }
                 }
             }.awaitAll()
         }
         check(successfulSites > 0 || index.sourceCount > 0) { "所有资源搜索失败" }
-        val response = SearchResponse(keyword, index.snapshot(), settledSites.toSet(), sites.size - successfulSites)
+        val response = SearchResponse(keyword, index.snapshot())
         searchCacheMutex.withLock {
             if (searchCacheTtlMillis > 0 && successfulSites == sites.size && index.sourceCount <= MAX_CACHED_RESULTS) {
                 searchCache.remove(keyword)
@@ -103,7 +95,7 @@ class CatalogClient internal constructor(
 
     private suspend fun searchSite(
         site: SourceSite, keyword: String,
-        onPage: suspend (List<SearchResult>, Boolean) -> Unit,
+        onPage: suspend (List<SearchResult>) -> Unit,
     ) {
         val seen = mutableSetOf<Int>()
         var page = 1
@@ -114,9 +106,8 @@ class CatalogClient internal constructor(
             val batch = response.results(site)
             val added = batch.filter { seen.add(it.vodId) }
             val pageCount = response.pageCount()
-            val complete = batch.isEmpty() || page >= pageCount
-            if (added.isNotEmpty() || complete) onPage(added, complete)
-            if (complete) break
+            if (added.isNotEmpty()) onPage(added)
+            if (added.isEmpty() || page >= pageCount) break
             page++
             check(page <= 100) { "搜索分页超过 100 页" }
         } while (true)

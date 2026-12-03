@@ -74,7 +74,7 @@ if set(snapshot["categories"]) != collections:
     errors.append("Web recommendation snapshot keys differ from the shared categories")
 
 dockerfile = (root / "web/Dockerfile").read_text()
-if "COPY shared/ /app/shared/" not in dockerfile:
+if "COPY shared/ /app/shared/" not in dockerfile.rsplit("\nFROM ", 1)[-1]:
     errors.append("web/Dockerfile must copy shared/ into runtime stage")
 
 metadata_ts = (root / "web/server/metadata.ts").read_text()

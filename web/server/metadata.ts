@@ -4,7 +4,8 @@ import networkTimeouts from '../../shared/network-timeouts.json' with { type: 'j
 import { isIP } from 'node:net'
 import { gzip } from 'node:zlib'
 import { promisify } from 'node:util'
-import { object, parseJson, readBounded, readText } from '../common/http.ts'
+import { object, parseJson, readBytes, readText } from '../common/http.ts'
+import { createInFlightDeduper } from '../common/in-flight.ts'
 
 const gzipAsync = promisify(gzip)
 const decoder = new TextDecoder()
@@ -57,7 +58,7 @@ export function parseDanmakuBase(raw = '') {
   let url: URL
   try { url = new URL(trimmed) } catch { throw new Error('Invalid DANMU_API_URL') }
   if ((url.protocol !== 'http:' && url.protocol !== 'https:') ||
-    url.username || url.password || url.search || url.hash) {
+    url.username || url.password || url.search || url.hash || /[?#]/.test(trimmed)) {
     throw new Error('Invalid DANMU_API_URL')
   }
   return trimmed.replace(/\/+$/, '')
@@ -87,18 +88,6 @@ type DanmakuCacheEntry = {
 }
 type BytesCacheEntry = { raw: Uint8Array<ArrayBuffer>; expiresAt: number; size: number }
 
-function awaitWithSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-  if (signal.aborted) return Promise.reject(signal.reason)
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = () => reject(signal.reason)
-    signal.addEventListener('abort', onAbort, { once: true })
-    promise.then(
-      value => { signal.removeEventListener('abort', onAbort); resolve(value) },
-      error => { signal.removeEventListener('abort', onAbort); reject(error) },
-    )
-  })
-}
-
 export function createMetadata(sites: Map<string, Site>, origin = '', requestUpstream = fetch, timeout?: number, danmakuUrl = '') {
   const danmakuBase = parseDanmakuBase(danmakuUrl)
   const catalog = Object.fromEntries([...sites].map(([key, { name, recommendation }]) => [key, { name, recommendation }]))
@@ -107,7 +96,7 @@ export function createMetadata(sites: Map<string, Site>, origin = '', requestUps
   let pending = 0
   let danmakuCacheBytes = 0
   const danmakuCache = new Map<string, DanmakuCacheEntry>()
-  const danmakuInFlight = new Map<string, Promise<Uint8Array<ArrayBuffer>>>()
+  const danmakuFlights = createInFlightDeduper<Uint8Array<ArrayBuffer>>()
   const hotCache = new Map<string, { body: string; expiresAt: number }>()
   let posterCacheBytes = 0
   const posterCache = new Map<string, BytesCacheEntry>()
@@ -122,7 +111,6 @@ export function createMetadata(sites: Map<string, Site>, origin = '', requestUps
   }
 
   function cacheDanmaku(key: string, entry: DanmakuCacheEntry) {
-    if (entry.size > 12 * 1024 * 1024) return
     const previous = danmakuCache.get(key)
     if (previous) {
       danmakuCache.delete(key)
@@ -227,33 +215,21 @@ export function createMetadata(sites: Map<string, Site>, origin = '', requestUps
         danmakuCacheBytes -= cached.size
       }
 
-      let flight = danmakuInFlight.get(cacheKey)
+      if (request.signal.aborted) return fail(502, 'Upstream metadata unavailable')
+      let flight = danmakuFlights.join(cacheKey, request.signal)
       if (!flight) {
         if (pending >= backgroundLimit) return fail(503, 'Metadata busy')
         const ttl = danmakuTtl
         const isTrack = danmakuTrack
         const requestTimeout = timeout ?? upstreamTimeout
-        flight = (async () => {
+        flight = danmakuFlights.dedupe(cacheKey, request.signal, async sharedSignal => {
           pending++
           try {
             const response = await requestUpstream(target, {
               headers: upstreamHeaders, redirect: 'error',
-              signal: AbortSignal.timeout(requestTimeout),
+              signal: AbortSignal.any([sharedSignal, AbortSignal.timeout(requestTimeout)]),
             })
-            const chunks: Uint8Array[] = []
-            let totalBytes = 0
-            const raw = await readBounded(response, 10 * 1024 * 1024, bytes => {
-              chunks.push(bytes)
-              totalBytes += bytes.byteLength
-            }, () => {
-              const joined = new Uint8Array(totalBytes)
-              let offset = 0
-              for (const chunk of chunks) {
-                joined.set(chunk, offset)
-                offset += chunk.byteLength
-              }
-              return joined
-            })
+            const raw = await readBytes(response, 10 * 1024 * 1024)
             const parsed = JSON.parse(decoder.decode(raw))
             if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Invalid danmaku response')
             const record = parsed as Record<string, unknown>
@@ -266,14 +242,11 @@ export function createMetadata(sites: Map<string, Site>, origin = '', requestUps
             return raw
           } finally {
             pending--
-            danmakuInFlight.delete(cacheKey)
           }
-        })()
-        flight.catch(() => {})
-        danmakuInFlight.set(cacheKey, flight)
+        })
       }
       try {
-        const raw = await awaitWithSignal(flight, request.signal)
+        const raw = await flight
         const entry = danmakuCache.get(cacheKey) ?? { raw, expiresAt: 0, size: 0 }
         return serveDanmaku(cacheKey, entry, request, headers)
       } catch {
@@ -347,35 +320,20 @@ export function createMetadata(sites: Map<string, Site>, origin = '', requestUps
           void response.body?.cancel().catch(() => {})
           return fail(502, 'Upstream poster unavailable')
         }
-        const chunks: Uint8Array[] = []
-        let totalBytes = 0
-        const image = await readBounded(response, 2 * 1024 * 1024, bytes => {
-          chunks.push(bytes)
-          totalBytes += bytes.byteLength
-        }, () => {
-          const joined = new Uint8Array(totalBytes)
-          let offset = 0
-          for (const chunk of chunks) {
-            joined.set(chunk, offset)
-            offset += chunk.byteLength
-          }
-          return joined
-        })
-        if (image.byteLength <= 2 * 1024 * 1024) {
-          const previous = posterCache.get(target.href)
-          if (previous) {
-            posterCache.delete(target.href)
-            posterCacheBytes -= previous.size
-          }
-          posterCache.set(target.href, { raw: image, expiresAt: Date.now() + posterCacheTtlMs, size: image.byteLength })
-          posterCacheBytes += image.byteLength
-          const now = Date.now()
-          for (const [k, v] of posterCache) {
-            if (v.expiresAt <= now || posterCacheBytes > maxPosterCacheBytes || posterCache.size > 128) {
-              posterCache.delete(k)
-              posterCacheBytes -= v.size
-            } else if (posterCacheBytes <= maxPosterCacheBytes && posterCache.size <= 128) break
-          }
+        const image = await readBytes(response, 2 * 1024 * 1024)
+        const previous = posterCache.get(target.href)
+        if (previous) {
+          posterCache.delete(target.href)
+          posterCacheBytes -= previous.size
+        }
+        posterCache.set(target.href, { raw: image, expiresAt: Date.now() + posterCacheTtlMs, size: image.byteLength })
+        posterCacheBytes += image.byteLength
+        const now = Date.now()
+        for (const [k, v] of posterCache) {
+          if (v.expiresAt <= now || posterCacheBytes > maxPosterCacheBytes || posterCache.size > 128) {
+            posterCache.delete(k)
+            posterCacheBytes -= v.size
+          } else if (posterCacheBytes <= maxPosterCacheBytes && posterCache.size <= 128) break
         }
         headers.set('Content-Type', 'image/jpeg')
         headers.set('Cache-Control', 'public, max-age=86400')

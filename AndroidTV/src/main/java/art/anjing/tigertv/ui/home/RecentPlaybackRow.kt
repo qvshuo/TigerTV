@@ -54,35 +54,37 @@ internal fun RecentPlaybackRow(
         onFocusRestored()
     }
 
-    SectionHeading("继续观看")
-    Row(Modifier.fillMaxWidth().padding(vertical = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-        visible.forEach { item ->
-            key(item.workId) {
-                MediaCard(onClick = { onSelect(item) }, modifier = Modifier.weight(1f)
-                    .then(if (restoreId == item.workId) Modifier.focusRequester(target) else Modifier)
-                    .testTag("recent-card")) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        WorkPoster(item.workId, listOfNotNull(workCover(item.workId), normalizeCoverUrl(item.cardSource.vodPic),
-                            normalizeCoverUrl(item.source.vodPic)).distinct(), item.cardSource.vodName,
-                            Modifier.width(44.dp).aspectRatio(2f / 3f).clip(MaterialTheme.shapes.small),
-                            onShown = { onCoverShown(item.workId, it) })
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(item.cardSource.vodName.ifBlank { "未命名作品" }, style = MaterialTheme.typography.titleMedium,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(item.bookmark.episode.ifBlank { "第 ${(item.bookmark.index ?: 0) + 1} 集" },
-                                style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    Column {
+        SectionHeading("继续观看")
+        Row(Modifier.fillMaxWidth().padding(vertical = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            visible.forEach { item ->
+                key(item.workId) {
+                    MediaCard(onClick = { onSelect(item) }, modifier = Modifier.weight(1f)
+                        .then(if (restoreId == item.workId) Modifier.focusRequester(target) else Modifier)
+                        .testTag("recent-card")) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            WorkPoster(item.workId, listOfNotNull(workCover(item.workId), normalizeCoverUrl(item.cardSource.vodPic),
+                                normalizeCoverUrl(item.source.vodPic)).distinct(), item.cardSource.vodName,
+                                Modifier.width(44.dp).aspectRatio(2f / 3f).clip(MaterialTheme.shapes.small),
+                                onShown = { onCoverShown(item.workId, it) })
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(item.cardSource.vodName.ifBlank { "未命名作品" }, style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(item.bookmark.episode.ifBlank { "第 ${(item.bookmark.index ?: 0) + 1} 集" },
+                                    style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            }
                         }
-                    }
-                    val percent = item.progressPercent ?: 0
-                    Box(Modifier.fillMaxWidth().padding(top = 2.dp).height(3.dp)
-                        .clip(MaterialTheme.shapes.small).background(MaterialTheme.colorScheme.surfaceVariant)
-                        .semantics { progressBarRangeInfo = ProgressBarRangeInfo(percent.toFloat(), 0f..100f) }) {
-                        Box(Modifier.fillMaxWidth(percent / 100f).height(3.dp).background(MaterialTheme.colorScheme.primary))
+                        val percent = item.progressPercent ?: 0
+                        Box(Modifier.fillMaxWidth().padding(top = 2.dp).height(3.dp)
+                            .clip(MaterialTheme.shapes.small).background(MaterialTheme.colorScheme.surfaceVariant)
+                            .semantics { progressBarRangeInfo = ProgressBarRangeInfo(percent.toFloat(), 0f..100f) }) {
+                            Box(Modifier.fillMaxWidth(percent / 100f).height(3.dp).background(MaterialTheme.colorScheme.primary))
+                        }
                     }
                 }
             }
+            repeat(3 - visible.size) { Spacer(Modifier.weight(1f)) }
         }
-        repeat(3 - visible.size) { Spacer(Modifier.weight(1f)) }
     }
 }

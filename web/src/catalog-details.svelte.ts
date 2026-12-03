@@ -5,6 +5,7 @@ export const sourceKey = (item: Source) => JSON.stringify([item.site.gateway ?? 
 
 export function catalogDetails() {
   const detailCache = new LruCache<Detail>(64, 5 * 60_000)
+  let version = $state(0)
   type Request = { promise: Promise<Detail>; cancel: AbortController }
   let requests = $state.raw(new Map<string, Request | 'failed'>())
   let detailVisit = $state.raw<AbortController>()
@@ -18,6 +19,7 @@ export function catalogDetails() {
   }
 
   function cachedDetail(key: string) {
+    void version
     return detailCache.get(key)
   }
 
@@ -26,7 +28,7 @@ export function catalogDetails() {
     const pending = requests.get(key)
     if (refresh) {
       if (pending && pending !== 'failed') pending.cancel.abort()
-      detailCache.delete(key)
+      if (detailCache.delete(key)) version++
     } else {
       const cached = cachedDetail(key)
       if (cached) return Promise.resolve(cached)
@@ -35,7 +37,10 @@ export function catalogDetails() {
     const cancel = new AbortController()
     const signal = AbortSignal.any([visit.signal, cancel.signal])
     const promise = getDetail(item, signal).then(value => {
-      if (!signal.aborted) detailCache.set(key, value)
+      if (!signal.aborted) {
+        detailCache.set(key, value)
+        version++
+      }
       return value
     }).catch(error => {
       if (!signal.aborted && requests.get(key) === request) requests = new Map(requests).set(key, 'failed')

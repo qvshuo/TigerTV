@@ -88,17 +88,19 @@ private fun parse(args: List<String>): Arguments {
             var id: Int? = null
             var n = 0
             while (n < rest.size) {
-                val value = rest.getOrNull(n + 1) ?: throw Usage("${rest[n]} 缺少参数值")
                 when (rest[n]) {
                     "--site" -> {
+                        val value = rest.getOrNull(n + 1) ?: throw Usage("--site 缺少参数值")
                         if (site != null || value.isBlank()) throw Usage("--site 需要一个非空资源名，且只能指定一次")
                         site = value
                     }
                     "--site-key" -> {
+                        val value = rest.getOrNull(n + 1) ?: throw Usage("--site-key 缺少参数值")
                         if (siteKey != null || value.isBlank()) throw Usage("--site-key 需要一个非空来源键，且只能指定一次")
                         siteKey = value
                     }
                     "--video-id" -> {
+                        val value = rest.getOrNull(n + 1) ?: throw Usage("--video-id 缺少参数值")
                         if (id != null) throw Usage("--video-id 只能指定一次")
                         id = value.toIntOrNull()?.takeIf { it > 0 } ?: throw Usage("--video-id 需要正整数")
                     }
@@ -120,13 +122,18 @@ private fun parse(args: List<String>): Arguments {
     }
 }
 
-fun main(rawArgs: Array<String>) {
-    initializeConsole()
+private fun isHelpRequest(args: Array<String>): Boolean {
     val helpFlags = setOf("--help", "-h")
     val commands = setOf("search", "fetch", "logs")
-    if (rawArgs.isEmpty() || (rawArgs.size == 1 && rawArgs[0] in helpFlags) ||
-        (rawArgs.size == 2 && rawArgs[0] in commands && rawArgs[1] in helpFlags)
-    ) {
+    val withoutConfig = if (args.size >= 2 && args[0] == "--config" && args[1].isNotBlank()) args.drop(2) else args.toList()
+    if (withoutConfig.isEmpty()) return args.isEmpty()
+    return (withoutConfig.size == 1 && withoutConfig[0] in helpFlags) ||
+        (withoutConfig.size == 2 && withoutConfig[0] in commands && withoutConfig[1] in helpFlags)
+}
+
+fun main(rawArgs: Array<String>) {
+    initializeConsole()
+    if (isHelpRequest(rawArgs)) {
         output(HELP)
         return
     }

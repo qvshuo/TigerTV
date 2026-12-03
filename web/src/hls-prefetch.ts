@@ -9,8 +9,13 @@ type Progress = { start: number; first: number; loaded: number; total: number; u
 async function download(url: string, controller: AbortController, progress: Progress) {
   const timeout = setTimeout(() => controller.abort(), heuristics.prefetchTimeoutMs)
   try {
-    const response = await fetch(url, { priority: 'low', signal: controller.signal })
-    const length = Number(response.headers.get('Content-Length'))
+    const response = await fetch(url, {
+      priority: 'low',
+      credentials: 'omit',
+      referrerPolicy: 'no-referrer',
+      signal: controller.signal,
+    })
+    const length = Number(response.headers.get('Content-Length')) || 0
     if (response.status !== 200 || !response.body || length > maxBytes) {
       controller.abort()
       return

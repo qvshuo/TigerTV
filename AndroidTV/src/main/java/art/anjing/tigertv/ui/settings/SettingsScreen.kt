@@ -37,7 +37,7 @@ import kotlinx.coroutines.launch
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 @Composable
-internal fun SettingsScreen() {
+internal fun SettingsScreen(focusDanmaku: Boolean = false) {
     val context = LocalContext.current
     val keyboard = LocalSoftwareKeyboardController.current
     val scope = rememberCoroutineScope()
@@ -69,7 +69,7 @@ internal fun SettingsScreen() {
         draft = address
         savedNotice = if (address.isEmpty() && hasDefault) "已恢复默认" else "已保存"
     }
-    LaunchedEffect(Unit) { requestFocusSafely(playbackFocus) }
+    LaunchedEffect(Unit) { requestFocusSafely(if (focusDanmaku) danmakuFocus else playbackFocus) }
 
     Surface(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = UiMetrics.pageHorizontalPadding, vertical = UiMetrics.pageVerticalPadding),

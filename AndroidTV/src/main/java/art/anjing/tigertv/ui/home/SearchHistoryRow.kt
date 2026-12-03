@@ -12,20 +12,22 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import art.anjing.tigertv.ui.components.ActionButton
+import art.anjing.tigertv.ui.components.SectionHeading
 import art.anjing.tigertv.ui.components.UiMetrics
 import art.anjing.tigertv.ui.components.UiSpacing
-import androidx.tv.material3.MaterialTheme
+import androidx.tv.material3.ButtonDefaults
+import androidx.tv.material3.ExperimentalTvMaterial3Api
 import art.anjing.tigertv.ui.components.SelectionChip
 import androidx.tv.material3.Text
 import art.anjing.tigertv.R
 
-@OptIn(androidx.tv.material3.ExperimentalTvMaterial3Api::class)
+@OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 fun SearchHistoryRow(
     history: List<String>,
@@ -39,12 +41,8 @@ fun SearchHistoryRow(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = stringResource(R.string.history_title),
-                modifier = Modifier.semantics { heading() },
-                style = MaterialTheme.typography.titleLarge
-            )
-            ActionButton(onClick = onClear, height = UiMetrics.compactControlHeight, colors = androidx.tv.material3.ButtonDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent),
+            SectionHeading(stringResource(R.string.history_title))
+            ActionButton(onClick = onClear, height = UiMetrics.compactControlHeight, colors = ButtonDefaults.colors(containerColor = Color.Transparent),
                 contentPadding = PaddingValues(horizontal = 16.dp)) {
                 Text(stringResource(R.string.clear_history))
             }

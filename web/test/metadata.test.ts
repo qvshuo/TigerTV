@@ -1,3 +1,4 @@
+import { gunzipSync } from 'node:zlib'
 import { expect, test } from 'bun:test'
 import { createMetadata, loadSources, metadataPrefix, parseDanmakuBase } from '../server/metadata.ts'
 
@@ -128,7 +129,7 @@ test('default HTTP and nested metadata endpoints keep a fixed upstream', async (
 })
 
 test('danmaku proxy validates DANMU_API_URL, hides upstream URL and allows only read-only routes', async () => {
-  for (const invalid of ['not-a-url', 'ftp://danmu.example.com', 'https://u:p@danmu.example.com', 'https://danmu.example.com/?k=1', 'https://danmu.example.com/#x']) {
+  for (const invalid of ['not-a-url', 'ftp://danmu.example.com', 'https://u:p@danmu.example.com', 'https://danmu.example.com/?k=1', 'https://danmu.example.com/#x', 'https://danmu.example.com?', 'https://danmu.example.com#']) {
     expect(() => parseDanmakuBase(invalid)).toThrow('Invalid DANMU_API_URL')
   }
   expect(parseDanmakuBase(' https://danmu.example.com/secret-token/ ')).toBe('https://danmu.example.com/secret-token')
@@ -174,4 +175,75 @@ test('danmaku proxy validates DANMU_API_URL, hides upstream URL and allows only 
 
   const badUpstream = createMetadata(sources, '', async () => new Response('not-json'), undefined, 'https://danmu.example.com/secret-token/')
   expect((await badUpstream(new Request('http://localhost' + metadataPrefix + 'danmaku/api/v2/bangumi/123'))).status).toBe(502)
+})
+
+test('danmaku proxy caches eligible responses, deduplicates and cancels orphaned singleflight requests, and gzips responses', async () => {
+  let calls = 0
+  let inflightSignal: AbortSignal | undefined
+  let releaseUpstream: (() => void) | undefined
+  const largePayload = {
+    success: true,
+    comments: Array.from({ length: 40 }, (_, i) => ({ p: `${i},1,16777215`, m: `comment-${i}` })),
+  }
+  const handle = createMetadata(sources, '', async (target, init) => {
+    calls++
+    const href = String(target)
+    if (href.endsWith('/api/v2/search/anime?keyword=fail')) return Response.json({ success: false, animes: [] })
+    if (href.endsWith('/api/v2/comment/10?format=json&duration=true')) return Response.json({ comments: [] })
+    if (href.endsWith('/api/v2/comment/20?format=json&duration=true')) {
+      inflightSignal = init?.signal ?? undefined
+      await new Promise<void>((resolve, reject) => {
+        releaseUpstream = resolve
+        inflightSignal?.addEventListener('abort', () => reject(inflightSignal!.reason), { once: true })
+      })
+      return Response.json(largePayload)
+    }
+    return Response.json(largePayload)
+  }, undefined, 'https://danmu.example.com/')
+
+  expect((await handle(new Request('http://localhost' + metadataPrefix + 'danmaku/api/v2/search/anime?keyword=fail'))).status).toBe(200)
+  expect((await handle(new Request('http://localhost' + metadataPrefix + 'danmaku/api/v2/search/anime?keyword=fail'))).status).toBe(200)
+  expect(calls).toBe(2)
+
+  expect((await handle(new Request('http://localhost' + metadataPrefix + 'danmaku/api/v2/comment/10?format=json&duration=true'))).status).toBe(200)
+  expect((await handle(new Request('http://localhost' + metadataPrefix + 'danmaku/api/v2/comment/10?format=json&duration=true'))).status).toBe(200)
+  expect(calls).toBe(4)
+
+  const firstCtrl = new AbortController()
+  const secondCtrl = new AbortController()
+  const url20 = 'http://localhost' + metadataPrefix + 'danmaku/api/v2/comment/20?format=json&duration=true'
+  const r1 = handle(new Request(url20, { signal: firstCtrl.signal }))
+  const r2 = handle(new Request(url20, { signal: secondCtrl.signal }))
+  expect(calls).toBe(5)
+  firstCtrl.abort()
+  expect((await r1).status).toBe(502)
+  expect(inflightSignal?.aborted).toBe(false)
+  releaseUpstream?.()
+  const r2Res = await r2
+  expect(r2Res.status).toBe(200)
+  expect(await r2Res.json()).toEqual(largePayload)
+
+  const cachedGzip = await handle(new Request(url20, { headers: { 'Accept-Encoding': 'gzip' } }))
+  expect(calls).toBe(5)
+  expect(cachedGzip.headers.get('Content-Encoding')).toBe('gzip')
+  const decompressed = JSON.parse(gunzipSync(new Uint8Array(await cachedGzip.arrayBuffer())).toString('utf8'))
+  expect(decompressed).toEqual(largePayload)
+
+  expect((await handle(new Request('http://localhost' + metadataPrefix + 'danmaku/api/v2/comment/99?format=json&duration=true', { signal: AbortSignal.abort() }))).status).toBe(502)
+  expect(calls).toBe(5)
+
+  const soloCtrl = new AbortController()
+  const handleOrphan = createMetadata(sources, '', async (_target, init) => {
+    calls++
+    inflightSignal = init?.signal ?? undefined
+    return await new Promise<Response>((_resolve, reject) => {
+      inflightSignal?.addEventListener('abort', () => reject(inflightSignal!.reason), { once: true })
+    })
+  }, undefined, 'https://danmu.example.com/')
+  const orphanRes = handleOrphan(new Request('http://localhost' + metadataPrefix + 'danmaku/api/v2/comment/21?format=json&duration=true', { signal: soloCtrl.signal }))
+  expect(calls).toBe(6)
+  expect(inflightSignal?.aborted).toBe(false)
+  soloCtrl.abort()
+  expect((await orphanRes).status).toBe(502)
+  expect(inflightSignal?.aborted).toBe(true)
 })

@@ -141,11 +141,15 @@ internal class DanmakuTrackCache(
     private val storage: Storage? = null,
     private val directory: String? = null,
 ) {
-    private class LruMap<T>(private val clock: () -> Long, private val ttlMs: Long, private val limit: Int) {
+    private class LruMap<T>(
+        private val scope: CoroutineScope,
+        private val clock: () -> Long,
+        private val ttlMs: Long,
+        private val limit: Int,
+    ) {
         private class InFlight<T>(val deferred: CompletableDeferred<T>, var job: Job? = null, var waiters: Int = 1)
 
         private val lock = Mutex()
-        private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         private val entries = linkedMapOf<String, Pair<Long, T>>()
         private val generations = linkedMapOf<String, Int>()
         private val inFlight = mutableMapOf<String, InFlight<T>>()
@@ -243,22 +247,17 @@ internal class DanmakuTrackCache(
                 }
             }
         }
-
-        fun close() = scope.cancel()
     }
 
-    private val tracks = LruMap<DanmakuTrack>(clock, ttlMillis, maxMemoryEntries)
-    private val searches = LruMap<List<DanmakuTitle>>(clock, selectionRules.directoryTtlMs, selectionRules.directoryCacheEntries)
-    private val episodes = LruMap<List<DanmakuEpisode>>(clock, selectionRules.directoryTtlMs, selectionRules.directoryCacheEntries)
-    private val diskScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val tracks = LruMap<DanmakuTrack>(scope, clock, ttlMillis, maxMemoryEntries)
+    private val searches = LruMap<List<DanmakuTitle>>(scope, clock, selectionRules.directoryTtlMs, selectionRules.directoryCacheEntries)
+    private val episodes = LruMap<List<DanmakuEpisode>>(scope, clock, selectionRules.directoryTtlMs, selectionRules.directoryCacheEntries)
     private val diskLock = Mutex()
     private val slotCount = selectionRules.diskCacheEntries
 
     fun close() {
-        diskScope.cancel()
-        tracks.close()
-        searches.close()
-        episodes.close()
+        scope.cancel()
     }
 
     suspend fun cachedOrFetchSearch(url: String, fresh: Boolean, fetch: suspend () -> List<DanmakuTitle>): List<DanmakuTitle> =
@@ -272,7 +271,7 @@ internal class DanmakuTrackCache(
             readDisk(url)?.let { return@dedupe it }
             fetch().also { track ->
                 if (track.comments.isNotEmpty() && storage != null && directory != null) {
-                    diskScope.launch { writeDisk(url, track) }
+                    scope.launch(Dispatchers.IO) { writeDisk(url, track) }
                 }
             }
         }

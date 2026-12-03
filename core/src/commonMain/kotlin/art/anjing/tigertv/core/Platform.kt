@@ -26,7 +26,7 @@ class FileLogger(private val storage: Storage, val path: String) : Logger {
     override fun log(level: String, context: String, message: String) {
         try {
             val mtime = storage.modifiedAt(path)
-            val count = if (lineCount != null && mtime == lastModified) lineCount!!
+            val count = if (lineCount != null && mtime != null && mtime == lastModified) lineCount!!
             else storage.read(path).orEmpty().lines().count { it.isNotEmpty() }
             val timestamp = Clock.System.now().toString().take(19).replace('T', ' ')
             val entry = "$timestamp [$level] [$context]: ${message.replace('\n', ' ')}"
@@ -41,7 +41,7 @@ class FileLogger(private val storage: Storage, val path: String) : Logger {
                 lineCount = count + 1
             }
             lastModified = storage.modifiedAt(path)
-        } catch (_: Throwable) {
+        } catch (_: Exception) {
         }
     }
 }

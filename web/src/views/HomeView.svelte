@@ -76,6 +76,9 @@
   </ul>
   {#if hotVisible < hotItems.length}<div use:infiniteScroll={() => { hotVisible += 20 }} aria-hidden="true"></div>{/if}
   {#if hotError}
-    <button class="quiet retry-action" onclick={onRetryHot}>重试</button>
+    <div class="feedback">
+      <p role="alert">推荐暂不可用</p>
+      <button class="quiet" onclick={onRetryHot}>重试</button>
+    </div>
   {/if}
 </section>

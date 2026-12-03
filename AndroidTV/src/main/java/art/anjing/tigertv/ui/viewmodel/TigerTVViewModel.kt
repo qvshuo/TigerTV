@@ -51,7 +51,7 @@ class TigerTVViewModel(
 
     fun danmakuClient(baseUrl: String) = core.danmakuClient(baseUrl)
 
-    private val persistence = PersistenceQueue()
+    private val persistence = PersistenceQueue(ioDispatcher)
 
     var keyword by mutableStateOf("")
         private set
@@ -205,7 +205,6 @@ class TigerTVViewModel(
         private set
 
     val selectedEpisodeIndex get() = playbackSession?.index ?: -1
-    val playbackUrl get() = playbackSession?.episodes?.getOrNull(selectedEpisodeIndex)?.url
     val playbackErrorMessage get() = if (activePlayback?.phase == PlaybackPhase.Failed) "无法播放" else null
     val endedPlaybackAttempt get() = activePlayback?.takeIf { it.phase == PlaybackPhase.Ended }?.session?.attempt
 
@@ -270,6 +269,11 @@ class TigerTVViewModel(
                 cardPoster = workCover(session.workId),
             )
         }
+    }
+
+    fun playbackDidResume(session: PlaybackSession) {
+        val attempt = attemptFor(session) ?: return
+        if (attempt.phase == PlaybackPhase.Ended) attempt.phase = PlaybackPhase.Playing
     }
 
     fun savePlaybackPosition(
@@ -339,7 +343,7 @@ class TigerTVViewModel(
         Result.Success(block())
     } catch (e: CancellationException) {
         throw e
-    } catch (e: Throwable) {
+    } catch (e: Exception) {
         Result.Error(e)
     }
 

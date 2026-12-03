@@ -158,10 +158,14 @@ internal class HlsSegmentPrefetch(
         fun readSequential(cursor: IntArray, buffer: ByteArray, outOffset: Int, length: Int, closedFlag: () -> Boolean): Int {
             var freed = 0
             val result = lock.withLock {
-                while (cursor[0] >= totalBytes && !done && !failed && !closedFlag()) {
-                    condition.await(200, TimeUnit.MILLISECONDS)
+                while (cursor[0] >= totalBytes && !done && !failed && !released && !closedFlag()) {
+                    try {
+                        condition.await(200, TimeUnit.MILLISECONDS)
+                    } catch (e: InterruptedException) {
+                        throw InterruptedIOException().apply { initCause(e) }
+                    }
                 }
-                if (closedFlag() || failed) throw IOException("Prefetch stream aborted")
+                if (closedFlag() || failed || released) throw IOException("Prefetch stream aborted")
                 if (cursor[0] >= totalBytes && done) return@withLock C.RESULT_END_OF_INPUT
                 val chunk = chunks[cursor[1]]
                 val copy = minOf(length, chunk.size - cursor[2])

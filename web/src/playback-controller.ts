@@ -84,6 +84,13 @@ export function startPlaybackController(cb: PlaybackControllerCallbacks): () => 
     cb.onWakeDanmaku(true)
     const events = new AbortController()
     let preheatedNext = false
+    let nextPreheat: AbortController | undefined
+
+    function cancelNextPreheat() {
+      nextPreheat?.abort()
+      nextPreheat = undefined
+      preheatedNext = false
+    }
 
     function save() {
       if (phase !== 'playing' || el.seeking || !Number.isFinite(el.currentTime)) return
@@ -110,8 +117,10 @@ export function startPlaybackController(cb: PlaybackControllerCallbacks): () => 
         const nextEp = playbackEpisodes[selection.index + 1]
         const nextUrl = nextEp ? webUrl(nextEp.url) : ''
         if (nextUrl && /\.m3u8$/i.test(new URL(nextUrl).pathname) && prefetchPlaylistFn) {
-          void prefetchPlaylistFn(nextUrl, settings.filterAds, events.signal).then(entry => {
-            if (!events.signal.aborted && entry?.firstSegmentUrl) warmSegmentFn?.(entry.firstSegmentUrl, events.signal)
+          const preheat = new AbortController()
+          nextPreheat = preheat
+          void prefetchPlaylistFn(nextUrl, settings.filterAds, preheat.signal).then(entry => {
+            if (!preheat.signal.aborted && entry?.firstSegmentUrl) warmSegmentFn?.(entry.firstSegmentUrl, preheat.signal)
           })
         }
       }
@@ -164,7 +173,11 @@ export function startPlaybackController(cb: PlaybackControllerCallbacks): () => 
     on('resize', placeDanmaku)
     window.visualViewport?.addEventListener('resize', placeDanmaku, { signal: events.signal })
     for (const event of ['waiting', 'seeking']) {
-      on(event, () => { cb.onBuffering(true); cb.onWakeDanmaku(event === 'seeking') })
+      on(event, () => {
+        if (event === 'seeking') cancelNextPreheat()
+        cb.onBuffering(true)
+        cb.onWakeDanmaku(event === 'seeking')
+      })
     }
     on('playing', () => { cb.onBuffering(false); cb.onWakeDanmaku() })
     on('seeked', () => { cb.onBuffering(el.readyState < 3); cb.onWakeDanmaku(true) })
@@ -217,6 +230,7 @@ export function startPlaybackController(cb: PlaybackControllerCallbacks): () => 
     })
     on('error', () => {
       if (lifetime.signal.aborted || phase === 'failed') return
+      cancelNextPreheat()
       save()
       if (!(el instanceof HTMLVideoElement) && el.engineName === 'hlsjs' &&
         document.createElement('video').canPlayType('application/vnd.apple.mpegurl')) {
@@ -240,6 +254,7 @@ export function startPlaybackController(cb: PlaybackControllerCallbacks): () => 
 
     cleanupMedia = () => {
       if (events.signal.aborted) return
+      if (phase !== 'ended') cancelNextPreheat()
       save()
       events.abort()
       hasFrame = false

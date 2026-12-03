@@ -91,7 +91,10 @@
   const resumeIndex = $derived(line && bookmark?.line === line.id && bookmark ? episodeIndex(line.episodes, bookmark) : -1)
   const resumeSelection = $derived(selected && source && line && resumeIndex >= 0
     ? identifyEpisode(selected, source, line, resumeIndex) : undefined)
-  const resumesPlayback = $derived(resumeSelection ? getPosition(resumeSelection) > 0 : false)
+  const resumesPlayback = $derived.by(() => {
+    void recent
+    return resumeSelection ? getPosition(resumeSelection) > 0 : false
+  })
   const matchingHistory = $derived(historyItems.filter(item => item.includes(query.trim())))
   const asset = import.meta.env.BASE_URL + 'icon-192.png'
 
@@ -139,6 +142,7 @@
     if (next.page === 'home') {
       category = categories.find(([id]) => id === next.category)?.[0] ?? categories[0][0]
       searchRequest?.abort()
+      if (searchState?.kind === 'loading') searchState = undefined
     }
     if (next.page === 'search') startSearch(next)
     if (next.page === 'detail' && !detailVisitId) void restoreDetail(next, resume)
@@ -195,7 +199,7 @@
       if (initial === '#search') void tick().then(() => searchPanel?.showPopover())
       else if (initial === '#settings') show('settings')
     }
-    return () => { searchRequest?.abort(); details.leave() }
+    return () => { searchRequest?.abort(); details.leave(); stopWarmup() }
   })
 
   async function refreshCatalog() {
@@ -443,14 +447,30 @@
       }
     } catch { }
   }
+  let activeWarmup: { targetUrl: string; filterAds: boolean; controller: AbortController } | undefined
+  function stopWarmup() {
+    activeWarmup?.controller.abort()
+    activeWarmup = undefined
+  }
   const warmupUrl = $derived(page === 'detail' ? line?.episodes[Math.max(resumeIndex, 0)]?.url : undefined)
+  const activePlayUrl = $derived(page === 'play' && playback ? webUrl(playback.episodes[playback.selection.index]?.url ?? '') : '')
   $effect(() => {
-    const url = warmupUrl
+    const rawUrl = warmupUrl
+    const playUrl = activePlayUrl
     const filterAds = settings.filterAds
-    if (!url || untrack(() => page) !== 'detail') return
-    const warmup = new AbortController()
-    preheatEpisode(url, filterAds, warmup.signal)
-    return () => warmup.abort()
+    const targetUrl = rawUrl ? webUrl(rawUrl) : ''
+    if (targetUrl) {
+      if (activeWarmup && activeWarmup.targetUrl === targetUrl && activeWarmup.filterAds === filterAds && !activeWarmup.controller.signal.aborted) {
+        return
+      }
+      stopWarmup()
+      const controller = new AbortController()
+      activeWarmup = { targetUrl, filterAds, controller }
+      preheatEpisode(rawUrl!, filterAds, controller.signal)
+      return
+    }
+    if (playUrl && activeWarmup && activeWarmup.targetUrl === playUrl && activeWarmup.filterAds === filterAds) return
+    stopWarmup()
   })
 
   function open(work: Work, trigger: string, resume?: Recent) {
@@ -546,10 +566,10 @@
   </div>
   <div id="catalog-search" class="search-panel" popover="auto" bind:this={searchPanel}
     onbeforetoggle={event => { if (event.newState === 'open') query = '' }}>
-    <form class="search-form" role="search" onsubmit={event => { event.preventDefault(); if (!searchBusy || query.trim() !== submitted) void runSearch() }}>
+    <form class="search-form" role="search" onsubmit={event => { event.preventDefault(); if (page !== 'search' || !searchBusy || query.trim() !== submitted) void runSearch() }}>
       <!-- svelte-ignore a11y_autofocus (native popover focuses only when opened) -->
       <input type="search" bind:this={searchInput} bind:value={query} placeholder="搜索电影、剧集或综艺" aria-label="作品名称" enterkeyhint="search" autofocus />
-      <button class="primary" disabled={searchBusy && query.trim() === submitted}>搜索</button>
+      <button class="primary" disabled={page === 'search' && searchBusy && query.trim() === submitted}>搜索</button>
     </form>
     {#if matchingHistory.length}
       <section aria-labelledby="history-heading" class="history-section">

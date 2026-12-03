@@ -149,14 +149,17 @@ class DetailSourceScrollTest {
                 val rowBottom = lastRow.boundsInRoot.bottom
                 val gridBottom = grid.fetchSemanticsNode().boundsInRoot.bottom
                 assertTrue("Focused last-row button needs room for its border: $rowBottom / $gridBottom", rowBottom < gridBottom)
-                assertNull(model.playbackUrl)
+                assertNull(model.playbackSession?.url)
                 return
             }
             val layouts = mutableListOf<TextLayoutResult>()
             compose.onNodeWithText(synopsis, useUnmergedTree = true)
                 .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(layouts)) }
-            assertFalse("Synopsis must display its full text", layouts.single().hasVisualOverflow)
-            if (!startsShort) assertTrue("Long synopsis must remain expanded", layouts.single().lineCount > 3)
+            assertTrue("Synopsis must clamp to at most 4 lines", layouts.single().lineCount <= 4)
+            if (!startsShort) {
+                assertEquals(4, layouts.single().lineCount)
+                assertTrue("Long synopsis must truncate after 4 lines", layouts.single().hasVisualOverflow)
+            }
             compose.onNodeWithText("展开").assertDoesNotExist()
             compose.onNodeWithText("收起").assertDoesNotExist()
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
@@ -192,7 +195,7 @@ class DetailSourceScrollTest {
             compose.waitForIdle()
             if (navigateWhileLoading) {
                 compose.onNode(hasText("源甲") and hasClickAction()).assertIsFocused().assertIsDisplayed()
-                assertNull(model.playbackUrl)
+                assertNull(model.playbackSession?.url)
                 return
             }
             if (emptyEpisodes) source.assertIsNotEnabled() else source.assertIsFocused()
@@ -202,7 +205,7 @@ class DetailSourceScrollTest {
             if (emptyEpisodes) {
                 compose.onNodeWithText("暂无剧集").assertIsDisplayed()
                 assertTrue(model.episodes.isEmpty())
-                assertNull(model.playbackUrl)
+                assertNull(model.playbackSession?.url)
                 return
             }
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
@@ -237,7 +240,7 @@ class DetailSourceScrollTest {
                 if (navigateDuringRetry) compose.onNode(hasText(navigatedLabel!!) and isFocused()).assertIsDisplayed()
                 else compose.onNodeWithText("重试").assertIsFocused().assertIsDisplayed()
             }
-            assertNull(model.playbackUrl)
+            assertNull(model.playbackSession?.url)
         } finally {
             releaseDetail.complete(Unit)
             releaseRetry.complete(Unit)

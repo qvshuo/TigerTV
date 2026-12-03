@@ -30,6 +30,7 @@ sealed class Screen(val route: String) {
     data object Home : Screen("home")
     data object Search : Screen("search")
     data object Settings : Screen("settings")
+    data object DanmakuSettings : Screen("settings/danmaku")
     data object Results : Screen("results")
     data object Episodes : Screen("episodes")
     data object Player : Screen("player")
@@ -73,6 +74,9 @@ internal fun TigerTVNavHost(viewModel: TigerTVViewModel, navController: NavHostC
         dialog(Screen.Settings.route, dialogProperties = DialogProperties(usePlatformDefaultWidth = false)) {
             SettingsScreen()
         }
+        dialog(Screen.DanmakuSettings.route, dialogProperties = DialogProperties(usePlatformDefaultWidth = false)) {
+            SettingsScreen(focusDanmaku = true)
+        }
         composable(Screen.Results.route) { entry ->
             if (viewModel.submittedKeyword.isEmpty()) {
                 RecoverHome(navController, entry)
@@ -111,6 +115,7 @@ internal fun TigerTVNavHost(viewModel: TigerTVViewModel, navController: NavHostC
                     }
                 }
             }
+            if (exactEpisode != null) return@composable
             DetailScreen(
                 viewModel = viewModel,
                 onBack = {
@@ -132,7 +137,7 @@ internal fun TigerTVNavHost(viewModel: TigerTVViewModel, navController: NavHostC
                 val fromRecent = screen == Screen.RecentPlayer
                 PlayerScreen(
                     viewModel = viewModel,
-                    onSettings = { navController.navigate(Screen.Settings.route) },
+                    onSettings = { navController.navigate(Screen.DanmakuSettings.route) },
                     onExitCleanup = {
                         if (fromRecent) viewModel.leaveDetail()
                         else viewModel.returnFromPlayback(viewModel.selectedEpisodeIndex.takeIf { it >= 0 })

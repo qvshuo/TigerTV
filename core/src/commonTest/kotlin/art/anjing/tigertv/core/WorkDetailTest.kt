@@ -20,7 +20,6 @@ class WorkDetailTest {
             val second = request.url.parameters["pg"] == "2"
             if (second) {
                 assertEquals(listOf("首页作品"), updates.single().works.map { it.title })
-                assertTrue(updates.single().settledSites.isEmpty())
             }
             val name = if (second) "次页作品" else "首页作品"
             respond("""{"code":1,"pagecount":2,"list":[{"vod_id":${if (second) 2 else 1},"vod_name":"$name","vod_year":"2026"}]}""")
@@ -28,7 +27,6 @@ class WorkDetailTest {
         try {
             val result = core.catalog.search("作品") { updates += it }
             assertEquals(listOf("首页作品", "次页作品"), result.works.map { it.title })
-            assertEquals(setOf("a"), updates.last().settledSites)
         } finally { core.close() }
     }
 
