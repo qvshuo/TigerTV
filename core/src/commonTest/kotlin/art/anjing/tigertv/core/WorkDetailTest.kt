@@ -330,7 +330,7 @@ class WorkDetailTest {
                 files[path] = text
             }
         }
-        val core = CoreService("cache", storage = store, logger = Logger { _, context, message -> diagnostics += "$context: $message" })
+        val core = CoreService("cache", storage = store, clock = { 1_000L }, logger = Logger { _, context, message -> diagnostics += "$context: $message" })
         val source = SearchResult("A", 1, "work")
         try {
             core.history.recordPlayback("work", "A", "0", "one", source, 0)
