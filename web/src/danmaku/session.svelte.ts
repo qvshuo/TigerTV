@@ -1,8 +1,8 @@
 import { untrack } from 'svelte'
 import danmakuRules from '../../../shared/danmaku-selection.json' with { type: 'json' }
 import productDefaults from '../../../shared/product-defaults.json' with { type: 'json' }
-import { getDanmakuChoice, getSavedDanmakuEnabled, saveDanmakuChoice, saveDanmakuEnabled, type Selection } from '../storage.ts'
-import { DanmakuClient, danmakuLoading, type DanmakuEpisode, type Title, type Track } from './client.ts'
+import { getDanmakuChoice, getSavedDanmakuEnabled, saveAutoDanmakuChoice, saveDanmakuChoice, saveDanmakuEnabled, type Selection } from '../storage.ts'
+import { classifyDanmakuError, DanmakuClient, danmakuErrorMessage, danmakuLoading, type DanmakuEpisode, type Title, type Track } from './client.ts'
 import { matchingEpisode, season } from './matching.ts'
 import { autoMatch, type DanmakuMatch } from './selection.ts'
 
@@ -26,6 +26,13 @@ export function danmakuSession(
   let danmakuStatus = $state<{ message: string; transient: boolean }>()
   let manualStatus = $state('')
   let request: { controller: AbortController; mode: 'auto' | 'manual' } | undefined
+  let hydrateController: AbortController | undefined
+  let prefetchState: { server: string; controller: AbortController } | undefined
+
+  $effect(() => () => {
+    prefetchState?.controller.abort()
+    prefetchState = undefined
+  })
 
   function setDanmakuStatus(message: string, transient = false) {
     danmakuStatus = message ? { message, transient } : undefined
@@ -48,7 +55,12 @@ export function danmakuSession(
     setDanmakuStatus('')
     manualStatus = ''
     if (server && showDanmaku) untrack(() => startDanmaku(server, session))
-    return () => { request?.controller.abort(); request = undefined }
+    return () => {
+      request?.controller.abort()
+      request = undefined
+      hydrateController?.abort()
+      hydrateController = undefined
+    }
   })
 
   function owns(controller: AbortController, session: Selection, server: string) {
@@ -71,9 +83,17 @@ export function danmakuSession(
       candidates => {
         if (!owns(controller, session, server) || signal.aborted) return
         titles = [...new Map([...titles, ...candidates].map(candidate => [candidate.id, candidate])).values()]
+      },
+      choice => {
+        if (!signal.aborted && owns(controller, session, server)) saveAutoDanmakuChoice(session, server, choice)
       })
-      .then(() => { if (owns(controller, session, server) && !activeDanmaku) setDanmakuStatus('未找到本集弹幕', true) })
-      .catch(() => { if (owns(controller, session, server) && !activeDanmaku) setDanmakuStatus('无法加载弹幕', true) })
+      .then(() => { if (owns(controller, session, server) && !activeDanmaku) setDanmakuStatus(danmakuErrorMessage('notFound'), true) })
+      .catch(error => {
+        if (!owns(controller, session, server) || activeDanmaku) return
+        const kind = classifyDanmakuError(error, controller.signal)
+        console.warn('[danmaku:session]', 'auto', kind)
+        setDanmakuStatus(danmakuErrorMessage(kind), true)
+      })
       .finally(() => {
         if (request?.controller === controller) request = undefined
       })
@@ -81,6 +101,10 @@ export function danmakuSession(
   function setDanmakuEnabled(value: boolean) {
     enabled = value
     saveDanmakuEnabled(selection, enabled)
+    if (!enabled) {
+      prefetchState?.controller.abort()
+      prefetchState = undefined
+    }
     if (!enabled && request?.mode === 'auto') {
       request.controller.abort()
       request = undefined
@@ -92,6 +116,8 @@ export function danmakuSession(
   }
   async function manual<T>(work: (client: DanmakuClient) => Promise<T>, apply: (value: T) => void) {
     request?.controller.abort()
+    hydrateController?.abort()
+    hydrateController = undefined
     setDanmakuStatus('')
     const session = selection
     const server = serverAddress()
@@ -109,8 +135,12 @@ export function danmakuSession(
         setDanmakuStatus('')
         apply(result)
       }
-    } catch {
-      if (owns(controller, session, server)) manualProblem('无法加载弹幕')
+    } catch (error) {
+      if (owns(controller, session, server)) {
+        const kind = classifyDanmakuError(error, controller.signal)
+        console.warn('[danmaku:session]', 'manual', kind)
+        manualProblem(danmakuErrorMessage(kind))
+      }
     } finally {
       if (request?.controller === controller) request = undefined
     }
@@ -129,8 +159,8 @@ export function danmakuSession(
     const match = { title, episode, episodes: draft.episodes }
     const session = selection
     const address = serverAddress()
-    void manual(client => client.track(id, danmakuRules.manualTrackTimeoutMs), value => {
-      if (!value.comments.some(comment => comment.mode === 1)) { manualProblem('未找到本集弹幕'); return }
+    void manual(client => client.track(id, danmakuRules.manualTrackTimeoutMs, true), value => {
+      if (!value.comments.some(comment => comment.mode === 1)) { manualProblem(danmakuErrorMessage('notFound')); return }
       draft = { ...draft, episode: id }
       activeDanmaku = { match, track: value }
       saveDanmakuChoice(session, address, { title: title.id, id, titleItem: title, episodeItem: episode })
@@ -142,29 +172,64 @@ export function danmakuSession(
     const match = activeDanmaku?.match
     if (match && !titles.some(item => item.id === match.title.id)) titles = [match.title, ...titles]
     draft = match ? { title: match.title.id, episode: match.episode.id, episodes: match.episodes } : emptyDraft
+    const address = serverAddress()
+    if (match?.episodesIncomplete && address) {
+      hydrateController?.abort()
+      const controller = new AbortController()
+      hydrateController = controller
+      const session = selection
+      void new DanmakuClient(address, controller.signal).episodes(match.title.id).then(value => {
+        if (controller.signal.aborted || session !== selection || address !== serverAddress() || !value.length) return
+        const merged = value.some(item => item.id === match.episode.id) ? value : [match.episode, ...value]
+        if (activeDanmaku?.match === match) {
+          activeDanmaku = { match: { ...match, episodes: merged, episodesIncomplete: false }, track: activeDanmaku.track }
+        }
+        if (draft.title === match.title.id) {
+          draft = { ...draft, episodes: merged }
+        }
+      }).catch(() => {}).finally(() => {
+        if (hydrateController === controller) hydrateController = undefined
+      })
+    }
   }
 
   function search() {
     draft = emptyDraft
     if (keyword.trim()) void manual(client => client.search(keyword.trim(), true), value => {
       titles = value
-      if (!value.length) manualProblem('未找到本集弹幕')
+      if (!value.length) manualProblem('未找到匹配作品')
     })
   }
 
   $effect(() => {
     const nextName = nextEpisodeName?.()
     const match = activeDanmaku?.match
-    if (!enabled || !match || !server || !nextName) return
-    const nextEpisode = matchingEpisode(match.episodes, nextName, season(title) ?? season(nextName))
-    if (!nextEpisode || nextEpisode.id === match.episode.id) return
-    const controller = new AbortController()
+    const address = server
+    if (prefetchState && prefetchState.server !== address) {
+      prefetchState.controller.abort()
+      prefetchState = undefined
+    }
+    if (!enabled || !match || !address || !nextName) return
     const timer = window.setTimeout(() => {
-      void new DanmakuClient(server, controller.signal).track(nextEpisode.id).catch(() => {})
+      prefetchState?.controller.abort()
+      const controller = new AbortController()
+      prefetchState = { server: address, controller }
+      const client = new DanmakuClient(address, controller.signal)
+      void (async () => {
+        const available = !match.episodesIncomplete ? match.episodes : await client.episodes(match.title.id)
+        const nextEpisode = matchingEpisode(available, nextName, season(title) ?? season(nextName))
+        if (!nextEpisode || nextEpisode.id === match.episode.id) return
+        await client.track(nextEpisode.id)
+      })().catch(error => {
+        if (!controller.signal.aborted) {
+          console.warn('[danmaku:prefetch]', classifyDanmakuError(error, controller.signal))
+        }
+      }).finally(() => {
+        if (prefetchState?.controller === controller) prefetchState = undefined
+      })
     }, 5000)
     return () => {
       window.clearTimeout(timer)
-      controller.abort()
     }
   })
 

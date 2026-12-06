@@ -93,11 +93,11 @@ class HistoryStore internal constructor(
         }
         if (priorPosition == positionMillis && recent == work.recent) return@withLock
         val currentEpisodes = sitePositions[line].orEmpty()
-        val episodes = if (currentEpisodes.size < MAX_EPISODE_POSITIONS || positionKey in currentEpisodes) {
+        val episodes = if (currentEpisodes.size < productDefaults.maxEpisodePositions || positionKey in currentEpisodes) {
             currentEpisodes + (positionKey to positionMillis)
         } else {
-            val trimmed = LinkedHashMap<String, Long>(MAX_EPISODE_POSITIONS + 2)
-            var skip = currentEpisodes.size - MAX_EPISODE_POSITIONS + 1
+            val trimmed = LinkedHashMap<String, Long>(productDefaults.maxEpisodePositions + 2)
+            var skip = currentEpisodes.size - productDefaults.maxEpisodePositions + 1
             for ((k, v) in currentEpisodes) {
                 if (skip > 0) skip-- else trimmed[k] = v
             }
@@ -110,9 +110,9 @@ class HistoryStore internal constructor(
     }
 
     private fun pruneWorks(byWork: Map<String, WorkPlayback>): Map<String, WorkPlayback> {
-        if (byWork.size <= MAX_WORK_RECORDS) return byWork
+        if (byWork.size <= productDefaults.maxWorkRecords) return byWork
         return byWork.entries.sortedByDescending { it.value.recent?.playedAt ?: 0L }
-            .take(MAX_WORK_RECORDS)
+            .take(productDefaults.maxWorkRecords)
             .associate { it.key to it.value }
     }
 
@@ -161,8 +161,6 @@ class HistoryStore internal constructor(
     }
 
     private companion object {
-        const val MAX_WORK_RECORDS = 100
-        const val MAX_EPISODE_POSITIONS = 200
         val playbackMutex = Mutex()
         val historyMutex = Mutex()
         var playbackEpoch = 0L

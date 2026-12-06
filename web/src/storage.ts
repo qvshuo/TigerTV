@@ -1,3 +1,4 @@
+import danmakuSelection from '../../shared/danmaku-selection.json' with { type: 'json' }
 import productDefaults from '../../shared/product-defaults.json' with { type: 'json' }
 import { sourceIdentity, type Source, type Work } from './api.ts'
 import type { SavedDanmakuEpisode } from './danmaku/selection.ts'
@@ -17,8 +18,8 @@ export type Bookmark = Pick<Selection, 'line' | 'episode' | 'index'>
 export type Recent = Selection & { at: number; progress?: number }
 
 const prefix = 'tigertv:v1:'
-const maxPositionEntries = 200
-const maxDanmakuEntries = 200
+const maxPositionEntries = productDefaults.maxEpisodePositions
+const maxDanmakuEntries = productDefaults.maxDanmakuEntries
 
 type StorageCache = { values: Map<string, unknown>; groups: Map<string, string[]> }
 const caches = new WeakMap<object, StorageCache>()
@@ -103,7 +104,7 @@ function evictOnQuota(excludeKey: string) {
     }
   }
   const state = cacheFor(store)
-  for (const group of ['position:', 'danmaku-episode:', 'danmaku-display:', 'danmaku-title:', 'bookmark:']) {
+  for (const group of ['danmaku-auto:', 'position:', 'danmaku-episode:', 'danmaku-display:', 'danmaku-title:', 'bookmark:', 'speed:']) {
     const keys = groupKeys(group)
     for (let i = 0; i < keys.length; i++) {
       const fullKey = keys[i]
@@ -130,6 +131,20 @@ export function read<T>(key: string, fallback: T): T {
     state.values.set(key, parsed)
     return parsed
   } catch { return fallback }
+}
+
+export function remove(key: string) {
+  const store = currentStorage()
+  const state = cacheFor(store)
+  state.values.delete(key)
+  const fullKey = prefix + key
+  for (const [matchPrefix, keys] of state.groups) {
+    if (key.startsWith(matchPrefix)) {
+      const index = keys.indexOf(fullKey)
+      if (index >= 0) keys.splice(index, 1)
+    }
+  }
+  try { store?.removeItem(fullKey) } catch { }
 }
 
 export function write(key: string, value: unknown) {
@@ -168,9 +183,11 @@ export function getBookmark(work: string, source: Source) {
 
 export function recordStarted(selection: Selection, at = Date.now()) {
   const { source, work, line, episode, index } = selection
-  const records = recentRecords()
+  const records = { ...recentRecords() }
   const previous = records[work.id]
-  write(bookmarkKey(resource(work.id, source)), { line, episode, index })
+  const bookmark = bookmarkKey(resource(work.id, source))
+  if (read<Bookmark | undefined>(bookmark, undefined) === undefined) trimKeyGroup('bookmark:', maxPositionEntries)
+  write(bookmark, { line, episode, index })
   records[work.id] = {
     ...selection,
     at,
@@ -178,9 +195,9 @@ export function recordStarted(selection: Selection, at = Date.now()) {
     work: previous ? { ...selection.work, display: previous.work.display } : selection.work,
   }
   const ids = Object.keys(records)
-  if (ids.length > 100) {
+  if (ids.length > productDefaults.maxWorkRecords) {
     ids.sort((a, b) => records[b].at - records[a].at)
-    for (let i = 100; i < ids.length; i++) delete records[ids[i]]
+    for (let i = productDefaults.maxWorkRecords; i < ids.length; i++) delete records[ids[i]]
   }
   write('recent', records)
 }
@@ -212,7 +229,10 @@ export function getSpeed(work: string, remember: boolean) {
 }
 
 export function saveSpeed(work: string, speed: number, remember: boolean) {
-  if (remember) write('speed:' + work, speed)
+  if (!remember) return
+  const key = 'speed:' + work
+  if (read<number | undefined>(key, undefined) === undefined) trimKeyGroup('speed:', productDefaults.maxWorkRecords)
+  write(key, speed)
 }
 
 export const getVolume = (remember: boolean) => remember
@@ -227,6 +247,8 @@ const danmakuTitleKey = (server: string, identity: ReturnType<typeof resource>) 
   'danmaku-title:' + serverHash(server) + ':' + JSON.stringify(identity)
 const danmakuEpisodeKey = (title: string, selection: Selection) =>
   'danmaku-episode:' + JSON.stringify([title, ...episodeIdentity(selection)])
+const danmakuAutoKey = (server: string, identity: ReturnType<typeof resource>, selection: Selection) =>
+  'danmaku-auto:' + JSON.stringify([serverHash(server), ...identity, ...episodeIdentity(selection)])
 const danmakuDisplayKey = (identity: ReturnType<typeof resource>, selection: Selection) =>
   'danmaku-display:' + JSON.stringify([...identity, ...episodeIdentity(selection)])
 
@@ -241,10 +263,17 @@ export function saveDanmakuEnabled(selection: Selection, enabled: boolean) {
 }
 
 export function getDanmakuChoice(selection: Selection, server: string) {
-  const title = danmakuTitleKey(server, resource(selection.work.id, selection.source))
+  const identity = resource(selection.work.id, selection.source)
+  const title = danmakuTitleKey(server, identity)
+  const autoKey = danmakuAutoKey(server, identity, selection)
+  const savedAuto = read<SavedDanmakuEpisode | undefined>(autoKey, undefined)
+  const autoAge = savedAuto?.savedAt ? Date.now() - savedAuto.savedAt : -1
+  const autoEpisode = savedAuto && autoAge >= 0 && autoAge < danmakuSelection.trackTtlMs ? savedAuto : undefined
+  if (savedAuto && !autoEpisode) remove(autoKey)
   return {
     title: read<number | undefined>(title, undefined),
     episode: read<SavedDanmakuEpisode | undefined>(danmakuEpisodeKey(title, selection), undefined),
+    autoEpisode,
   }
 }
 
@@ -255,4 +284,10 @@ export function saveDanmakuChoice(selection: Selection, server: string, choice: 
   const episodeKey = danmakuEpisodeKey(title, selection)
   if (read<SavedDanmakuEpisode | undefined>(episodeKey, undefined) === undefined) trimKeyGroup('danmaku-episode:', maxDanmakuEntries)
   write(episodeKey, choice)
+}
+
+export function saveAutoDanmakuChoice(selection: Selection, server: string, choice: SavedDanmakuEpisode) {
+  const key = danmakuAutoKey(server, resource(selection.work.id, selection.source), selection)
+  if (read<SavedDanmakuEpisode | undefined>(key, undefined) === undefined) trimKeyGroup('danmaku-auto:', maxDanmakuEntries)
+  write(key, { ...choice, savedAt: Date.now() })
 }

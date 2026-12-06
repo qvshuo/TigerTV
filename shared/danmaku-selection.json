@@ -37,6 +37,20 @@
   "directoryCacheEntries": 30,
   "trackMemoryCacheEntries": 12,
   "diskCacheEntries": 30,
+  "retryAttempts": 1,
+  "retryDelayMs": 400,
+  "loading": {
+    "search": "正在匹配弹幕…",
+    "episodes": "正在匹配弹幕…",
+    "track": "正在加载弹幕…"
+  },
+  "errors": {
+    "unreachable": "无法连接弹幕服务",
+    "restricted": "弹幕服务访问受限",
+    "timeout": "弹幕加载超时",
+    "service": "弹幕服务异常",
+    "notFound": "未找到本集弹幕"
+  },
   "textPatterns": {
     "titleSpacing": "[\\p{P}\\p{Z}\\s・]+",
     "ambiguousPart": "上下篇|上中下",

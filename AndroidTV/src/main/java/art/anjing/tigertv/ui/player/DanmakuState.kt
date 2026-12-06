@@ -5,13 +5,17 @@ import art.anjing.tigertv.core.*
 import kotlinx.coroutines.*
 
 internal class DanmakuState(
-    private val scope: CoroutineScope, private val client: (String) -> DanmakuClient,
-    initialEnabled: Boolean = true, private val episodeLabel: String = "",
+    private val scope: CoroutineScope,
+    private val client: (String) -> DanmakuClient,
+    initialEnabled: Boolean = true,
+    private val episodeLabel: String = "",
     private val rememberTitle: (String, Long) -> Unit = { _, _ -> },
     private val preferredTitle: (String) -> Long? = { null },
     private val workYear: String = "",
     private val rememberEpisode: (String, DanmakuChoice) -> Unit = { _, _ -> },
     private val preferredEpisode: (String) -> DanmakuChoice? = { null },
+    private val rememberAutoEpisode: (String, DanmakuChoice) -> Unit = { _, _ -> },
+    private val preferredAutoEpisode: (String) -> DanmakuChoice? = { null },
 ) {
     var enabled by mutableStateOf(initialEnabled); private set
     var titles by mutableStateOf<List<DanmakuTitle>>(emptyList()); private set
@@ -28,6 +32,7 @@ internal class DanmakuState(
     val busy: Boolean get() = loadingStep != null
     var error by mutableStateOf<String?>(null); private set
     private var job: Job? = null
+    private var episodesHydrationJob: Job? = null
     private var prefetchJob: Job? = null
     private enum class RequestMode { Automatic, Manual }
     private var requestMode: RequestMode? = null
@@ -38,7 +43,7 @@ internal class DanmakuState(
     private var generation = 0
 
     private fun cancelRequest() {
-        ++generation; job?.cancel(); job = null; prefetchJob?.cancel(); prefetchJob = null; requestMode = null; loadingStep = null
+        ++generation; job?.cancel(); job = null; requestMode = null; loadingStep = null
     }
 
     fun toggleEnabled() {
@@ -49,33 +54,40 @@ internal class DanmakuState(
         }
     }
 
-    private fun request(message: String, step: DanmakuPhase, automatic: Boolean = false, block: suspend () -> Unit) {
+    private fun request(step: DanmakuPhase, automatic: Boolean = false, block: suspend () -> Unit) {
         cancelRequest()
+        if (!automatic) {
+            episodesHydrationJob?.cancel()
+            episodesHydrationJob = null
+        }
         val ticket = generation
         requestMode = if (automatic) RequestMode.Automatic else RequestMode.Manual; loadingStep = step; error = null
         job = scope.launch {
             try { block() }
-            catch (e: TimeoutCancellationException) {
-                if (ticket == generation && (!automatic || track == null)) error = message
+            catch (e: CancellationException) {
+                if (e is TimeoutCancellationException) {
+                    val kind = classifyDanmakuError(e)
+                    if (ticket == generation && (!automatic || track == null)) error = kind.label
+                    android.util.Log.w("TigerTVDanmaku", "request timeout [${kind.name}]")
+                } else {
+                    throw e
+                }
             }
-            catch (e: CancellationException) { throw e }
             catch (e: Exception) {
-                if (ticket == generation && (!automatic || track == null)) error = message
-                android.util.Log.w("TigerTVDanmaku", "request failed: ${e.javaClass.simpleName}")
+                val kind = classifyDanmakuError(e)
+                if (ticket == generation && (!automatic || track == null)) error = kind.label
+                android.util.Log.w("TigerTVDanmaku", "request failed [${kind.name}]: ${e.javaClass.simpleName}")
             }
             finally { if (ticket == generation) { loadingStep = null; requestMode = null } }
         }
     }
 
-    private suspend fun comments(id: Long): DanmakuTrack {
-        loadingStep = DanmakuPhase.Track
-        return checkNotNull(configuredClient).comments(id, manual = true)
-    }
-
     fun configure(url: String) {
         val normalized = url.trim().trimEnd('/')
         if (base == normalized) return
-        cancelRequest(); error = null
+        cancelRequest(); episodesHydrationJob?.cancel(); episodesHydrationJob = null
+        prefetchJob?.cancel(); prefetchJob = null
+        error = null
         base = normalized
         configuredClient = normalized.takeIf { it.isNotEmpty() }?.let(client)
         activeChoice = null
@@ -89,7 +101,7 @@ internal class DanmakuState(
         if (!useSaved) {
             manualQuery = query
             draft = null
-            request("无法加载弹幕", DanmakuPhase.Search) {
+            request(DanmakuPhase.Search) {
                 val matches = api.search(query, fresh = true)
                 currentCoroutineContext().ensureActive()
                 titles = matches
@@ -102,13 +114,21 @@ internal class DanmakuState(
         draft = null
         titles = emptyList()
         activeChoice = null
-        request("无法加载弹幕", DanmakuPhase.Search, automatic = true) {
-            api.autoMatch(query, workYear, episodeLabel, preferredTitle(base), preferredEpisode(base),
-                onPhase = { loadingStep = it },
-                onTitles = { results -> titles = (titles + results).distinctBy { it.id } },
-                onMatch = { match -> activeChoice = match },
+        request(DanmakuPhase.Search, automatic = true) {
+            val ticket = generation
+            api.autoMatch(
+                query,
+                workYear,
+                episodeLabel,
+                savedTitle = preferredTitle(base),
+                savedEpisode = preferredEpisode(base),
+                savedAutoEpisode = preferredAutoEpisode(base),
+                onPhase = { if (ticket == generation) loadingStep = it },
+                onTitles = { results -> if (ticket == generation) titles = (titles + results).distinctBy { it.id } },
+                onAutoMatch = { choice -> if (ticket == generation) rememberAutoEpisode(base, choice) },
+                onMatch = { match -> if (ticket == generation) activeChoice = match },
             )
-            if (track == null) error = "未找到本集弹幕"
+            if (ticket == generation && track == null) error = DanmakuErrorKind.NotFound.label
         }
     }
 
@@ -117,12 +137,35 @@ internal class DanmakuState(
         val match = activeChoice ?: return
         if (titles.none { it.id == match.title.id }) titles = listOf(match.title) + titles
         draft = Draft(match.title, match.episodes, match.episode)
+        if (match.episodesIncomplete) {
+            val api = configuredClient ?: return
+            val server = base
+            episodesHydrationJob?.cancel()
+            episodesHydrationJob = scope.launch {
+                try {
+                    val available = api.episodes(match.title.id)
+                    currentCoroutineContext().ensureActive()
+                    if (base == server && available.isNotEmpty()) {
+                        val merged = if (available.any { it.id == match.episode.id }) available else listOf(match.episode) + available
+                        if (activeChoice === match) {
+                            activeChoice = match.copy(episodes = merged, episodesIncomplete = false)
+                        }
+                        if (draft?.title?.id == match.title.id) {
+                            draft = Draft(match.title, merged, match.episode)
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                }
+            }
+        }
     }
 
     fun select(title: DanmakuTitle) {
         val api = configuredClient ?: return
         draft = Draft(title, emptyList())
-        request("无法加载弹幕", DanmakuPhase.Episodes) {
+        request(DanmakuPhase.Episodes) {
             val available = api.episodes(title.id)
             currentCoroutineContext().ensureActive()
             draft = Draft(title, available)
@@ -131,14 +174,15 @@ internal class DanmakuState(
     }
 
     fun select(episode: DanmakuEpisode, onSelected: () -> Unit = {}) {
+        val api = configuredClient ?: return
         val title = selectedTitle ?: return
         val available = episodes
         if (episode !in available) return
-        request("无法加载弹幕", DanmakuPhase.Track) {
-            val data = comments(episode.id)
+        request(DanmakuPhase.Track) {
+            val data = api.comments(episode.id, manual = true)
             currentCoroutineContext().ensureActive()
             if (data.comments.isEmpty()) {
-                error = "未找到本集弹幕"
+                error = DanmakuErrorKind.NotFound.label
                 return@request
             }
             draft = Draft(title, available, episode)
@@ -154,18 +198,24 @@ internal class DanmakuState(
         val match = activeChoice ?: return
         if (!enabled || nextEpisodeLabel.isBlank()) return
         val nextSeason = danmakuSeason(workTitle) ?: danmakuSeason(nextEpisodeLabel)
-        val nextEpisode = matchingDanmakuEpisode(match.episodes, nextEpisodeLabel, nextSeason) ?: return
-        if (nextEpisode.id == match.episode.id) return
         prefetchJob?.cancel()
         prefetchJob = scope.launch {
             try {
+                val available = if (!match.episodesIncomplete) match.episodes else api.episodes(match.title.id)
+                val nextEpisode = matchingDanmakuEpisode(available, nextEpisodeLabel, nextSeason) ?: return@launch
+                if (nextEpisode.id == match.episode.id) return@launch
                 api.comments(nextEpisode.id)
             } catch (error: CancellationException) {
                 throw error
-            } catch (_: Throwable) {
+            } catch (error: Throwable) {
+                android.util.Log.d("TigerTVDanmaku", "prefetch next failed [${classifyDanmakuError(error).name}]")
             }
         }
     }
 
-    fun close() { cancelRequest() }
+    fun close() {
+        cancelRequest()
+        episodesHydrationJob?.cancel()
+        episodesHydrationJob = null
+    }
 }

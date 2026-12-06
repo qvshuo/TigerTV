@@ -6,5 +6,20 @@
   "searchHistoryLimit": 12,
   "hlsPrefetchSegments": 8,
   "hlsPrefetchConcurrency": 6,
-  "forwardBufferSeconds": 120
+  "forwardBufferSeconds": 120,
+  "playbackSpeeds": [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2],
+  "maxWorkRecords": 100,
+  "maxEpisodePositions": 200,
+  "maxDanmakuEntries": 200,
+  "searchCacheTtlMs": 600000,
+  "searchCacheMaxEntries": 5,
+  "searchCacheMaxResults": 10000,
+  "searchMaxPages": 100,
+  "searchPageSize": 100,
+  "detailCacheTtlMs": 300000,
+  "detailCacheMaxEntries": 64,
+  "doubanPageSize": 50,
+  "doubanFreshTtlMs": 21600000,
+  "doubanStaleTtlMs": 86400000,
+  "maxResponseBytes": 10485760
 }

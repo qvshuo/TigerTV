@@ -2,8 +2,14 @@
   "audioCodecs": ["mp4a", "ac-3", "ec-3", "ac-4", "opus", "flac", "alac", "mp3", "mha1", "mhm1"],
   "playlistTtlMs": 120000,
   "prefetchTimeoutMs": 8000,
+  "segmentPrefetchTimeoutMs": 30000,
   "warmSegmentTtlMs": 60000,
   "maxSegmentBytes": 8388608,
+  "playlistCacheEntries": 4,
+  "maxPendingPrefetchBytes": 25165824,
+  "nextPreheatRemainingSeconds": 30,
+  "nextPreheatEndMarginSeconds": 2,
+  "nextPreheatAheadSeconds": 15,
   "common": {
     "minSeconds": 5,
     "maxSeconds": 60

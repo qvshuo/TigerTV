@@ -1,10 +1,10 @@
 import doubanCategories from '../../shared/douban-categories.json' with { type: 'json' }
 import networkTimeouts from '../../shared/network-timeouts.json' with { type: 'json' }
+import productDefaults from '../../shared/product-defaults.json' with { type: 'json' }
 import { object, parseJson, readText } from '../common/http.ts'
 import { hotLimit, posterKey } from '../common/douban.ts'
 import { sourceRecommendation, type SourceRecommendation } from '../common/source-config.ts'
 import { foldWidth } from './lib/text.ts'
-export { object, parseJson }
 
 export type Site = { name: string; gateway?: string; ambiguousName?: boolean; recommendation?: SourceRecommendation }
 export const displaySourceName = (name: string) => name.replaceAll("🎬", "").trim()
@@ -138,7 +138,7 @@ function vodPage(value: unknown) {
 }
 
 const searchCache = new Map<string, { expires: number; works: Work[]; siteCount: number; sourceCount: number }>()
-const searchCacheTtl = 10 * 60_000
+const searchCacheTtl = productDefaults.searchCacheTtlMs
 
 export async function search(query: string, signal: AbortSignal, publish: (works: Work[]) => void) {
   signal.throwIfAborted()
@@ -175,7 +175,7 @@ export async function search(query: string, signal: AbortSignal, publish: (works
     const budget = AbortSignal.any([signal, AbortSignal.timeout(networkTimeouts.searchSiteMs)])
     const resourceIds = new Set<number>()
     try {
-      for (let page = 1; page <= 100; page++) {
+      for (let page = 1; page <= productDefaults.searchMaxPages; page++) {
         const url = gatewayUrl(`search/${encodeURIComponent(site.gateway)}`, { q: query, page: String(page) })
         const { rows, pages } = vodPage(await getJson(url, budget, networkTimeouts.catalogRequestMs))
         signal.throwIfAborted()
@@ -202,7 +202,7 @@ export async function search(query: string, signal: AbortSignal, publish: (works
           enqueuePublish()
         }
         if (!rows.length || page >= pages) break
-        if (page === 100) throw new Error('搜索分页超过 100 页')
+        if (page === productDefaults.searchMaxPages) throw new Error(`搜索分页超过 ${productDefaults.searchMaxPages} 页`)
       }
     } catch (error) {
       if (signal.aborted) return
@@ -222,10 +222,11 @@ export async function search(query: string, signal: AbortSignal, publish: (works
     flush()
   }
   signal.throwIfAborted()
-  if (!failures && sourceCount <= 10_000) {
+  if (!failures && sourceCount <= productDefaults.searchCacheMaxResults) {
     searchCache.delete(query)
     searchCache.set(query, { expires: Date.now() + searchCacheTtl, works: snapshot, siteCount: config.length, sourceCount })
-    while (searchCache.size > 5 || [...searchCache.values()].reduce((total, entry) => total + entry.sourceCount, 0) > 10_000) {
+    while (searchCache.size > productDefaults.searchCacheMaxEntries ||
+      [...searchCache.values()].reduce((total, entry) => total + entry.sourceCount, 0) > productDefaults.searchCacheMaxResults) {
       searchCache.delete(searchCache.keys().next().value!)
     }
   }
@@ -271,12 +272,14 @@ function hotCache(category: string): { at: number; items: HotItem[] } | undefine
 
 export function cachedHot(category: string): HotItem[] | undefined {
   const cached = hotCache(category)
-  if (cached && Date.now() - cached.at < 24 * 3600_000) return cached.items
+  const age = cached ? Date.now() - cached.at : -1
+  if (cached && age >= 0 && age < productDefaults.doubanStaleTtlMs) return cached.items
 }
 
 export async function hot(category: string, signal: AbortSignal, onUpdate: (items: HotItem[]) => void, priority?: RequestPriority): Promise<HotItem[]> {
   const cached = hotCache(category)
-  if (cached && Date.now() - cached.at < 6 * 3600_000) return cached.items
+  const age = cached ? Date.now() - cached.at : -1
+  if (cached && age >= 0 && age < productDefaults.doubanFreshTtlMs) return cached.items
   const items = new Map<string, HotItem>()
   let start = 0
   while (true) {

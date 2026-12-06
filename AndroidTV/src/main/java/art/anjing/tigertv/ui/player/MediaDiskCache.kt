@@ -143,20 +143,31 @@ internal object MediaDiskCache {
     ) : DataSource {
         private val listeners = mutableListOf<TransferListener>()
         private var cachedDelegate: CacheDataSource? = null
+        private var readOnlyDelegate: CacheDataSource? = null
         private var upstreamWired = false
         private var active: DataSource? = null
 
         override fun addTransferListener(transferListener: TransferListener) {
             listeners += transferListener
             cachedDelegate?.addTransferListener(transferListener)
-            if (upstreamWired && cachedDelegate == null) upstream.addTransferListener(transferListener)
+            readOnlyDelegate?.addTransferListener(transferListener)
+            if (upstreamWired && cachedDelegate == null && readOnlyDelegate == null) upstream.addTransferListener(transferListener)
         }
+
+        private fun createDelegate(cache: SimpleCache, writable: Boolean): CacheDataSource =
+            CacheDataSource.Factory()
+                .setCache(cache)
+                .setUpstreamDataSourceFactory { upstream }
+                .apply { if (!writable) setCacheWriteDataSinkFactory(null) }
+                .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+                .createDataSource()
+                .also { created -> for (listener in listeners) created.addTransferListener(listener) }
 
         override fun open(dataSpec: DataSpec): Long {
             val pair = ensure(context)
             if (pair != null) sweepIfDue(pair.first, pair.second)
-            val useDisk = pair != null && (synchronized(pair.first) { pair.second.canWrite() } || isCached(dataSpec.uri))
-            if (!useDisk) {
+            val writable = pair != null && synchronized(pair.first) { pair.second.canWrite() }
+            if (pair == null || (!writable && !isCached(dataSpec.uri))) {
                 if (!upstreamWired) {
                     for (listener in listeners) upstream.addTransferListener(listener)
                     upstreamWired = true
@@ -164,15 +175,11 @@ internal object MediaDiskCache {
                 active = upstream
                 return upstream.open(dataSpec)
             }
-            val delegate = cachedDelegate ?: CacheDataSource.Factory()
-                .setCache(pair.first)
-                .setUpstreamDataSourceFactory { upstream }
-                .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
-                .createDataSource()
-                .also { created ->
-                    for (listener in listeners) created.addTransferListener(listener)
-                    cachedDelegate = created
-                }
+            val delegate = if (writable) {
+                cachedDelegate ?: createDelegate(pair.first, true).also { cachedDelegate = it }
+            } else {
+                readOnlyDelegate ?: createDelegate(pair.first, false).also { readOnlyDelegate = it }
+            }
             active = delegate
             return delegate.open(dataSpec)
         }

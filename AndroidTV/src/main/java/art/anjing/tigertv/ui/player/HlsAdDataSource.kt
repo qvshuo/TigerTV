@@ -62,7 +62,7 @@ internal object HlsPlaylistCache {
         val key = uri to filterAds
         entries.remove(key)
         entries[key] = value
-        if (entries.size > 4) entries.remove(entries.keys.first())
+        if (entries.size > hlsPrefetchDefaults.playlistCacheEntries) entries.remove(entries.keys.first())
     }
 
     private fun firstWholeSegment(text: String, base: Uri): Uri? {
@@ -89,7 +89,7 @@ internal object HlsPlaylistCache {
         return client.newCall(request).read { response ->
             val body = response.body ?: return@read null
             if (!response.isSuccessful) return@read null
-            val limit = 10 * 1024 * 1024
+            val limit = productDefaults.maxResponseBytes
             if (body.contentLength() > limit) return@read null
             val buffer = ByteArray(8192)
             val out = ByteArrayOutputStream()
@@ -155,7 +155,9 @@ internal class HlsPlaybackSession(val uri: Uri, val filterAds: Boolean = product
     @Synchronized
     fun registerVideoVariants(variants: Map<Uri, Boolean>) {
         variantTimelines.clear()
+        val masterAliases = playlistAliases.filterValues { it == uri }
         playlistAliases.clear()
+        playlistAliases.putAll(masterAliases)
         videoVariants = variants
         activeVariant = null
         removed = emptyList()
@@ -252,21 +254,22 @@ internal class HlsAdDataSource(
         }
         delegated = false
         val playback = current
-        upstream.open(dataSpec)
-        val finalUri = upstream.uri ?: dataSpec.uri
-        resolved = finalUri
-        playback.registerAlias(dataSpec.uri, finalUri)
         val collected = ByteArrayOutputStream()
         val buffer = ByteArray(8192)
         var tooLarge = false
+        val finalUri: Uri
         try {
+            upstream.open(dataSpec)
+            finalUri = upstream.uri ?: dataSpec.uri
+            resolved = finalUri
             while (true) {
                 val count = upstream.read(buffer, 0, buffer.size)
                 if (count == C.RESULT_END_OF_INPUT) break
-                if (collected.size() + count > 10 * 1024 * 1024) { tooLarge = true; break }
+                if (collected.size() + count > productDefaults.maxResponseBytes) { tooLarge = true; break }
                 collected.write(buffer, 0, count)
             }
         } finally { upstream.close() }
+        playback.registerAlias(dataSpec.uri, finalUri)
         if (tooLarge) {
             playback.updateRemoved(dataSpec.uri, emptyList())
             delegated = true

@@ -68,6 +68,7 @@ internal fun SettingsScreen(focusDanmaku: Boolean = false) {
         saved = address
         draft = address
         savedNotice = if (address.isEmpty() && hasDefault) "已恢复默认" else "已保存"
+        scope.launch { requestFocusSafely(danmakuFocus) }
     }
     LaunchedEffect(Unit) { requestFocusSafely(if (focusDanmaku) danmakuFocus else playbackFocus) }
 

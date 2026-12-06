@@ -33,7 +33,6 @@ import art.anjing.tigertv.domain.RecentPlayback
 import art.anjing.tigertv.ui.components.MediaCard
 import art.anjing.tigertv.ui.components.SectionHeading
 import art.anjing.tigertv.ui.components.WorkPoster
-import art.anjing.tigertv.ui.components.UiMetrics
 import art.anjing.tigertv.ui.requestFocusSafely
 
 @Composable
@@ -66,7 +65,7 @@ internal fun RecentPlaybackRow(
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             WorkPoster(item.workId, listOfNotNull(workCover(item.workId), normalizeCoverUrl(item.cardSource.vodPic),
                                 normalizeCoverUrl(item.source.vodPic)).distinct(), item.cardSource.vodName,
-                                Modifier.width(44.dp).aspectRatio(2f / 3f).clip(MaterialTheme.shapes.small),
+                                Modifier.width(44.dp).aspectRatio(2f / 3f),
                                 onShown = { onCoverShown(item.workId, it) })
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(item.cardSource.vodName.ifBlank { "未命名作品" }, style = MaterialTheme.typography.titleMedium,

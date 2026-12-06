@@ -20,7 +20,7 @@ test('metadata routes keep source order, enforce CORS and project only catalog f
     expect(new Headers(init?.headers).get('User-Agent')).toContain('Safari/')
     if (url.hostname === 'm.douban.com') {
       expect(new Headers(init?.headers).get('Referer')).toBe('https://m.douban.com/tv/')
-      expect(url.searchParams.get('count')).toBe('36')
+      expect(url.searchParams.get('count')).toBe('50')
       return Response.json({ total: 50, subject_collection_items: [{ title: '片', pic: { large: 'poster', unrelated: true } }] })
     }
     expect(url.hostname).toBe('catalog.test')
@@ -174,7 +174,19 @@ test('danmaku proxy validates DANMU_API_URL, hides upstream URL and allows only 
   ])
 
   const badUpstream = createMetadata(sources, '', async () => new Response('not-json'), undefined, 'https://danmu.example.com/secret-token/')
-  expect((await badUpstream(new Request('http://localhost' + metadataPrefix + 'danmaku/api/v2/bangumi/123'))).status).toBe(502)
+  const badRes = await badUpstream(new Request('http://localhost' + metadataPrefix + 'danmaku/api/v2/bangumi/123'))
+  expect(badRes.status).toBe(502)
+  expect(badRes.headers.get('X-TigerTV-Error')).toBe('service')
+
+  const restrictedUpstream = createMetadata(sources, '', async () => new Response('denied', { status: 429 }), undefined, 'https://danmu.example.com/secret-token/')
+  const restrictedRes = await restrictedUpstream(new Request('http://localhost' + metadataPrefix + 'danmaku/api/v2/bangumi/123'))
+  expect(restrictedRes.status).toBe(429)
+  expect(restrictedRes.headers.get('X-TigerTV-Error')).toBe('restricted')
+
+  const timeoutUpstream = createMetadata(sources, '', async () => { throw new DOMException('Timed out', 'TimeoutError') }, undefined, 'https://danmu.example.com/secret-token/')
+  const timeoutRes = await timeoutUpstream(new Request('http://localhost' + metadataPrefix + 'danmaku/api/v2/bangumi/123'))
+  expect(timeoutRes.status).toBe(504)
+  expect(timeoutRes.headers.get('X-TigerTV-Error')).toBe('timeout')
 })
 
 test('danmaku proxy caches eligible responses, deduplicates and cancels orphaned singleflight requests, and gzips responses', async () => {

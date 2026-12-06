@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -33,6 +32,7 @@ import androidx.tv.material3.ListItemDefaults
 import androidx.tv.material3.Surface
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.platform.testTag
+import art.anjing.tigertv.core.productDefaults
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -104,7 +104,7 @@ fun PlaybackControls(
             if (controls.speedMenuOpen) {
                 Surface(modifier = Modifier.align(Alignment.End).padding(end = 16.dp + danmakuWidth + 12.dp).width(152.dp).heightIn(max = speedMenuHeight),
                     shape = MaterialTheme.shapes.extraLarge, tonalElevation = 3.dp) {
-                    val speeds = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
+                    val speeds = productDefaults.playbackSpeeds
                     val focusedSpeed = speeds.minBy { abs(it - snapshot.speed) }
                     Column(Modifier.verticalScroll(rememberScrollState()).padding(12.dp).focusGroup(),
                         verticalArrangement = Arrangement.spacedBy(4.dp)) {

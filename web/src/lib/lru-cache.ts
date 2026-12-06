@@ -3,8 +3,6 @@ export class LruCache<V> {
 
   constructor(private limit: number, private ttlMs?: number) {}
 
-  get size() { return this.entries.size }
-
   get(key: string): V | undefined {
     const entry = this.entries.get(key)
     if (!entry) return undefined
@@ -22,9 +20,5 @@ export class LruCache<V> {
 
   delete(key: string) {
     return this.entries.delete(key)
-  }
-
-  clear() {
-    this.entries.clear()
   }
 }

@@ -79,15 +79,15 @@ class CatalogClient internal constructor(
                 }
             }.awaitAll()
         }
-        check(successfulSites > 0 || index.sourceCount > 0) { "所有资源搜索失败" }
+        check(successfulSites > 0 || index.sourceCount > 0) { "资源暂不可用" }
         val response = SearchResponse(keyword, index.snapshot())
         searchCacheMutex.withLock {
-            if (searchCacheTtlMillis > 0 && successfulSites == sites.size && index.sourceCount <= MAX_CACHED_RESULTS) {
+            if (searchCacheTtlMillis > 0 && successfulSites == sites.size && index.sourceCount <= productDefaults.searchCacheMaxResults) {
                 searchCache.remove(keyword)
                 searchCache[keyword] = clock() to response
-                while (searchCache.size > MAX_CACHED_SEARCHES || searchCache.values.sumOf { entry ->
+                while (searchCache.size > productDefaults.searchCacheMaxEntries || searchCache.values.sumOf { entry ->
                     entry.second.works.sumOf { it.sources.size }
-                } > MAX_CACHED_RESULTS) searchCache.remove(searchCache.keys.first())
+                } > productDefaults.searchCacheMaxResults) searchCache.remove(searchCache.keys.first())
             }
         }
         return response
@@ -101,7 +101,7 @@ class CatalogClient internal constructor(
         var page = 1
         do {
             // detail supports wd too and supplies year/type/poster needed for safe aggregation.
-            val raw = network.get(apiUrl(site.api, mapOf("ac" to "detail", "wd" to keyword, "pg" to page.toString(), "pagesize" to "100")))
+            val raw = network.get(apiUrl(site.api, mapOf("ac" to "detail", "wd" to keyword, "pg" to page.toString(), "pagesize" to productDefaults.searchPageSize.toString())))
             val response = wireJson.decodeFromString<SearchPage>(raw)
             val batch = response.results(site)
             val added = batch.filter { seen.add(it.vodId) }
@@ -109,14 +109,15 @@ class CatalogClient internal constructor(
             if (added.isNotEmpty()) onPage(added)
             if (added.isEmpty() || page >= pageCount) break
             page++
-            check(page <= 100) { "搜索分页超过 100 页" }
+            check(page <= productDefaults.searchMaxPages) { "搜索分页超过 ${productDefaults.searchMaxPages} 页" }
         } while (true)
     }
 
     internal suspend fun resolveSite(source: SearchResult): SourceSite {
         val apiSite = configStore.load().apiSite
-        return (source.siteKey?.let(apiSite::get) ?: apiSite.values.singleOrNull { it.name == source.site })
-            ?: error("未找到指定站点: ${source.site}")
+        val site = if (source.siteKey != null) apiSite[source.siteKey]
+        else apiSite.values.singleOrNull { it.name == source.site }
+        return site ?: error("未找到指定站点: ${source.site}")
     }
 
     suspend fun fetch(siteName: String, vodId: Int): FetchResponse {
@@ -148,10 +149,5 @@ class CatalogClient internal constructor(
             playSources = parsePlaybackSources(item.text("vod_play_url"), item.text("vod_play_from")),
             downloadSources = parsePlaybackSources(item.text("vod_down_url"), item.text("vod_down_from"))
         )
-    }
-
-    private companion object {
-        const val MAX_CACHED_SEARCHES = 5
-        const val MAX_CACHED_RESULTS = 10_000
     }
 }

@@ -58,8 +58,4 @@ Linux 的原生任务为 `:core:linuxX64Test`、`:cli:linkReleaseExecutableLinux
 
 Android 使用 `~/.android/debug.keystore` 的 `androiddebugkey`，CI 从 Android 签名 secrets 恢复同一密钥。证书 SHA-256 为 `0d81ab7cb1a16d58d91a953fe62049eb77fc840cc544a297ae1854f54bc73b96`。发布时提升 versionCode，不生成替代密钥。CI 正式发布构建同时读取可选的 `DANMU_API_URL` secret 注入默认弹幕服务地址（push 与 PR 的 debug 构建不注入）。
 
-### 从 4.4.2 升级到 5.0.0
-
-Android 可覆盖安装并保留搜索历史。旧播放记录按资源站和集名索引，5.0.0 按具体资源和分集定位，旧记录不会出现在「继续观看」，旧进度也不会用于续播。CLI 会重新下载来源配置，并写入新日志文件，旧缓存和日志文件仍留在本地。Quantumult X 子命令和 Agent Skill 已移除，macOS SwiftUI 客户端已停止发布，macOS arm64 CLI 继续提供。
-
 [Web 部署](development/web.md) · [HLS 与真实来源验收](development/android-tv-sources.md) · [弹幕开发](development/danmu-api.md)

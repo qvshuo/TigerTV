@@ -16,7 +16,7 @@ private fun chineseNumber(value: String): Int? {
     }
     if (allAscii) return if (value.length <= 9 && ascii > 0) ascii else value.toIntOrNull()?.takeIf { it > 0 }
     if ('十' !in value && '百' !in value) {
-        var result = 0
+        var result = 0L
         for (c in value) {
             val d = when (c) {
                 '两', '兩' -> 2
@@ -24,10 +24,11 @@ private fun chineseNumber(value: String): Int? {
                 else -> "零一二三四五六七八九".indexOf(c).takeIf { it >= 0 } ?: return null
             }
             result = result * 10 + d
+            if (result > Int.MAX_VALUE) return null
         }
-        return result.takeIf { it > 0 }
+        return result.toInt().takeIf { it > 0 }
     }
-    var sum = 0
+    var sum = 0L
     var digit = 0
     for (c in value) when (c) {
         in "零〇一二两兩三四五六七八九" -> digit = when (c) {
@@ -36,12 +37,14 @@ private fun chineseNumber(value: String): Int? {
             else -> "零一二三四五六七八九".indexOf(c)
         }
         '十', '百' -> {
-            sum += (if (digit == 0) 1 else digit) * if (c == '十') 10 else 100
+            sum += (if (digit == 0) 1L else digit.toLong()) * if (c == '十') 10L else 100L
+            if (sum > Int.MAX_VALUE) return null
             digit = 0
         }
         else -> return null
     }
-    return (sum + digit).takeIf { it > 0 }
+    val total = sum + digit
+    return if (total in 1L..Int.MAX_VALUE) total.toInt() else null
 }
 
 private val seasonPattern = Regex(selectionRules.textPatterns.season, RegexOption.IGNORE_CASE)

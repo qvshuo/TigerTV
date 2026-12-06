@@ -11,18 +11,20 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import kotlin.coroutines.coroutineContext
+import kotlin.coroutines.ContinuationInterceptor
 import kotlin.math.roundToLong
 
 @Serializable data class DanmakuTitle(val id: Long, val title: String, val source: String)
 @Serializable data class DanmakuEpisode(val id: Long, val title: String, val number: String, val season: Int? = null, val seasonId: String = "")
-@Serializable data class DanmakuChoice(val title: DanmakuTitle, val episode: DanmakuEpisode)
+@Serializable data class DanmakuChoice(val title: DanmakuTitle, val episode: DanmakuEpisode, val savedAt: Long = 0L)
 data class DanmakuComment(val timeMs: Long, val text: String, val mode: Int, val color: Int)
 data class DanmakuTrack(val referenceDurationMs: Long?, val comments: List<DanmakuComment>)
 
@@ -88,48 +90,102 @@ private data class StoredDanmakuIndex(
 )
 
 /** Explicit title/episode selection: matching a title does not establish timeline alignment. */
-class DanmakuClient internal constructor(private val network: Network, baseUrl: String, private val tracks: DanmakuTrackCache) {
-    constructor(network: Network, baseUrl: String) : this(network, baseUrl, DanmakuTrackCache(::nowMillis))
+class DanmakuClient internal constructor(
+    private val network: Network,
+    baseUrl: String,
+    private val tracks: DanmakuTrackCache,
+    private val log: suspend (String, Exception) -> Unit = { _, _ -> },
+    private val ownsCache: Boolean = false,
+) {
+    constructor(network: Network, baseUrl: String) : this(network, baseUrl, DanmakuTrackCache(::nowMillis), ownsCache = true)
+    fun close() {
+        if (ownsCache) tracks.close()
+    }
     private val base = baseUrl.trimEnd('/')
+
+    private suspend fun <T> withRetry(route: String, block: suspend () -> T): T {
+        val maxRetries = selectionRules.retryAttempts.coerceAtLeast(0)
+        var attempt = 0
+        while (true) {
+            try {
+                return block()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                log("danmaku:$route#${attempt + 1}", error)
+                if (attempt >= maxRetries || !isTransientDanmakuError(error)) throw error
+                attempt++
+                delay(selectionRules.retryDelayMs)
+            }
+        }
+    }
+
+    private fun searchUrl(keyword: String): String =
+        URLBuilder("$base/api/v2/search/anime").apply { parameters.append("keyword", keyword) }.buildString()
+
+    private fun episodesUrl(titleId: Long): String = "$base/api/v2/bangumi/$titleId"
+
+    private fun commentUrl(episodeId: Long): String = "$base/api/v2/comment/$episodeId?format=json&duration=true"
+
+    suspend fun cachedSearch(keyword: String): List<DanmakuTitle>? = tracks.peekSearch(searchUrl(keyword))
+
+    suspend fun cachedEpisodes(titleId: Long): List<DanmakuEpisode>? {
+        require(titleId > 0)
+        return tracks.peekEpisodes(episodesUrl(titleId))
+    }
+
+    suspend fun cachedComments(episodeId: Long): DanmakuTrack? {
+        require(episodeId > 0)
+        return tracks.peekTrack(commentUrl(episodeId))
+    }
+
     suspend fun search(keyword: String, fresh: Boolean = false): List<DanmakuTitle> {
-        val url = URLBuilder("$base/api/v2/search/anime").apply { parameters.append("keyword", keyword) }.buildString()
+        val url = searchUrl(keyword)
         return tracks.cachedOrFetchSearch(url, fresh) {
-            val response = danmakuJson.decodeFromString<DanmakuSearchResponse>(network.get(url, selectionRules.searchTimeoutMs))
-            check(response.success) { "Danmaku search failed" }
-            response.animes.mapNotNull { item ->
-                val id = item.animeId ?: return@mapNotNull null
-                DanmakuTitle(id, item.animeTitle, item.source)
+            withRetry("search") {
+                val raw = network.get(url, selectionRules.searchTimeoutMs, socketTimeoutMillis = selectionRules.searchTimeoutMs)
+                val response = danmakuJson.decodeFromString<DanmakuSearchResponse>(raw)
+                if (!response.success) throw DanmakuServiceException("Danmaku search failed")
+                response.animes.mapNotNull { item ->
+                    val id = item.animeId ?: return@mapNotNull null
+                    DanmakuTitle(id, item.animeTitle, item.source)
+                }
             }
         }
     }
     suspend fun episodes(titleId: Long): List<DanmakuEpisode> {
         require(titleId > 0)
-        val url = "$base/api/v2/bangumi/$titleId"
+        val url = episodesUrl(titleId)
         return tracks.cachedOrFetchEpisodes(url) {
-            val response = danmakuJson.decodeFromString<DanmakuBangumiResponse>(network.get(url, selectionRules.episodesTimeoutMs))
-            check(response.success) { "Danmaku episodes failed" }
-            val bangumi = response.bangumi ?: return@cachedOrFetchEpisodes emptyList()
-            val workSeason = danmakuSeason(bangumi.animeTitle)
-            val seasonById = bangumi.seasons.associate { item ->
-                val n = danmakuSeason(item.name)
-                item.id to (if (bangumi.seasons.size == 1 && n == 1) workSeason ?: n else n)
-            }
-            bangumi.episodes.mapNotNull { item ->
-                val id = item.episodeId ?: return@mapNotNull null
-                DanmakuEpisode(
-                    id, item.episodeTitle, item.episodeNumber,
-                    item.seasonId.takeIf { it.isNotEmpty() }?.let(seasonById::get), item.seasonId,
-                )
+            withRetry("bangumi/$titleId") {
+                val raw = network.get(url, selectionRules.episodesTimeoutMs, socketTimeoutMillis = selectionRules.episodesTimeoutMs)
+                val response = danmakuJson.decodeFromString<DanmakuBangumiResponse>(raw)
+                if (!response.success) throw DanmakuServiceException("Danmaku episodes failed")
+                val bangumi = response.bangumi ?: return@withRetry emptyList()
+                val workSeason = danmakuSeason(bangumi.animeTitle)
+                val seasonById = bangumi.seasons.associate { item ->
+                    val n = danmakuSeason(item.name)
+                    item.id to (if (bangumi.seasons.size == 1 && n == 1) workSeason ?: n else n)
+                }
+                bangumi.episodes.mapNotNull { item ->
+                    val id = item.episodeId ?: return@mapNotNull null
+                    DanmakuEpisode(
+                        id, item.episodeTitle, item.episodeNumber,
+                        item.seasonId.takeIf { it.isNotEmpty() }?.let(seasonById::get), item.seasonId,
+                    )
+                }
             }
         }
     }
     suspend fun comments(episodeId: Long, manual: Boolean = false): DanmakuTrack {
         require(episodeId > 0)
-        val url = "$base/api/v2/comment/$episodeId?format=json&duration=true"
+        val url = commentUrl(episodeId)
         val timeout = if (manual) selectionRules.manualTrackTimeoutMs else selectionRules.trackTimeoutMs
         return tracks.cachedOrFetchTrack(url, manual) {
-            val text = network.get(url, timeout, socketTimeoutMillis = timeout)
-            withContext(Dispatchers.Default) { parseDanmakuTrack(text) }
+            withRetry("comment/$episodeId") {
+                val text = network.get(url, timeout, socketTimeoutMillis = timeout)
+                withContext(Dispatchers.Default) { parseDanmakuTrack(text) }
+            }
         }
     }
 }
@@ -140,6 +196,7 @@ internal class DanmakuTrackCache(
     private val maxMemoryEntries: Int = selectionRules.trackMemoryCacheEntries,
     private val storage: Storage? = null,
     private val directory: String? = null,
+    private val log: suspend (String, Exception) -> Unit = { _, _ -> },
 ) {
     private class LruMap<T>(
         private val scope: CoroutineScope,
@@ -166,6 +223,12 @@ internal class DanmakuTrackCache(
             if (entries.size > limit) entries.remove(entries.keys.first())
         }
 
+        suspend fun peek(key: String): T? = lock.withLock { getLocked(key) }
+
+        suspend fun put(key: String, value: T) {
+            lock.withLock { putLocked(key, value) }
+        }
+
         suspend fun dedupe(
             key: String,
             flightKey: String = key,
@@ -189,9 +252,9 @@ internal class DanmakuTrackCache(
                     }
                 }
             }
+            val dispatcher = currentCoroutineContext()[ContinuationInterceptor] ?: Dispatchers.Default
             var joined: InFlight<T>? = null
             var created: InFlight<T>? = null
-            val callerContext = coroutineContext.minusKey(Job)
             lock.withLock {
                 getLocked(key)?.let { return it }
                 val active = inFlight[flightKey]
@@ -202,7 +265,7 @@ internal class DanmakuTrackCache(
                     val generation = generations[key] ?: 0
                     val deferred = CompletableDeferred<T>()
                     val entry = InFlight(deferred)
-                    val job = scope.launch(callerContext, start = CoroutineStart.LAZY) {
+                    val job = scope.launch(dispatcher, start = CoroutineStart.LAZY) {
                         try {
                             val value = fetch()
                             if (keep(value)) {
@@ -260,6 +323,17 @@ internal class DanmakuTrackCache(
         scope.cancel()
     }
 
+    suspend fun peekSearch(url: String): List<DanmakuTitle>? = searches.peek(url)
+
+    suspend fun peekEpisodes(url: String): List<DanmakuEpisode>? = episodes.peek(url)
+
+    suspend fun peekTrack(url: String): DanmakuTrack? {
+        tracks.peek(url)?.let { return it }
+        val disk = readDisk(url) ?: return null
+        if (disk.comments.isNotEmpty()) tracks.put(url, disk)
+        return disk
+    }
+
     suspend fun cachedOrFetchSearch(url: String, fresh: Boolean, fetch: suspend () -> List<DanmakuTitle>): List<DanmakuTitle> =
         searches.dedupe(url, fresh = fresh, keep = { it.isNotEmpty() }, fetch = fetch)
 
@@ -285,8 +359,13 @@ internal class DanmakuTrackCache(
                 try {
                     val index = danmakuJson.decodeFromString<StoredDanmakuIndex>(store.read("$dir/index.json") ?: return@withLock null)
                     val entry = index.entries.firstOrNull { it.key == key } ?: return@withLock null
-                    if (clock() - entry.savedAt !in 0 until ttlMillis) return@withLock null
+                    val now = clock()
+                    if (now - entry.savedAt !in 0 until ttlMillis) return@withLock null
                     val stored = danmakuJson.decodeFromString<StoredDanmakuTrack>(store.read("$dir/slot-${entry.slot}.json") ?: return@withLock null)
+                    if (index.entries.lastOrNull()?.key != key) {
+                        val touched = index.entries.filterNot { it.key == key } + entry
+                        cacheRead { store.writeAtomic("$dir/index.json", danmakuJson.encodeToString(StoredDanmakuIndex(touched))) }
+                    }
                     val count = minOf(stored.t.size, stored.c.size, stored.x.size)
                     val comments = ArrayList<DanmakuComment>(count)
                     for (i in 0 until count) {
@@ -295,7 +374,8 @@ internal class DanmakuTrackCache(
                     DanmakuTrack(stored.d, comments)
                 } catch (e: CancellationException) {
                     throw e
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    log("danmaku:cache-read", e)
                     null
                 }
             }
@@ -316,7 +396,7 @@ internal class DanmakuTrackCache(
                     val used = current.mapTo(mutableSetOf()) { it.slot }
                     val slot = existing?.slot
                         ?: (0 until slotCount).firstOrNull { it !in used }
-                        ?: current.minByOrNull { it.savedAt }?.slot
+                        ?: current.firstOrNull()?.slot
                         ?: 0
                     val updated = current.filterNot { it.key == key || it.slot == slot } +
                         StoredDanmakuSlot(key, slot, clock())
@@ -335,7 +415,8 @@ internal class DanmakuTrackCache(
                     store.writeAtomic("$dir/index.json", danmakuJson.encodeToString(StoredDanmakuIndex(updated)))
                 } catch (e: CancellationException) {
                     throw e
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    log("danmaku:cache-write", e)
                 }
             }
         }

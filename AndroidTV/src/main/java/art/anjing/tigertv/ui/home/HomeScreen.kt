@@ -8,15 +8,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.runtime.saveable.Saver
@@ -36,8 +33,11 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -86,7 +86,6 @@ fun HomeScreen(viewModel: TigerTVViewModel, onSearch: () -> Unit, onSettings: ()
     val recent = viewModel.recentPlayback
     val desiredRecent = if (active) (pendingFocus as? PendingFocus.Recent)?.id else null
 
-    LaunchedEffect(Unit) { viewModel.loadHotSearchCategories() }
     LaunchedEffect(active, pendingFocus, viewModel.recentPlaybackLoaded, recent) {
         if (!active || pendingFocus != PendingFocus.Initial || !viewModel.recentPlaybackLoaded) return@LaunchedEffect
         pendingFocus = recent.firstOrNull()?.let { PendingFocus.Recent(it.workId) } ?: PendingFocus.Header
@@ -100,8 +99,8 @@ fun HomeScreen(viewModel: TigerTVViewModel, onSearch: () -> Unit, onSettings: ()
     DisposableEffect(viewModel) {
         onDispose { viewModel.cancelHotSearchWarmup() }
     }
-    LaunchedEffect(viewModel.selectedHotCategory, viewModel.hotSearchRevision) {
-        viewModel.loadHotSearches()
+    LaunchedEffect(Unit) {
+        if (viewModel.hotSearches.isEmpty()) viewModel.loadHotSearches()
     }
     val desiredCard = if (active && viewModel.recentPlaybackLoaded && !viewModel.isLoadingHotSearches) {
         (pendingFocus as? PendingFocus.HotCard)?.id
@@ -114,7 +113,9 @@ fun HomeScreen(viewModel: TigerTVViewModel, onSearch: () -> Unit, onSettings: ()
             val rowIndex = index / 5 + if (recent.isEmpty()) 2 else 3
             if (listState.layoutInfo.visibleItemsInfo.none { it.index == rowIndex }) {
                 listState.scrollToItem(rowIndex)
-                snapshotFlow { listState.layoutInfo.visibleItemsInfo.any { it.index == rowIndex } }.first { it }
+                withTimeoutOrNull(2_000) {
+                    snapshotFlow { listState.layoutInfo.visibleItemsInfo.any { it.index == rowIndex } }.first { it }
+                }
             }
             requestFocusSafely(cardFocus)
         } else {
@@ -230,6 +231,7 @@ private val homeNavigationKeys = setOf(Key.DirectionUp, Key.DirectionDown, Key.D
 @Composable
 internal fun SearchScreen(viewModel: TigerTVViewModel, onResults: () -> Unit) {
     val focus = remember { FocusRequester() }
+    val scope = rememberCoroutineScope()
     fun search() { if (viewModel.search()) onResults() }
     LaunchedEffect(Unit) { requestFocusSafely(focus) }
 
@@ -258,7 +260,14 @@ internal fun SearchScreen(viewModel: TigerTVViewModel, onResults: () -> Unit) {
         if (viewModel.searchHistory.isNotEmpty()) {
             SearchHistoryRow(viewModel.searchHistory,
                 onSelect = { viewModel.onKeywordChange(it); search() },
-                onRemove = viewModel::removeHistory, onClear = viewModel::clearHistory)
+                onRemove = {
+                    viewModel.removeHistory(it)
+                    if (viewModel.searchHistory.isEmpty()) scope.launch { requestFocusSafely(focus) }
+                },
+                onClear = {
+                    viewModel.clearHistory()
+                    scope.launch { requestFocusSafely(focus) }
+                })
         }
     }
 }

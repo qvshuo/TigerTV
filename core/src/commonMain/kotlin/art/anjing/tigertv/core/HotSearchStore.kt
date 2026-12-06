@@ -40,9 +40,9 @@ class HotSearchStore internal constructor(
                 ?: cacheRead { storage.read(path)?.let { text -> wireJson.decodeFromString<HotSearchCache>(text) } }
                     ?.also { slot.cached = it }
             val age = cached?.let { now - it.fetchedAtMillis }
-            if (cached != null && age != null && age in 0 until FRESH_TTL_MS) return@withLock cached.titles
+            if (cached != null && age != null && age in 0 until productDefaults.doubanFreshTtlMs) return@withLock cached.titles
             try {
-                val pageSize = 50
+                val pageSize = productDefaults.doubanPageSize
                 val items = linkedMapOf<String, HotSearchItem>()
                 var start = 0
                 do {
@@ -76,12 +76,8 @@ class HotSearchStore internal constructor(
                 throw e
             } catch (e: Exception) {
                 log("hotSearches:$category", e)
-                if (cached != null && age != null && age in 0 until CoreService.DAY) cached.titles else emptyList()
+                if (cached != null && age != null && age in 0 until productDefaults.doubanStaleTtlMs) cached.titles else emptyList()
             }
         }
-    }
-
-    private companion object {
-        const val FRESH_TTL_MS = 6 * 60 * 60 * 1000L
     }
 }

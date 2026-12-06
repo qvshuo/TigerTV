@@ -52,7 +52,7 @@ fun SearchHistoryRow(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
         ) {
-            items(history) { item ->
+            items(history, key = { it }) { item ->
                 SelectionChip(
                     selected = false,
                     verticalPadding = UiSpacing.xs,

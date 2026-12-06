@@ -1,4 +1,18 @@
+import productDefaults from '../../shared/product-defaults.json' with { type: 'json' }
+
 const integerFields = new Set(['code', 'pagecount', 'vod_id'])
+
+export class HttpStatusError extends Error {
+  readonly status: number
+  readonly errorKind?: string
+
+  constructor(status: number, errorKind?: string) {
+    super(`HTTP ${status}`)
+    this.name = 'HttpStatusError'
+    this.status = status
+    this.errorKind = errorKind
+  }
+}
 
 export function object(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
@@ -12,7 +26,8 @@ export function parseJson(text: string, fields = integerFields): unknown {
 export async function readBounded<T>(response: Response, limit: number, consume: (bytes: Uint8Array) => void, result: () => T): Promise<T> {
   if (!response.ok || Number(response.headers.get('Content-Length')) > limit) {
     void response.body?.cancel().catch(() => {})
-    throw new Error(response.ok ? '响应过大' : `HTTP ${response.status}`)
+    if (!response.ok) throw new HttpStatusError(response.status, response.headers.get('X-TigerTV-Error') ?? undefined)
+    throw new Error('响应过大')
   }
   const reader = response.body?.getReader()
   if (!reader) throw new Error('响应为空')
@@ -50,9 +65,9 @@ export function readBytes(response: Response, limit: number): Promise<Uint8Array
   })
 }
 
-export function readText(response: Response) {
+export function readText(response: Response, limit = productDefaults.maxResponseBytes) {
   const decoder = new TextDecoder()
   let text = ''
-  return readBounded(response, 10 * 1024 * 1024, bytes => { text += decoder.decode(bytes, { stream: true }) },
+  return readBounded(response, limit, bytes => { text += decoder.decode(bytes, { stream: true }) },
     () => text + decoder.decode())
 }

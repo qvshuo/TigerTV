@@ -20,7 +20,11 @@ function posterDatabase() {
   if (database) return database
   const request = indexedDB.open('tigertv-posters-v1', 1)
   request.onupgradeneeded = () => request.result.createObjectStore(storeName, { keyPath: 'url' }).createIndex('at', 'at')
-  return database = result(request).catch(error => {
+  return database = result(request).then(db => {
+    db.onclose = () => { database = undefined }
+    db.onversionchange = () => { db.close(); database = undefined }
+    return db
+  }).catch(error => {
     database = undefined
     throw error
   })

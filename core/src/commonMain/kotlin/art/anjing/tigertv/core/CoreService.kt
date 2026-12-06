@@ -17,7 +17,7 @@ class CoreService(
     private val client: HttpClient = platformHttpClient(),
     clock: () -> Long = ::nowMillis,
     private val logger: Logger = FileLogger(storage, "$directory/tigertv.log"),
-    searchCacheTtlMillis: Long = 600_000,
+    searchCacheTtlMillis: Long = productDefaults.searchCacheTtlMs,
     configUrls: List<Pair<String, Long>> = listOf(CONFIG_CDN_URL to networkTimeouts.configRequestMs, CONFIG_RAW_URL to 5_000L),
     historyDirectory: String = directory,
 ) {
@@ -31,7 +31,8 @@ class CoreService(
         ttlMillis = selectionRules.trackTtlMs,
         maxMemoryEntries = selectionRules.trackMemoryCacheEntries,
         storage = storage,
-        directory = "$directory/danmaku",
+        directory = "$historyDirectory/danmaku",
+        log = ::log,
     )
 
     val config = SourceConfigStore(directory, source, storage, network, clock, configUrls, ::log)
@@ -40,7 +41,7 @@ class CoreService(
     val covers = CoverResolver(directory, storage, catalog, clock, ::log)
     val history = HistoryStore(historyDirectory, storage, clock, ::log)
 
-    fun danmakuClient(baseUrl: String): DanmakuClient = DanmakuClient(network, baseUrl, danmakuTracks)
+    fun danmakuClient(baseUrl: String): DanmakuClient = DanmakuClient(network, baseUrl, danmakuTracks, ::log)
 
     fun close() {
         danmakuTracks.close()

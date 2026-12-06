@@ -1,4 +1,6 @@
-export const hotLimit = 36
+import productDefaults from '../../shared/product-defaults.json' with { type: 'json' }
+
+export const hotLimit = productDefaults.doubanPageSize
 
 export const posterRoute = /^poster\/(img[1-9])\/(p\d{1,20}\.jpg)$/
 

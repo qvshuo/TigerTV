@@ -1,10 +1,11 @@
 import danmakuSelection from '../../shared/danmaku-selection.json' with { type: 'json' }
 import doubanCategories from '../../shared/douban-categories.json' with { type: 'json' }
 import networkTimeouts from '../../shared/network-timeouts.json' with { type: 'json' }
+import productDefaults from '../../shared/product-defaults.json' with { type: 'json' }
 import { isIP } from 'node:net'
 import { gzip } from 'node:zlib'
 import { promisify } from 'node:util'
-import { object, parseJson, readBytes, readText } from '../common/http.ts'
+import { HttpStatusError, object, parseJson, readBytes, readText } from '../common/http.ts'
 import { createInFlightDeduper } from '../common/in-flight.ts'
 
 const gzipAsync = promisify(gzip)
@@ -78,6 +79,32 @@ const maxDanmakuCacheBytes = 64 * 1024 * 1024
 const maxPosterCacheBytes = 16 * 1024 * 1024
 const hotCacheTtlMs = 5 * 60_000
 const posterCacheTtlMs = 30 * 60_000
+
+class DanmakuServiceError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'DanmakuServiceError'
+  }
+}
+
+function classifyDanmakuUpstream(error: unknown) {
+  if (error instanceof HttpStatusError) {
+    if (error.status === 401 || error.status === 403 || error.status === 429) {
+      return { status: error.status, kind: 'restricted', message: 'Danmaku upstream restricted', reason: `HTTP ${error.status}` }
+    }
+    if (error.status === 408 || error.status === 504) {
+      return { status: 504, kind: 'timeout', message: 'Danmaku upstream timeout', reason: `HTTP ${error.status}` }
+    }
+    return { status: 502, kind: 'service', message: 'Danmaku upstream error', reason: `HTTP ${error.status}` }
+  }
+  if (error instanceof DOMException && (error.name === 'TimeoutError' || error.name === 'AbortError')) {
+    return { status: 504, kind: 'timeout', message: 'Danmaku upstream timeout', reason: error.name }
+  }
+  if (error instanceof SyntaxError || (error instanceof Error && (error.name === 'DanmakuServiceError' || error.message === '响应过大' || error.message === '响应为空'))) {
+    return { status: 502, kind: 'service', message: 'Danmaku upstream error', reason: error instanceof Error ? error.name : 'SyntaxError' }
+  }
+  return { status: 502, kind: 'unreachable', message: 'Upstream metadata unavailable', reason: error instanceof Error ? error.name : 'Error' }
+}
 
 type DanmakuCacheEntry = {
   raw: Uint8Array<ArrayBuffer>
@@ -154,7 +181,10 @@ export function createMetadata(sites: Map<string, Site>, origin = '', requestUps
     })
     if (origin) {
       headers.set('Vary', 'Origin')
-      if (request.headers.get('Origin') === origin) headers.set('Access-Control-Allow-Origin', origin)
+      if (request.headers.get('Origin') === origin) {
+        headers.set('Access-Control-Allow-Origin', origin)
+        headers.set('Access-Control-Expose-Headers', 'X-TigerTV-Error')
+      }
     }
     const json = (value: unknown, status = 200) => Response.json(value, { status, headers })
     const fail = (status: number, error: string) => json({ error }, status)
@@ -218,7 +248,7 @@ export function createMetadata(sites: Map<string, Site>, origin = '', requestUps
       if (request.signal.aborted) return fail(502, 'Upstream metadata unavailable')
       let flight = danmakuFlights.join(cacheKey, request.signal)
       if (!flight) {
-        if (pending >= backgroundLimit) return fail(503, 'Metadata busy')
+        if (pending >= upstreamLimit) return fail(503, 'Metadata busy')
         const ttl = danmakuTtl
         const isTrack = danmakuTrack
         const requestTimeout = timeout ?? upstreamTimeout
@@ -229,9 +259,9 @@ export function createMetadata(sites: Map<string, Site>, origin = '', requestUps
               headers: upstreamHeaders, redirect: 'error',
               signal: AbortSignal.any([sharedSignal, AbortSignal.timeout(requestTimeout)]),
             })
-            const raw = await readBytes(response, 10 * 1024 * 1024)
+            const raw = await readBytes(response, productDefaults.maxResponseBytes)
             const parsed = JSON.parse(decoder.decode(raw))
-            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Invalid danmaku response')
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new DanmakuServiceError('Invalid danmaku response')
             const record = parsed as Record<string, unknown>
             const eligible = isTrack
               ? Array.isArray(record.comments) && record.comments.length > 0
@@ -249,8 +279,12 @@ export function createMetadata(sites: Map<string, Site>, origin = '', requestUps
         const raw = await flight
         const entry = danmakuCache.get(cacheKey) ?? { raw, expiresAt: 0, size: 0 }
         return serveDanmaku(cacheKey, entry, request, headers)
-      } catch {
-        return fail(502, 'Upstream metadata unavailable')
+      } catch (error) {
+        if (request.signal.aborted) return fail(502, 'Upstream metadata unavailable')
+        const classified = classifyDanmakuUpstream(error)
+        console.warn('[metadata:danmaku]', danmakuRoute, classified.reason)
+        headers.set('X-TigerTV-Error', classified.kind)
+        return fail(classified.status, classified.message)
       }
     } else if (poster) {
       target = new URL(`https://${poster[1]}.doubanio.com/view/photo/m_ratio_poster/public/${poster[2]}`)
@@ -293,11 +327,11 @@ export function createMetadata(sites: Map<string, Site>, origin = '', requestUps
       if (operation === 'search') {
         const keyword = params.get('q')?.trim()
         const page = params.get('page') ?? '1'
-        if (!keyword || keyword.length > 120 || !validNumber(page, 100) ||
+        if (!keyword || keyword.length > 120 || !validNumber(page, productDefaults.searchMaxPages) ||
           [...params.keys()].some(name => name !== 'q' && name !== 'page')) return fail(400, 'Invalid search')
         query.set('wd', keyword)
         query.set('pg', page)
-        query.set('pagesize', '100')
+        query.set('pagesize', String(productDefaults.searchPageSize))
         fields = cardFields
       } else {
         const id = params.get('id') ?? ''
@@ -347,7 +381,7 @@ export function createMetadata(sites: Map<string, Site>, origin = '', requestUps
         if (!Array.isArray(rows) || rows.some(row => !row || typeof row !== 'object' || Array.isArray(row))) {
           throw new Error('Invalid catalog list')
         }
-        const list = rows.slice(0, 100).map(row => pick(object(row), fields!))
+        const list = rows.map(row => pick(object(row), fields!))
         return json({ code: data.code, pagecount: data.pagecount, list })
       }
       const { subject_collection_items: rows, total } = object(JSON.parse(text))

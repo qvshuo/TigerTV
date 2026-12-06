@@ -9,8 +9,14 @@ internal data class HlsHeuristics(
     val audioCodecs: Set<String>,
     val playlistTtlMs: Long,
     val prefetchTimeoutMs: Long,
+    val segmentPrefetchTimeoutMs: Long,
     val warmSegmentTtlMs: Long,
     val maxSegmentBytes: Int,
+    val playlistCacheEntries: Int,
+    val maxPendingPrefetchBytes: Int,
+    val nextPreheatRemainingSeconds: Int,
+    val nextPreheatEndMarginSeconds: Int,
+    val nextPreheatAheadSeconds: Int,
     val common: CommonAdRules,
     val strategies: List<AdStrategy>,
 )
@@ -34,17 +40,34 @@ internal data class AdStrategy(
 data class HlsPrefetchDefaults(
     val playlistTtlMs: Long,
     val prefetchTimeoutMs: Long,
+    val segmentPrefetchTimeoutMs: Long,
     val warmSegmentTtlMs: Long,
     val maxSegmentBytes: Int,
+    val playlistCacheEntries: Int,
+    val maxPendingPrefetchBytes: Int,
+    val nextPreheatRemainingSeconds: Int,
+    val nextPreheatEndMarginSeconds: Int,
+    val nextPreheatAheadSeconds: Int,
 )
 
 val hlsPrefetchDefaults: HlsPrefetchDefaults by lazy {
     hlsHeuristics.let {
-        HlsPrefetchDefaults(it.playlistTtlMs, it.prefetchTimeoutMs, it.warmSegmentTtlMs, it.maxSegmentBytes)
+        HlsPrefetchDefaults(
+            it.playlistTtlMs,
+            it.prefetchTimeoutMs,
+            it.segmentPrefetchTimeoutMs,
+            it.warmSegmentTtlMs,
+            it.maxSegmentBytes,
+            it.playlistCacheEntries,
+            it.maxPendingPrefetchBytes,
+            it.nextPreheatRemainingSeconds,
+            it.nextPreheatEndMarginSeconds,
+            it.nextPreheatAheadSeconds,
+        )
     }
 }
 
-internal val hlsHeuristics by lazy { Json.decodeFromString<HlsHeuristics>(hlsHeuristicsJson) }
+internal val hlsHeuristics by lazy { wireJson.decodeFromString<HlsHeuristics>(hlsHeuristicsJson) }
 private val uriAuthority = Regex("^(?:[A-Za-z][A-Za-z0-9+.-]*:)?//[^/]*")
 private fun uriPath(uri: String) = uri.substringBefore('?').substringBefore('#').replaceFirst(uriAuthority, "")
 

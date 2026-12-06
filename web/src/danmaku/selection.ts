@@ -1,9 +1,9 @@
 import selectionRules from '../../../shared/danmaku-selection.json' with { type: 'json' }
-import type { DanmakuClient, DanmakuEpisode, Title, Track } from './client.ts'
+import { classifyDanmakuError, type DanmakuClient, type DanmakuEpisode, type DanmakuErrorKind, type Title, type Track } from './client.ts'
 import { danmakuSearchKeyword, matchingEpisode, season, titleCandidates } from './matching.ts'
 
-export type DanmakuMatch = { title: Title; episode: DanmakuEpisode; episodes: DanmakuEpisode[] }
-export type SavedDanmakuEpisode = { title: number; id: number; titleItem?: Title; episodeItem?: DanmakuEpisode }
+export type DanmakuMatch = { title: Title; episode: DanmakuEpisode; episodes: DanmakuEpisode[]; episodesIncomplete?: boolean }
+export type SavedDanmakuEpisode = { title: number; id: number; titleItem?: Title; episodeItem?: DanmakuEpisode; savedAt?: number }
 
 const { platformPriority, durationDivisor, minimumToleranceMs, maximumToleranceMs, minimumCountRatio } = selectionRules
 const priority = (source: string) => {
@@ -11,6 +11,16 @@ const priority = (source: string) => {
   return index < 0 ? platformPriority.length : index
 }
 const scrollingCount = (track: Track) => track.comments.reduce((count, item) => count + Number(item.mode === 1), 0)
+const errorSeverity = (kind: DanmakuErrorKind) => {
+  switch (kind) {
+    case 'restricted': return 4
+    case 'timeout': return 3
+    case 'unreachable': return 2
+    case 'service': return 1
+    case 'notFound': return 0
+  }
+}
+
 export function shouldUpgrade(current: Track, next: Track) {
   const currentCount = scrollingCount(current)
   const currentMs = Math.round(current.duration * 1000)
@@ -27,60 +37,101 @@ export function shouldReplace(current: Track | undefined, currentPriority: numbe
   return incomingPriority < currentPriority && !shouldUpgrade(incoming, current)
 }
 
-export async function autoMatch(client: DanmakuClient, query: string, year: string, episodeName: string,
-  memory: { title?: number; episode?: SavedDanmakuEpisode }, publish: (track: Track, match: DanmakuMatch) => void,
-  signal: AbortSignal, onTitles?: (titles: Title[]) => void) {
+export async function autoMatch(
+  client: DanmakuClient,
+  query: string,
+  year: string,
+  episodeName: string,
+  memory: { title?: number; episode?: SavedDanmakuEpisode; autoEpisode?: SavedDanmakuEpisode },
+  publish: (track: Track, match: DanmakuMatch) => void,
+  signal: AbortSignal,
+  onTitles?: (titles: Title[]) => void,
+  onAutoMatch?: (choice: SavedDanmakuEpisode) => void,
+) {
   let budget = selectionRules.requestBudget
   let loadError: unknown
   let blocked = false
   function failed(error: unknown) {
     if (signal.aborted) return
-    loadError = error
-    blocked ||= error instanceof Error && /^HTTP (401|403|429)$/.test(error.message)
+    const kind = classifyDanmakuError(error, signal)
+    if (loadError === undefined || errorSeverity(kind) > errorSeverity(classifyDanmakuError(loadError, signal))) {
+      loadError = error
+    }
+    blocked ||= kind === 'restricted'
   }
   const expectedSeason = season(query) ?? season(episodeName)
   async function resolveEpisode(title: Title): Promise<DanmakuMatch | undefined> {
     try {
-      if (!budget || blocked) return
-      budget--
-      const episodes = await client.episodes(title.id)
-      const episode = matchingEpisode(episodes, episodeName, expectedSeason)
-      if (episode) return { title, episode, episodes }
+      const cached = client.cachedEpisodes(title.id)
+      const episodes = cached ?? (() => {
+        if (!budget || blocked) return undefined
+        budget--
+        return client.episodes(title.id)
+      })()
+      if (!episodes) return undefined
+      const resolved = await episodes
+      const episode = matchingEpisode(resolved, episodeName, expectedSeason)
+      if (episode) return { title, episode, episodes: resolved }
     } catch (error) {
       failed(error)
     }
   }
-  async function loadTrack(episodeId: number) {
+  async function loadTrack(episodeId: number, manual = false) {
     try {
-      if (!budget) return
+      const cached = await client.cachedTrack(episodeId)
+      if (cached && scrollingCount(cached)) return cached
+      if (!budget || blocked) return undefined
       budget--
-      const track = await client.track(episodeId)
+      const track = await client.track(episodeId, undefined, manual)
       if (scrollingCount(track)) return track
     } catch (error) {
       failed(error)
     }
   }
-  if (memory.episode) {
-    const track = await loadTrack(memory.episode.id)
-    if (track) {
-      const title = memory.episode.titleItem ?? { id: memory.episode.title, title: query, source: '' }
-      const episode = memory.episode.episodeItem ?? { id: memory.episode.id, title: episodeName, number: '' }
-      publish(track, { title, episode, episodes: [episode] })
-      return
-    }
+  async function publishSaved(saved: SavedDanmakuEpisode, manual: boolean) {
+    const track = await loadTrack(saved.id, manual)
+    if (!track) return false
+    const titleItem = saved.titleItem ?? { id: saved.title, title: query, source: '' }
+    const episodeItem = saved.episodeItem ?? { id: saved.id, title: episodeName, number: '' }
+    const cachedEps = client.cachedEpisodes(titleItem.id)
+    const episodes = cachedEps?.length ? cachedEps : [episodeItem]
+    publish(track, { title: titleItem, episode: episodeItem, episodes, episodesIncomplete: !cachedEps?.length })
+    return true
   }
-  if (memory.title) {
+  if (memory.episode && await publishSaved(memory.episode, true)) return
+  if (memory.autoEpisode && !blocked &&
+    memory.autoEpisode.id !== memory.episode?.id &&
+    (memory.title === undefined || memory.autoEpisode.title === memory.title) &&
+    await publishSaved(memory.autoEpisode, false)) return
+  if (memory.title && !blocked) {
     const match = await resolveEpisode({ id: memory.title, title: query, source: '' })
     const track = match && await loadTrack(match.episode.id)
-    if (match && track) { publish(track, match); return }
+    if (match && track) {
+      onAutoMatch?.({ title: match.title.id, id: match.episode.id, titleItem: match.title, episodeItem: match.episode })
+      publish(track, match)
+      return
+    }
   }
   const seen = new Set(memory.title ? [memory.title] : [])
   const normalized = danmakuSearchKeyword(query)
   for (const keyword of new Set([query, normalized].filter(Boolean))) {
     signal.throwIfAborted()
-    if (!budget || blocked) break
-    budget--
-    const titles = await client.search(keyword).catch(error => { failed(error); return [] })
+    let titles: Title[]
+    const cachedTitles = client.cachedSearch(keyword)
+    if (cachedTitles) {
+      if (!blocked) loadError = undefined
+      titles = cachedTitles
+    } else {
+      if (!budget || blocked) break
+      budget--
+      try {
+        titles = await client.search(keyword)
+        if (!blocked) loadError = undefined
+      } catch (error) {
+        failed(error)
+        titles = []
+      }
+    }
     if (!signal.aborted) onTitles?.(titles)
     const candidates = titleCandidates(query, titles.filter(item => {
       if (seen.has(item.id)) return false
@@ -96,13 +147,29 @@ export async function autoMatch(client: DanmakuClient, query: string, year: stri
       if (bestRank !== undefined && rank > bestRank) break
       const tasks: Promise<void>[] = []
       let downloads = 0
-      while (downloads < 2 && budget && !blocked && candidates[index]?.rank === rank) {
-        const wave: typeof candidates = []
-        while (wave.length < 2 - downloads && budget && candidates[index]?.rank === rank) {
-          budget--
-          wave.push(candidates[index++])
+      while (downloads < 2 && !blocked && candidates[index]?.rank === rank) {
+        const cachedWave: { candidate: (typeof candidates)[number]; match: DanmakuMatch | undefined }[] = []
+        const networkWave: typeof candidates = []
+        while (cachedWave.length + networkWave.length < 2 - downloads && candidates[index]?.rank === rank) {
+          const item = candidates[index]
+          const cached = client.cachedEpisodes(item.item.id)
+          if (cached) {
+            index++
+            const episode = matchingEpisode(cached, episodeName, expectedSeason)
+            cachedWave.push({
+              candidate: item,
+              match: episode ? { title: item.item, episode, episodes: cached } satisfies DanmakuMatch : undefined,
+            })
+          } else if (budget) {
+            budget--
+            index++
+            networkWave.push(item)
+          } else {
+            break
+          }
         }
-        const resolved = await Promise.all(wave.map(async candidate => ({
+        if (!cachedWave.length && !networkWave.length) break
+        const networkResolved = await Promise.all(networkWave.map(async candidate => ({
           candidate,
           match: await client.episodes(candidate.item.id).then(episodes => {
             const episode = matchingEpisode(episodes, episodeName, expectedSeason)
@@ -113,18 +180,34 @@ export async function autoMatch(client: DanmakuClient, query: string, year: stri
           }),
         })))
         signal.throwIfAborted()
-        for (const { candidate, match } of resolved) {
-          if (!match || !budget || (blocked && (downloads > 0 || best !== undefined))) continue
-          downloads++
+        for (const { candidate, match } of [...cachedWave, ...networkResolved]) {
+          if (!match) continue
           const candidatePriority = priority(candidate.item.source)
-          tasks.push(loadTrack(match.episode.id).then(track => {
-            if (!signal.aborted && track && shouldReplace(best, bestPriority, track, candidatePriority)) {
+          const cachedTrack = await client.cachedTrack(match.episode.id)
+          if (cachedTrack && scrollingCount(cachedTrack)) {
+            downloads++
+            if (!signal.aborted && shouldReplace(best, bestPriority, cachedTrack, candidatePriority)) {
+              best = cachedTrack
+              bestPriority = candidatePriority
+              bestRank = rank
+              onAutoMatch?.({ title: match.title.id, id: match.episode.id, titleItem: match.title, episodeItem: match.episode })
+              publish(cachedTrack, match)
+            }
+            if (downloads >= 2) break
+            continue
+          }
+          if (!budget || (blocked && (downloads > 0 || best !== undefined))) continue
+          budget--
+          downloads++
+          tasks.push(client.track(match.episode.id).then(track => {
+            if (!signal.aborted && scrollingCount(track) && shouldReplace(best, bestPriority, track, candidatePriority)) {
               best = track
               bestPriority = candidatePriority
               bestRank = rank
+              onAutoMatch?.({ title: match.title.id, id: match.episode.id, titleItem: match.title, episodeItem: match.episode })
               publish(track, match)
             }
-          }))
+          }).catch(failed))
           if (downloads >= 2) break
         }
       }

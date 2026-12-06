@@ -3,7 +3,6 @@ package art.anjing.tigertv.ui.viewmodel
 import android.util.Log
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -16,7 +15,6 @@ import art.anjing.tigertv.core.CoreService
 import art.anjing.tigertv.core.PlaybackHistory
 import art.anjing.tigertv.core.productDefaults
 import art.anjing.tigertv.data.PersistenceQueue
-import art.anjing.tigertv.data.Result
 import art.anjing.tigertv.data.normalizeCoverUrl
 import art.anjing.tigertv.domain.EpisodeLink
 import art.anjing.tigertv.domain.FetchResponse
@@ -32,17 +30,13 @@ import art.anjing.tigertv.domain.episodePositionKey
 import art.anjing.tigertv.domain.workId
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 class TigerTVViewModel(
     private val core: CoreService,
@@ -69,7 +63,7 @@ class TigerTVViewModel(
     private var searchState by mutableStateOf<SearchState?>(null)
     val submittedKeyword get() = searchState?.query.orEmpty()
     val isSearching get() = searchState is SearchState.Loading
-    val searchErrorMessage get() = if (searchState is SearchState.Failed) "搜索失败" else null
+    val searchErrorMessage get() = if (searchState is SearchState.Failed) "资源暂不可用" else null
     val works get() = when (val state = searchState) {
         is SearchState.Loading -> state.response?.works.orEmpty()
         is SearchState.Complete -> state.response.works
@@ -217,19 +211,18 @@ class TigerTVViewModel(
     private var activePlayback by mutableStateOf<PlaybackAttempt?>(null)
     private var nextPlaybackAttempt = 0
 
-    val searchHistory = mutableStateListOf<String>()
+    private val _searchHistory = mutableStateListOf<String>()
+    val searchHistory: List<String> get() = _searchHistory
     var hotSearches by mutableStateOf<List<HotSearchItem>>(emptyList())
         private set
-    var hotSearchCategories by mutableStateOf<List<HotSearchCategory>>(emptyList())
-        private set
-    var selectedHotCategory by mutableStateOf("")
+    val hotSearchCategories: List<HotSearchCategory> = core.hotSearch.categories()
+    var selectedHotCategory by mutableStateOf(hotSearchCategories.firstOrNull()?.id.orEmpty())
         private set
     var isLoadingHotSearches by mutableStateOf(false)
         private set
-    var hotSearchRevision by mutableIntStateOf(0)
-        private set
 
-    val coverFallbacks = mutableStateMapOf<String, String>()
+    private val _coverFallbacks = mutableStateMapOf<String, String>()
+    val coverFallbacks: Map<String, String> get() = _coverFallbacks
 
     data class PlaybackSession(
         val workId: String,
@@ -250,6 +243,7 @@ class TigerTVViewModel(
     }
 
     val playbackSession get() = activePlayback?.session
+    val playbackPositionMillis: Long get() = activePlayback?.positionMillis ?: 0L
 
     private fun attemptFor(session: PlaybackSession) = activePlayback?.takeIf { it.session === session }
 
@@ -257,6 +251,7 @@ class TigerTVViewModel(
         val attempt = attemptFor(session) ?: return
         if (attempt.phase != PlaybackPhase.Preparing) return
         attempt.phase = PlaybackPhase.Playing
+        val cardPoster = workCover(session.workId)
         persistence.enqueue {
             core.history.recordPlayback(
                 workId = session.workId,
@@ -266,7 +261,7 @@ class TigerTVViewModel(
                 source = session.source,
                 index = session.index,
                 cardSource = session.display,
-                cardPoster = workCover(session.workId),
+                cardPoster = cardPoster,
             )
         }
     }
@@ -319,7 +314,7 @@ class TigerTVViewModel(
         Log.w("TigerTV", message)
     }
 
-    private val coverJobs = mutableMapOf<String, Deferred<String?>>()
+    private val coverJobs = mutableMapOf<String, Job>()
     private val coverFallbackPermits = Semaphore(3)
     private val attemptedCoverKeys = mutableSetOf<String>()
     private var searchGeneration = 0
@@ -328,6 +323,7 @@ class TigerTVViewModel(
     private var searchJob: Job? = null
     private var fetchJob: Job? = null
     private var configJob: Job? = null
+    private var hotSearchJob: Job? = null
     private var hotSearchGeneration = 0
     private var hotWarmJob: Job? = null
     private val warmedHotSearches = mutableMapOf<String, List<HotSearchItem>>()
@@ -340,16 +336,11 @@ class TigerTVViewModel(
     }
 
     private suspend inline fun <T> runSafely(block: suspend () -> T): Result<T> = try {
-        Result.Success(block())
+        Result.success(block())
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
-        Result.Error(e)
-    }
-
-    fun loadHotSearchCategories() {
-        hotSearchCategories = core.hotSearch.categories()
-        if (selectedHotCategory.isEmpty()) selectedHotCategory = hotSearchCategories.firstOrNull()?.id.orEmpty()
+        Result.failure(e)
     }
 
     fun cancelHotSearchWarmup() {
@@ -361,54 +352,59 @@ class TigerTVViewModel(
         if (category == selectedHotCategory || hotSearchCategories.none { it.id == category }) return
         hotWarmJob?.cancel()
         hotWarmJob = null
+        hotSearchJob?.cancel()
         hotSearchGeneration++
         hotSearches = warmedHotSearches[category].orEmpty()
         isLoadingHotSearches = hotSearches.isEmpty()
         selectedHotCategory = category
+        loadHotSearches()
     }
 
     fun retryHotSearches() {
-        hotSearchRevision++
+        loadHotSearches()
     }
 
-    suspend fun loadHotSearches() {
+    fun loadHotSearches() {
         val category = selectedHotCategory
         if (category.isEmpty()) return
+        hotSearchJob?.cancel()
         val generation = ++hotSearchGeneration
         isLoadingHotSearches = hotSearches.isEmpty()
-        try {
-            val titles = runSafely {
-                withContext(ioDispatcher) {
-                    core.hotSearch.load(category) { batch ->
-                        withContext(Dispatchers.Main.immediate) {
-                            if (generation == hotSearchGeneration && selectedHotCategory == category) {
-                                hotSearches = batch
-                                isLoadingHotSearches = false
+        hotSearchJob = viewModelScope.launch {
+            try {
+                val titles = runSafely {
+                    withContext(ioDispatcher) {
+                        core.hotSearch.load(category) { batch ->
+                            withContext(Dispatchers.Main.immediate) {
+                                if (generation == hotSearchGeneration && selectedHotCategory == category) {
+                                    hotSearches = batch
+                                    isLoadingHotSearches = false
+                                }
                             }
                         }
                     }
-                }
-            }.let { if (it is Result.Success) it.data else emptyList() }
-            kotlinx.coroutines.currentCoroutineContext().ensureActive()
-            if (generation == hotSearchGeneration && selectedHotCategory == category) {
-                if (titles.isNotEmpty()) {
-                    hotSearches = titles
-                    warmedHotSearches[category] = titles
-                }
-                if (titles.isNotEmpty() && hotWarmJob == null) {
-                    hotWarmJob = viewModelScope.launch {
-                        runSafely {
-                            withContext(ioDispatcher) {
-                                core.hotSearch.warm(category) { warmedCategory, items ->
-                                    withContext(Dispatchers.Main.immediate) { warmedHotSearches[warmedCategory] = items }
+                }.getOrNull().orEmpty()
+                ensureActive()
+                if (generation == hotSearchGeneration && selectedHotCategory == category) {
+                    if (titles.isNotEmpty()) {
+                        hotSearches = titles
+                        warmedHotSearches[category] = titles
+                    }
+                    if (titles.isNotEmpty() && hotWarmJob == null) {
+                        hotWarmJob = viewModelScope.launch {
+                            runSafely {
+                                withContext(ioDispatcher) {
+                                    core.hotSearch.warm(category) { warmedCategory, items ->
+                                        withContext(Dispatchers.Main.immediate) { warmedHotSearches[warmedCategory] = items }
+                                    }
                                 }
                             }
                         }
                     }
                 }
+            } finally {
+                if (generation == hotSearchGeneration) isLoadingHotSearches = false
             }
-        } finally {
-            if (generation == hotSearchGeneration) isLoadingHotSearches = false
         }
     }
 
@@ -416,12 +412,9 @@ class TigerTVViewModel(
         configJob?.cancel()
         configJob = viewModelScope.launch {
             val result = runSafely { withContext(ioDispatcher) { core.config.load() } }
-            kotlinx.coroutines.currentCoroutineContext().ensureActive()
-            if (result is Result.Success) configuredSites = result.data.apiSite.values.toList()
-            configErrorMessage = when (result) {
-                is Result.Success -> null
-                is Result.Error -> "资源暂不可用"
-            }
+            ensureActive()
+            result.getOrNull()?.let { configuredSites = it.apiSite.values.toList() }
+            configErrorMessage = if (result.isSuccess) null else "资源暂不可用"
         }
     }
 
@@ -430,8 +423,8 @@ class TigerTVViewModel(
         viewModelScope.launch {
             val saved = withContext(ioDispatcher) { core.history.searchHistory() }
             if (revision == historyRevision) {
-                searchHistory.clear()
-                searchHistory.addAll(saved)
+                _searchHistory.clear()
+                _searchHistory.addAll(saved)
             }
         }
     }
@@ -441,33 +434,28 @@ class TigerTVViewModel(
     }
 
     fun loadCoverFallbackIfPossible(work: VideoWork) {
-        coverRequest(work).start()
-    }
-
-    private fun coverRequest(work: VideoWork): Deferred<String?> = coverJobs.getOrPut(work.id) {
+        if (work.id in coverJobs) return
         val generation = searchGeneration
-        viewModelScope.async(start = CoroutineStart.LAZY) {
+        coverJobs[work.id] = viewModelScope.launch {
             try {
                 var sources = work.orderedSources
                 do {
                     sources = works.firstOrNull { it.id == work.id }?.orderedSources ?: sources
                     for (source in sources) {
                         val key = source.coverKey
-                        normalizeCoverUrl(source.vodPic)?.takeIf { it.toHttpUrlOrNull() != null }?.let { return@async it }
-                        coverFallbacks[key]?.let { return@async it }
+                        normalizeCoverUrl(source.vodPic)?.let { return@launch }
+                        _coverFallbacks[key]?.let { return@launch }
                         if (!attemptedCoverKeys.add(key)) continue
                         val url = coverFallbackPermits.withPermit {
-                            runSafely { withContext(ioDispatcher) { core.covers.resolve(source) } }
-                                .let { if (it is Result.Success) it.data else null }
-                        }?.let(::normalizeCoverUrl)?.takeIf { it.toHttpUrlOrNull() != null }
-                        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                            runSafely { withContext(ioDispatcher) { core.covers.resolve(source) } }.getOrNull()
+                        }?.let(::normalizeCoverUrl)
+                        ensureActive()
                         if (url != null) {
-                            coverFallbacks[key] = url
-                            return@async url
+                            _coverFallbacks[key] = url
+                            return@launch
                         }
                     }
                 } while (works.firstOrNull { it.id == work.id }?.orderedSources.orEmpty().any { it !in sources })
-                null
             } finally {
                 if (generation == searchGeneration) coverJobs.remove(work.id)
             }
@@ -495,7 +483,6 @@ class TigerTVViewModel(
         resourceDetail = null
 
         searchJob = viewModelScope.launch {
-            kotlinx.coroutines.currentCoroutineContext().ensureActive()
             val requestContext = coroutineContext
             val result = runSafely {
                 withContext(ioDispatcher) {
@@ -508,10 +495,18 @@ class TigerTVViewModel(
                     }
                 }
             }
-            kotlinx.coroutines.currentCoroutineContext().ensureActive()
-            searchState = when (result) {
-                is Result.Success -> SearchState.Complete(result.data.copy(keyword = trimmed))
-                is Result.Error -> SearchState.Failed(trimmed)
+            ensureActive()
+            val response = result.getOrNull()
+            if (response != null) {
+                if (configuredSites.isEmpty() || configErrorMessage != null) {
+                    runSafely { withContext(ioDispatcher) { core.config.load() } }.getOrNull()?.let {
+                        configuredSites = it.apiSite.values.toList()
+                        configErrorMessage = null
+                    }
+                }
+                searchState = SearchState.Complete(response.copy(keyword = trimmed))
+            } else {
+                searchState = SearchState.Failed(trimmed)
             }
         }
         return true
@@ -527,7 +522,7 @@ class TigerTVViewModel(
     private fun cancelSearch() {
         searchJob?.cancel()
         cancelCoverLoads()
-        coverFallbacks.clear()
+        _coverFallbacks.clear()
     }
 
     fun clearResults() {
@@ -591,11 +586,9 @@ class TigerTVViewModel(
         }
         fetchJob = viewModelScope.launch {
             val fetched = detailRequests.requestDetail(result, forceRefresh).await()
-            kotlinx.coroutines.currentCoroutineContext().ensureActive()
-            when (fetched) {
-                is Result.Success -> applyDetail(result, fetched.data)
-                is Result.Error -> resourceDetail = ResourceDetail.Failed(result)
-            }
+            ensureActive()
+            val detail = fetched.getOrNull()
+            if (detail != null) applyDetail(result, detail) else resourceDetail = ResourceDetail.Failed(result)
         }
     }
 
@@ -666,23 +659,23 @@ class TigerTVViewModel(
     }
 
     private fun addHistory(item: String) {
-        searchHistory.remove(item)
-        searchHistory.add(0, item)
-        while (searchHistory.size > productDefaults.searchHistoryLimit) {
-            searchHistory.removeAt(searchHistory.size - 1)
+        _searchHistory.remove(item)
+        _searchHistory.add(0, item)
+        while (_searchHistory.size > productDefaults.searchHistoryLimit) {
+            _searchHistory.removeAt(_searchHistory.size - 1)
         }
         historyRevision++
         persistence.enqueue { core.history.addSearchHistory(item) }
     }
 
     fun removeHistory(item: String) {
-        searchHistory.remove(item)
+        _searchHistory.remove(item)
         historyRevision++
         persistence.enqueue { core.history.removeSearchHistory(item) }
     }
 
     fun clearHistory() {
-        searchHistory.clear()
+        _searchHistory.clear()
         historyRevision++
         persistence.enqueue { core.history.clearSearchHistory() }
     }

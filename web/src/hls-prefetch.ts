@@ -7,7 +7,7 @@ const maxBytes = heuristics.maxSegmentBytes
 type Progress = { start: number; first: number; loaded: number; total: number; update?: () => void }
 
 async function download(url: string, controller: AbortController, progress: Progress) {
-  const timeout = setTimeout(() => controller.abort(), heuristics.prefetchTimeoutMs)
+  const timeout = setTimeout(() => controller.abort(), heuristics.segmentPrefetchTimeoutMs)
   try {
     const response = await fetch(url, {
       priority: 'low',
@@ -133,10 +133,16 @@ export function fragmentLoader(engine: () => Hls | null, media: EventTarget, sig
 
       if (!cached) super.load(context, config, callbacks)
       if (signal.aborted) return
+      const pendingBytes = () => {
+        let total = 0
+        for (const item of pending.values()) total += Math.max(item.progress.loaded, item.progress.total)
+        return total
+      }
       const lookAhead = productDefaults.hlsPrefetchSegments
       const limit = productDefaults.hlsPrefetchConcurrency - (queued ? 0 : 1)
       for (let offset = 1; offset <= lookAhead; offset++) {
-        if (pending.size >= lookAhead || inFlight.size >= limit) break
+        if (pending.size >= lookAhead || inFlight.size >= limit ||
+          pendingBytes() >= heuristics.maxPendingPrefetchBytes) break
         const next = details.fragments[frag.sn - details.startSN + offset]
         if (!wholeFragment(next) || next.url === context.url) continue
         const nextKey = keyOf(frag.level, next.sn, next.url)

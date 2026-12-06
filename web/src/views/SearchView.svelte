@@ -35,7 +35,7 @@
   </h1>
   {#if errorMessage}
     <div class="feedback">
-      <p role="status">{errorMessage}</p>
+      <p role="alert">{errorMessage}</p>
       <button class="quiet" onclick={onRetry}>重试</button>
     </div>
   {:else if !searchBusy && !results.length}

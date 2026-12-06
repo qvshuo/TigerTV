@@ -192,8 +192,10 @@ internal class HlsSegmentPrefetch(
 
     companion object {
         private val EMPTY_CHUNK = ByteArray(0)
-        private const val MAX_PENDING_BYTES = 24L * 1024 * 1024
-        private val prefetchClient = PlaybackHttp.client.newBuilder().callTimeout(30, TimeUnit.SECONDS).build()
+        private val MAX_PENDING_BYTES get() = hlsPrefetchDefaults.maxPendingPrefetchBytes.toLong()
+        private val prefetchClient = PlaybackHttp.client.newBuilder()
+            .callTimeout(hlsPrefetchDefaults.segmentPrefetchTimeoutMs, TimeUnit.MILLISECONDS)
+            .build()
         private fun daemonFactory(prefix: String): ThreadFactory {
             val count = AtomicInteger()
             return ThreadFactory { runnable ->
@@ -325,7 +327,7 @@ internal class HlsSegmentPrefetch(
     ): ParsingLoadable.Parser<HlsPlaylist> =
         observe(parsers.createPlaylistParser(multivariantPlaylist, previousMediaPlaylist)) { uri ->
             val alternate = multivariantPlaylist.audios + multivariantPlaylist.videos + multivariantPlaylist.subtitles
-            alternate.none { it.url != null } || multivariantPlaylist.variants.any { it.url == uri }
+            alternate.none { it.url != null } || multivariantPlaylist.variants.any { it.url == uri || it.url.path == uri.path }
         }
 
     private fun observe(parser: ParsingLoadable.Parser<HlsPlaylist>, main: (Uri) -> Boolean) =
@@ -435,14 +437,17 @@ internal class HlsSegmentPrefetch(
 
     fun source(): DataSource = object : DataSource {
         private val direct = upstream.createDataSource()
+        private val listeners = mutableListOf<TransferListener>()
         private var streaming: StreamingSegment? = null
         private val cursor = IntArray(3)
         private var prefetchedUri: Uri? = null
         private var prefetchedHeaders: Map<String, List<String>>? = null
         private var currentJob: Download? = null
+        private var openedSpec: DataSpec? = null
         private var opened = false
 
         override fun addTransferListener(listener: TransferListener) {
+            listeners += listener
             direct.addTransferListener(listener)
         }
 
@@ -452,6 +457,7 @@ internal class HlsSegmentPrefetch(
             prefetchedUri = null
             prefetchedHeaders = null
             currentJob = null
+            openedSpec = null
             if (closed) throw InterruptedIOException()
             val job = take(dataSpec)
             if (job != null) {
@@ -474,10 +480,16 @@ internal class HlsSegmentPrefetch(
                     prefetchedUri = ready.uri
                     prefetchedHeaders = ready.headers
                     currentJob = job
+                    openedSpec = dataSpec
                     opened = true
+                    for (listener in listeners) {
+                        listener.onTransferInitializing(this, dataSpec, true)
+                        listener.onTransferStart(this, dataSpec, true)
+                    }
                     return ready.contentLength
                 }
                 job.call.cancel()
+                job.future?.cancel(true)
                 job.segment.releaseMemory()
                 finish(job)
             }
@@ -488,7 +500,12 @@ internal class HlsSegmentPrefetch(
         override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
             val active = streaming ?: return direct.read(buffer, offset, length)
             if (length == 0) return 0
-            return active.readSequential(cursor, buffer, offset, length) { closed }
+            val count = active.readSequential(cursor, buffer, offset, length) { closed }
+            if (count > 0) {
+                val spec = openedSpec
+                if (spec != null) for (listener in listeners) listener.onBytesTransferred(this, spec, true, count)
+            }
+            return count
         }
 
         override fun getUri() = prefetchedUri ?: direct.uri
@@ -499,8 +516,12 @@ internal class HlsSegmentPrefetch(
             streaming?.releaseMemory()
             job?.let(::finish)
             currentJob = null
+            val wasOpened = opened
+            val spec = openedSpec
+            openedSpec = null
             try {
-                if (!opened) direct.close()
+                if (!wasOpened) direct.close()
+                else if (spec != null) for (listener in listeners) listener.onTransferEnd(this, spec, true)
             } finally {
                 opened = false
                 streaming = null

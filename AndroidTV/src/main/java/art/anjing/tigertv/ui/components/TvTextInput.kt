@@ -61,6 +61,7 @@ internal fun TvTextInput(
     height: Dp = UiMetrics.controlHeight,
 ) {
     val state = rememberTextFieldState(initialText = value)
+    val latestValue by rememberUpdatedState(value)
     val onChange by rememberUpdatedState(onValueChange)
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
@@ -73,7 +74,9 @@ internal fun TvTextInput(
         if (state.text.toString() != value) state.setTextAndPlaceCursorAtEnd(value)
     }
     LaunchedEffect(state) {
-        snapshotFlow { state.text.toString() }.drop(1).collect { onChange(it) }
+        snapshotFlow { state.text.toString() }.drop(1).collect {
+            if (it != latestValue) onChange(it)
+        }
     }
     var isFocused by remember { mutableStateOf(false) }
 
@@ -91,6 +94,13 @@ internal fun TvTextInput(
                 if (imeVisible) return@onPreviewKeyEvent false
                 when (event.key) {
                     Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
+                        if (event.key != Key.DirectionCenter) {
+                            val device = event.nativeKeyEvent.device
+                            if (device != null && !device.isVirtual &&
+                                device.keyboardType == android.view.InputDevice.KEYBOARD_TYPE_ALPHABETIC) {
+                                return@onPreviewKeyEvent false
+                            }
+                        }
                         if (event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0) {
                             if (keyboardRequested) keyboard?.show()
                             else keyboardRequested = true

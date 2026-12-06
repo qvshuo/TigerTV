@@ -18,6 +18,7 @@ internal fun output(text: String, error: Boolean = false) {
     bytes.usePinned {
         val size = bytes.size.toULong()
         if (fwrite(it.addressOf(0), 1u, size, stream) != size || fflush(stream) != 0) {
+            if (error) return
             terminate(if (posix_errno() == EPIPE) 0 else 1)
         }
     }

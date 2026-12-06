@@ -86,8 +86,8 @@ internal fun parsePlaybackSources(raw: String, from: String): List<PlaybackSourc
     }
 }
 
-private val brOrParagraphTag = Regex("(?i)<br\\s*/?>|</p>")
-private val htmlTag = Regex("<[^>]+>")
+private val brOrParagraphTag = Regex("(?i)<br\\s*/?\\s*>|</p>")
+private val htmlTag = Regex("<[^>]*>")
 
 internal fun plainDescription(raw: String): String = raw.replace(brOrParagraphTag, "\n")
     .replace(htmlTag, "").replace("&nbsp;", " ").replace("&lt;", "<")

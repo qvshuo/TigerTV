@@ -5,22 +5,30 @@ import android.content.SharedPreferences
 import androidx.core.content.edit
 import art.anjing.tigertv.BuildConfig
 import art.anjing.tigertv.core.DanmakuChoice
+import art.anjing.tigertv.core.danmakuTrackTtlMs
 import art.anjing.tigertv.core.productDefaults
 import art.anjing.tigertv.ui.viewmodel.TigerTVViewModel.PlaybackSession
 import kotlinx.serialization.json.Json
 
 internal val DEFAULT_DANMAKU_SERVER: String = BuildConfig.DEFAULT_DANMAKU_SERVER
 
-/** Length framing avoids collisions; hash keeps the service token out of preference keys. */
-internal fun danmakuPreferenceKey(server: String, workId: String, site: String, vararg episodeIdentity: String): String {
+private val danmakuPrefsJson = Json { ignoreUnknownKeys = true }
+
+private fun danmakuIdentityHash(server: String, workId: String, site: String, vararg episodeIdentity: String): String {
     val parts = listOf(server.trim().trimEnd('/'), workId, site) + episodeIdentity
     val value = parts.joinToString("") { "${it.length}:$it" }
-    return "manual-title:" + java.security.MessageDigest.getInstance("SHA-256")
+    return java.security.MessageDigest.getInstance("SHA-256")
         .digest(value.toByteArray()).joinToString("") { "%02x".format(it) }
 }
 
+/** Length framing avoids collisions; hash keeps the service token out of preference keys. */
+internal fun danmakuPreferenceKey(server: String, workId: String, site: String, vararg episodeIdentity: String): String =
+    "manual-title:" + danmakuIdentityHash(server, workId, site, *episodeIdentity)
+
 internal class DanmakuPreferences(context: Context) {
     private val store = context.applicationContext.getSharedPreferences("danmaku", Context.MODE_PRIVATE)
+    private val autoMatchesLock = Any()
+    private var autoMatchesCache: LinkedHashMap<String, DanmakuChoice>? = null
 
     val hasDefaultServer: Boolean
         get() = DEFAULT_DANMAKU_SERVER.isNotEmpty()
@@ -41,9 +49,28 @@ internal class DanmakuPreferences(context: Context) {
         return { store.unregisterOnSharedPreferenceChangeListener(listener) }
     }
 
-    fun forEpisode(session: PlaybackSession?) = Episode(store, session)
+    fun forEpisode(session: PlaybackSession?) = Episode(store, session, this)
 
-    class Episode(private val store: SharedPreferences, session: PlaybackSession?) {
+    private fun readAutoMatchesLocked(): LinkedHashMap<String, DanmakuChoice> {
+        autoMatchesCache?.let { return it }
+        val raw = store.getString("auto-matches", null)
+        val parsed = if (raw == null) LinkedHashMap() else runCatching {
+            danmakuPrefsJson.decodeFromString<LinkedHashMap<String, DanmakuChoice>>(raw)
+        }.getOrElse { LinkedHashMap() }
+        autoMatchesCache = parsed
+        return parsed
+    }
+
+    private fun writeAutoMatchesLocked(entries: LinkedHashMap<String, DanmakuChoice>) {
+        autoMatchesCache = entries
+        store.edit { putString("auto-matches", danmakuPrefsJson.encodeToString(entries)) }
+    }
+
+    class Episode(
+        private val store: SharedPreferences,
+        session: PlaybackSession?,
+        private val owner: DanmakuPreferences,
+    ) {
         private val workId = session?.workId.orEmpty()
         private val sourceKey = session?.sourceKey.orEmpty()
         private val line = session?.line.orEmpty()
@@ -69,12 +96,54 @@ internal class DanmakuPreferences(context: Context) {
             store.getLong(titleKey(server), -1).takeIf { it > 0 }
 
         fun rememberEpisode(server: String, choice: DanmakuChoice) {
-            store.edit { putString(episodeKey(server), Json.encodeToString(choice)) }
+            store.edit { putString(episodeKey(server), danmakuPrefsJson.encodeToString(choice)) }
         }
 
         fun preferredEpisode(server: String): DanmakuChoice? {
             val saved = store.getString(episodeKey(server), null) ?: return null
-            return runCatching { Json.decodeFromString<DanmakuChoice>(saved) }.getOrNull()
+            return runCatching { danmakuPrefsJson.decodeFromString<DanmakuChoice>(saved) }.getOrNull()
+        }
+
+        private fun autoEpisodeHash(server: String) =
+            danmakuIdentityHash(server, workId, sourceKey, line, name, index)
+
+        fun rememberAutoEpisode(server: String, choice: DanmakuChoice) {
+            if (server.isBlank()) return
+            val now = System.currentTimeMillis()
+            val key = autoEpisodeHash(server)
+            synchronized(owner.autoMatchesLock) {
+                val entries = owner.readAutoMatchesLocked()
+                entries.entries.removeAll { (_, v) ->
+                    v.savedAt <= 0L || now - v.savedAt !in 0 until danmakuTrackTtlMs
+                }
+                entries.remove(key)
+                entries[key] = choice.copy(savedAt = now)
+                while (entries.size > productDefaults.maxDanmakuEntries) {
+                    entries.remove(entries.keys.first())
+                }
+                owner.writeAutoMatchesLocked(entries)
+            }
+        }
+
+        fun preferredAutoEpisode(server: String): DanmakuChoice? {
+            if (server.isBlank()) return null
+            val now = System.currentTimeMillis()
+            val key = autoEpisodeHash(server)
+            synchronized(owner.autoMatchesLock) {
+                val entries = owner.readAutoMatchesLocked()
+                val existing = entries[key] ?: return null
+                if (existing.savedAt <= 0L || now - existing.savedAt !in 0 until danmakuTrackTtlMs) {
+                    entries.remove(key)
+                    owner.writeAutoMatchesLocked(entries)
+                    return null
+                }
+                if (entries.keys.lastOrNull() != key) {
+                    entries.remove(key)
+                    entries[key] = existing
+                    owner.writeAutoMatchesLocked(entries)
+                }
+                return existing
+            }
         }
     }
 

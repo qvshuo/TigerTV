@@ -2,6 +2,7 @@
   import productDefaults from '../../shared/product-defaults.json' with { type: 'json' }
   import { onMount, tick, untrack } from 'svelte'
   import { catalogDetails, sourceKey } from './catalog-details.svelte.ts'
+  import { playerWarmup } from './player-warmup.svelte.ts'
   import { shellUpdate } from './shell-update.svelte.ts'
   import { cachedHot, categories, defaultDanmakuUrl, gatewayConfig, hot, search, webUrl, workId, type Detail, type Episode, type HotItem, type Site, type Source, type Work } from './api.ts'
   import { getBookmark, getPosition, getRecent, getSettings, read, write, type Bookmark, type PlaybackOptions, type Recent, type Selection } from './storage.ts'
@@ -11,7 +12,6 @@
   import DetailView from './views/DetailView.svelte'
   import SettingsView from './views/SettingsView.svelte'
   import DanmakuServerForm from './views/DanmakuServerForm.svelte'
-  import type PlayerComponent from './Player.svelte'
 
   const update = shellUpdate()
   const { searchHistoryLimit } = productDefaults
@@ -22,6 +22,7 @@
   let playback = $state.raw<Playback>()
   let playerView = $state<{ closeAttempt(): void }>()
   let playbackSettingsDialog = $state<HTMLDialogElement>()
+  let danmakuForm = $state<{ reset(): void }>()
   let settingsDialogTrigger: HTMLElement | null = null
   let pendingFocus = $state<string>()
   let keyboardMode = false
@@ -68,9 +69,8 @@
   const detailBusy = $derived(detailState?.kind === 'loading')
   const detailError = $derived(detailState?.kind === 'failed')
   const details = catalogDetails()
+  const warmup = playerWarmup()
   let detailSelection = 0
-  let Player = $state<typeof PlayerComponent>()
-  let playerLoadFailed = $state(false)
   let searchInput = $state<HTMLInputElement>()
   let searchPanel = $state<HTMLElement>()
 
@@ -147,15 +147,17 @@
     if (next.page === 'search') startSearch(next)
     if (next.page === 'detail' && !detailVisitId) void restoreDetail(next, resume)
     if (next.page === 'play') {
+      if (!configuredSites.length) void refreshCatalog()
       const saved = playbacks.get(next.id)
       if (saved) {
         playback = saved
-        loadPlayer(next.id)
+        warmup.load(() => route.id, next.id)
       } else {
         transition(next.detail, 'replace')
         return
       }
     }
+    if (next.page === 'settings' && !configuredSites.length) void refreshCatalog()
     const focus = historyMode === 'restore' ? next.focus : undefined
     pendingFocus = focus
     if (!focus) window.scrollTo({ top: 0 })
@@ -199,7 +201,7 @@
       if (initial === '#search') void tick().then(() => searchPanel?.showPopover())
       else if (initial === '#settings') show('settings')
     }
-    return () => { searchRequest?.abort(); details.leave(); stopWarmup() }
+    return () => { searchRequest?.abort(); details.leave(); warmup.stop() }
   })
 
   async function refreshCatalog() {
@@ -261,7 +263,7 @@
   }
 
   function cardMetadata(work: Work) {
-    return recent.find(item => item.work.id === work.id)?.work.display ?? work.display
+    return recentById.get(work.id)?.work.display ?? work.display
   }
   function posterCandidates(work: Work): string[] {
     return [workPosters[work.id], cardMetadata(work).poster, work.display.poster, ...work.sources.map(item => item.poster)]
@@ -419,62 +421,14 @@
     return matches.length === 1 ? matches[0] : -1
   }
 
-  let playerModulePromise: Promise<typeof import('./Player.svelte')> | undefined
-  const preconnectedOrigins = new Set<string>()
-  function preloadPlayer() {
-    playerModulePromise ??= import('./Player.svelte').catch(error => {
-      playerModulePromise = undefined
-      throw error
-    })
-    void playerModulePromise.catch(() => {})
-    void import('./hls-prefetch-playlist.ts').catch(() => {})
-  }
-  function preheatEpisode(rawUrl: string, filterAds: boolean, signal: AbortSignal) {
-    const targetUrl = webUrl(rawUrl)
-    if (!targetUrl) return
-    try {
-      const origin = new URL(targetUrl).origin
-      if (origin && origin !== location.origin && !preconnectedOrigins.has(origin) && preconnectedOrigins.size < 4) {
-        preconnectedOrigins.add(origin)
-        const link = document.createElement('link')
-        link.rel = 'preconnect'
-        link.crossOrigin = 'anonymous'
-        link.href = origin
-        document.head.appendChild(link)
-      }
-      if (/\.m3u8$/i.test(new URL(targetUrl).pathname)) {
-        void import('./hls-prefetch-playlist.ts').then(mod => mod.prefetchPlaylist(targetUrl, filterAds, signal)).catch(() => {})
-      }
-    } catch { }
-  }
-  let activeWarmup: { targetUrl: string; filterAds: boolean; controller: AbortController } | undefined
-  function stopWarmup() {
-    activeWarmup?.controller.abort()
-    activeWarmup = undefined
-  }
   const warmupUrl = $derived(page === 'detail' ? line?.episodes[Math.max(resumeIndex, 0)]?.url : undefined)
   const activePlayUrl = $derived(page === 'play' && playback ? webUrl(playback.episodes[playback.selection.index]?.url ?? '') : '')
   $effect(() => {
-    const rawUrl = warmupUrl
-    const playUrl = activePlayUrl
-    const filterAds = settings.filterAds
-    const targetUrl = rawUrl ? webUrl(rawUrl) : ''
-    if (targetUrl) {
-      if (activeWarmup && activeWarmup.targetUrl === targetUrl && activeWarmup.filterAds === filterAds && !activeWarmup.controller.signal.aborted) {
-        return
-      }
-      stopWarmup()
-      const controller = new AbortController()
-      activeWarmup = { targetUrl, filterAds, controller }
-      preheatEpisode(rawUrl!, filterAds, controller.signal)
-      return
-    }
-    if (playUrl && activeWarmup && activeWarmup.targetUrl === playUrl && activeWarmup.filterAds === filterAds) return
-    stopWarmup()
+    warmup.sync(warmupUrl, activePlayUrl, settings.filterAds)
   })
 
   function open(work: Work, trigger: string, resume?: Recent) {
-    preloadPlayer()
+    warmup.preload()
     const previous = resume ?? recentById.get(work.id)
     const available = work.sources.filter(item => {
       const key = sourceKey(item)
@@ -520,14 +474,6 @@
     transition(entry, fromRecent ? 'replace' : 'push')
   }
 
-  function loadPlayer(id: string) {
-    if (Player) return
-    playerLoadFailed = false
-    preloadPlayer()
-    void playerModulePromise!.then(module => { Player = module.default }).catch(() => {
-      if (route.id === id) playerLoadFailed = true
-    })
-  }
   function editSetting(key: 'autoNext' | 'rememberSpeed' | 'rememberVolume' | 'filterAds', value: boolean) {
     settings = { ...settings, [key]: value }
     write('settings', settings)
@@ -543,6 +489,7 @@
 </script>
 
 <svelte:window onpopstate={restorePage}
+  ononline={() => { if (!configuredSites.length) void refreshCatalog() }}
   onkeydown={event => { pendingFocus = undefined; if (!event.metaKey && !event.ctrlKey && !event.altKey) keyboardMode = true }}
   onpointerdown={() => { pendingFocus = undefined; keyboardMode = false }} />
 <header class="site-header">
@@ -644,24 +591,26 @@
       onRetryRestore={() => { if (route.page === 'detail') void restoreDetail(route) }}
     />
   {:else if page === 'play' && playback}
-    {#if Player}
+    {#if warmup.Player}
+      {@const Player = warmup.Player}
       <Player bind:this={playerView} selection={playback.selection} episode={playback.episodes[playback.selection.index]} {settings} danmakuServer={effectiveDanmakuServer}
         inherited={playback.options} playbackEpisodes={playback.episodes}
         onBack={back} onChooseSource={choosePlaybackSource} onDanmakuSettings={openDanmakuSettings} onSelectEpisode={play} />
       <dialog class="settings-page" bind:this={playbackSettingsDialog} aria-labelledby="player-settings-heading"
-        onclose={() => { settingsDialogTrigger?.focus({ preventScroll: true }); settingsDialogTrigger = null }}>
+        onclose={() => { danmakuForm?.reset(); settingsDialogTrigger?.focus({ preventScroll: true }); settingsDialogTrigger = null }}>
         <form method="dialog" class="dialog-header">
           <h2 id="player-settings-heading">弹幕设置</h2>
           <button class="quiet">关闭</button>
         </form>
         <DanmakuServerForm
+          bind:this={danmakuForm}
           inPlayer={true}
           {defaultDanmaku}
           savedServer={settings.danmakuServer}
           onSave={applyServer}
         />
       </dialog>
-    {:else if playerLoadFailed}
+    {:else if warmup.loadFailed}
       <p role="alert">播放器加载失败</p>
       <div class="error-actions">
         <button class="primary" onclick={() => location.reload()}>刷新页面</button>

@@ -1,4 +1,5 @@
 import danmakuRules from '../../shared/danmaku-selection.json' with { type: 'json' }
+import heuristics from '../../shared/hls-heuristics.json' with { type: 'json' }
 import productDefaults from '../../shared/product-defaults.json' with { type: 'json' }
 import type { HlsJsVideoElement } from '@videojs/html/media/hlsjs-video'
 import { webUrl, type Episode } from './api.ts'
@@ -101,13 +102,14 @@ export function startPlaybackController(cb: PlaybackControllerCallbacks): () => 
         lastSaved = livePosition
       }
       const remaining = Number.isFinite(el.duration) && el.duration > 0 ? el.duration - el.currentTime : Infinity
-      if (!preheatedNext && cb.autoNextEnabled() && remaining <= 30) {
+      if (!preheatedNext && cb.autoNextEnabled() && remaining <= heuristics.nextPreheatRemainingSeconds) {
         const ranges = el.buffered
         if (!ranges) return
         let bufferedAhead = false
         for (let index = 0; index < ranges.length; index++) {
           if (ranges.start(index) <= el.currentTime &&
-            (ranges.end(index) >= el.duration - 2 || ranges.end(index) - el.currentTime >= 15)) {
+            (ranges.end(index) >= el.duration - heuristics.nextPreheatEndMarginSeconds ||
+              ranges.end(index) - el.currentTime >= heuristics.nextPreheatAheadSeconds)) {
             bufferedAhead = true
             break
           }
@@ -183,7 +185,21 @@ export function startPlaybackController(cb: PlaybackControllerCallbacks): () => 
     on('seeked', () => { cb.onBuffering(el.readyState < 3); cb.onWakeDanmaku(true) })
     for (const event of ['pause', 'ratechange', 'ended', 'loadeddata']) on(event, () => cb.onWakeDanmaku())
 
+    let boundFilter = false
+    const filtering = el instanceof HTMLVideoElement ? undefined : hlsLoader?.(intervals => {
+      if (!lifetime.signal.aborted && !events.signal.aborted && activeMedia === el) {
+        const changed = removed.length !== intervals.length ||
+          removed.some(({ start, end }, index) => start !== intervals[index].start || end !== intervals[index].end)
+        removed = intervals
+        if (changed) cb.onWakeDanmaku(true)
+      }
+    }, settings.filterAds)
+
     on('loadedmetadata', () => {
+      if (!boundFilter && filtering && settings.filterAds && !(el instanceof HTMLVideoElement) && el.engine) {
+        boundFilter = true
+        events.signal.addEventListener('abort', filtering.bind(el.engine), { once: true })
+      }
       placeDanmaku()
       const resume = effectiveTime(livePosition, removed)
       if (resume > 0 && Math.abs(el.currentTime - resume) > 1.5 && (!Number.isFinite(el.duration) || resume < el.duration - 0.25)) {
@@ -281,19 +297,6 @@ export function startPlaybackController(cb: PlaybackControllerCallbacks): () => 
     el.playbackRate = speed
     if (el instanceof HTMLVideoElement) el.src = url
     else {
-      const filtering = hlsLoader?.(intervals => {
-        if (!lifetime.signal.aborted && !events.signal.aborted && activeMedia === el) {
-          const changed = removed.length !== intervals.length ||
-            removed.some(({ start, end }, index) => start !== intervals[index].start || end !== intervals[index].end)
-          removed = intervals
-          if (changed) cb.onWakeDanmaku(true)
-        }
-      }, settings.filterAds)
-      if (filtering && settings.filterAds) {
-        el.addEventListener('loadedmetadata', () => {
-          if (el.engine) events.signal.addEventListener('abort', filtering.bind(el.engine), { once: true })
-        }, { once: true, signal: events.signal })
-      }
       const initialRemoved = (settings.filterAds ? cachedIntervals?.(url, true) : undefined) ?? []
       if (initialRemoved.length) removed = initialRemoved
       const startPosition = livePosition > 0 ? effectiveTime(livePosition, initialRemoved) : -1

@@ -12,7 +12,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -22,7 +21,6 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalWindowInfo
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
@@ -30,20 +28,16 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.PlayerView
-import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
-import androidx.tv.material3.Icon
 import art.anjing.tigertv.core.normalizeUrl
 import art.anjing.tigertv.domain.displaySourceName
 import art.anjing.tigertv.ui.components.ActionButton
 import art.anjing.tigertv.ui.components.ErrorMessage
-import art.anjing.tigertv.ui.components.UiMetrics
 import art.anjing.tigertv.ui.components.LoadingOverlay
 import art.anjing.tigertv.ui.requestFocusSafely
 import art.anjing.tigertv.ui.viewmodel.TigerTVViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 @OptIn(UnstableApi::class)
 @Composable
@@ -94,13 +88,20 @@ fun PlayerScreen(
     } else {
         inheritedDanmaku ?: episodePreferences.enabled
     }
-    val danmakuState = remember(episodePreferences, session?.attempt) {
-        DanmakuState(danmakuScope, viewModel::danmakuClient, initialDanmakuEnabled,
+    val danmakuState = remember(episodePreferences) {
+        DanmakuState(
+            danmakuScope,
+            viewModel::danmakuClient,
+            initialDanmakuEnabled,
             rememberTitle = episodePreferences::rememberTitle,
             preferredTitle = episodePreferences::preferredTitle,
-            workYear = workYear, episodeLabel = session?.episode.orEmpty(),
+            workYear = workYear,
+            episodeLabel = session?.episode.orEmpty(),
             rememberEpisode = episodePreferences::rememberEpisode,
-            preferredEpisode = episodePreferences::preferredEpisode)
+            preferredEpisode = episodePreferences::preferredEpisode,
+            rememberAutoEpisode = episodePreferences::rememberAutoEpisode,
+            preferredAutoEpisode = episodePreferences::preferredAutoEpisode,
+        )
     }
     DisposableEffect(danmakuState) { onDispose { danmakuState.close() } }
     LaunchedEffect(danmakuState, danmakuState.enabled, configuredServer) {
@@ -150,7 +151,7 @@ fun PlayerScreen(
         if (controls.seek != null) {
             finishSeek(true)
         } else {
-            if (snapshot.ended && session != null) viewModel.retryPlayback(session) else controller.togglePlayback()
+            controller.togglePlayback()
             controls = controls.returnToControls(SystemClock.elapsedRealtime())
         }
         showControls(PlayerFocusArea.Actions)
@@ -205,7 +206,9 @@ fun PlayerScreen(
     }
     // A seek can change readiness while paused; it must not restore focus over navigation.
     LaunchedEffect(snapshot.playWhenReady, blocked) {
-        if (!snapshot.playWhenReady && snapshot.ready && !blocked && controls.seek == null && !controls.danmakuPickerOpen) {
+        if (lifecycleState == Lifecycle.State.RESUMED && windowFocused &&
+            !snapshot.playWhenReady && snapshot.ready && !blocked &&
+            controls.seek == null && !controls.danmakuPickerOpen) {
             showControls(PlayerFocusArea.Actions)
         }
     }
@@ -235,7 +238,7 @@ fun PlayerScreen(
     DisposableEffect(url, session?.attempt) {
         if (url != null) {
             val title = listOf(session.title, session.episode).filter { it.isNotBlank() }.joinToString(" · ")
-            controller.load(url, session.positionMillis, title,
+            controller.load(url, viewModel.playbackPositionMillis, title,
                 onStarted = { viewModel.playbackDidStart(session) },
                 onPosition = { pos, force -> viewModel.savePlaybackPosition(session, pos, controller.playbackProgressPercent(pos), force = force) },
                 onError = { viewModel.playbackDidFail(session, it) },
@@ -272,7 +275,7 @@ fun PlayerScreen(
             }
         }
     }
-    LaunchedEffect(danmakuState.hasComments, danmakuState.enabled, session?.attempt, playbackSettings.autoNext) {
+    LaunchedEffect(danmakuState, danmakuState.hasComments, danmakuState.enabled, nextEpisode?.name, playbackSettings.autoNext) {
         if (!danmakuState.hasComments || !danmakuState.enabled || !playbackSettings.autoNext || nextEpisode == null) return@LaunchedEffect
         delay(5_000)
         danmakuState.prefetchNext(nextEpisode.name)
@@ -340,7 +343,7 @@ fun PlayerScreen(
                     finishSeek(false)
                     if (controls.speedMenuOpen || controls.danmakuQuickOpen) controls = controls.returnToControls(SystemClock.elapsedRealtime())
                     when (code) {
-                        KeyEvent.KEYCODE_MEDIA_PLAY -> { if (snapshot.ended) togglePlayback() else controller.play() }
+                        KeyEvent.KEYCODE_MEDIA_PLAY -> controller.play()
                         KeyEvent.KEYCODE_MEDIA_PAUSE -> controller.pause()
                         else -> togglePlayback()
                     }
@@ -353,6 +356,7 @@ fun PlayerScreen(
                 true
             }
             KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> {
+                if (down && controls.seek != null) finishSeek(false)
                 if (down && (!controls.visible || focusArea == PlayerFocusArea.Surface)) {
                     showControls(PlayerFocusArea.Timeline)
                     true
@@ -423,6 +427,7 @@ fun PlayerScreen(
                 canNext = nextEpisode != null,
                 onFocus = { area ->
                     focusArea = area
+                    if (controls.seek != null && area != PlayerFocusArea.Timeline) finishSeek(false)
                     if ((controls.speedMenuOpen && area != PlayerFocusArea.Speed && area != PlayerFocusArea.SpeedButton) ||
                         (controls.danmakuQuickOpen && area != PlayerFocusArea.DanmakuOption && area != PlayerFocusArea.Danmaku)) {
                         controls = controls.returnToControls(SystemClock.elapsedRealtime())

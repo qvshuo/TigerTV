@@ -25,7 +25,7 @@ for key, value in defaults.items():
         default_patterns[key] = re.compile(
             r'(?:\bsearchHistoryLimit\s*[:=]\s*\d+|\bMAX_SEARCH_HISTORY\s*=\s*\d+)'
         )
-    elif key in {"hlsPrefetchSegments", "hlsPrefetchConcurrency", "forwardBufferSeconds"}:
+    elif key in {"hlsPrefetchSegments", "hlsPrefetchConcurrency", "forwardBufferSeconds", "maxResponseBytes"}:
         default_patterns[key] = re.compile(rf'\b{re.escape(key)}\s*[:=]\s*\d+')
 errors = []
 

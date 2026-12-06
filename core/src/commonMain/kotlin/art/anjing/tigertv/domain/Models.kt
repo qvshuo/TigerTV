@@ -23,9 +23,9 @@ data class SearchResult(
     @SerialName("site_key") val siteKey: String? = null,
     @SerialName("ambiguous_site_name") val ambiguousSiteName: Boolean = false,
 ) {
-    val siteId: String = siteKey ?: site
+    @Transient val siteId: String = siteKey ?: site
     val resourceId: ResourceId get() = ResourceId(siteId, vodId)
-    val coverKey: String = "${siteKey?.let { "site:$it" } ?: site}-$vodId"
+    @Transient val coverKey: String = "${siteKey?.let { "site:$it" } ?: site}-$vodId"
 }
 
 data class ResourceId(val site: String, val vodId: Int)

@@ -13,7 +13,7 @@ export type PrefetchedPlaylist = {
 }
 
 export const prefetchTimeoutMs = heuristics.prefetchTimeoutMs
-export const playlistCache = new LruCache<PrefetchedPlaylist>(4, heuristics.playlistTtlMs)
+export const playlistCache = new LruCache<PrefetchedPlaylist>(heuristics.playlistCacheEntries, heuristics.playlistTtlMs)
 
 export function playlistCacheKey(url: string, filterAds: boolean) {
   return `playlist:${filterAds ? '1' : '0'}:${url}`

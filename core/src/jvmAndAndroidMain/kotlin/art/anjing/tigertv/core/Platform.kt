@@ -20,7 +20,7 @@ actual fun platformStorage(): Storage = object : Storage {
         val target = File(path).absoluteFile
         val parent = requireNotNull(target.parentFile)
         parent.mkdirs()
-        val temp = File.createTempFile(target.name, ".tmp", parent)
+        val temp = File.createTempFile("${target.name}.tmp", ".tmp", parent)
         try {
             temp.writeText(text)
             try {

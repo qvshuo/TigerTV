@@ -1,3 +1,4 @@
+import productDefaults from '../../shared/product-defaults.json' with { type: 'json' }
 import { createPlayer, definePlayerFeature, fullscreenFeature, type MediaFullscreenState } from '@videojs/html'
 import '@videojs/html/video/skin'
 import '@videojs/html/ui/playback-rate-button'
@@ -69,7 +70,7 @@ function playbackSkin() {
   const menu = content.getElementById(settings.getAttribute('commandfor')!)!
   const speed = menu.querySelector('media-playback-rate-radio-group')!
   const menuContent = menu.querySelector('media-menu-content')!
-  speed.setAttribute('rates', '0.5 0.75 1 1.25 1.5 1.75 2')
+  speed.setAttribute('rates', productDefaults.playbackSpeeds.join(' '))
   menuContent.replaceChildren(speed)
 
   for (const button of [settings, ...content.querySelectorAll('media-cast-button, media-airplay-button')]) {

@@ -14,8 +14,12 @@ import kotlinx.serialization.json.Json
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.coroutineContext
 
-const val MAX_RESPONSE_SIZE = 10 * 1024 * 1024
+val MAX_RESPONSE_SIZE: Int get() = productDefaults.maxResponseBytes
 private val redirectStatuses = setOf(301, 302, 303, 307, 308)
+
+class HttpStatusException(val status: Int, message: String = "HTTP $status") : IllegalStateException(message)
+
+class NetworkTimeoutException(val timeoutMillis: Long, message: String = "Request exceeded ${timeoutMillis}ms") : IllegalStateException(message)
 
 fun configureClient(client: HttpClient) = client.config {
     followRedirects = false
@@ -31,7 +35,7 @@ internal data class NetworkTimeouts(
     val searchConcurrency: Int,
     val userAgent: String,
 )
-internal val networkTimeouts by lazy { Json.decodeFromString<NetworkTimeouts>(networkTimeoutsJson) }
+internal val networkTimeouts by lazy { wireJson.decodeFromString<NetworkTimeouts>(networkTimeoutsJson) }
 val USER_AGENT: String get() = networkTimeouts.userAgent
 
 class Network(private val client: HttpClient) {
@@ -61,11 +65,11 @@ class Network(private val client: HttpClient) {
                     check(hop < 10) { "Too many redirects" }
                     null
                 } else {
-                    check(response.status.isSuccess()) { "HTTP ${response.status.value}" }
+                    if (!response.status.isSuccess()) throw HttpStatusException(response.status.value)
                     val contentLength = response.headers[HttpHeaders.ContentLength]?.toLongOrNull()
                     check((contentLength ?: 0L) <= MAX_RESPONSE_SIZE) { "Response exceeds 10 MiB limit" }
                     if (contentLength == 0L) return@execute ""
-                    val initialCapacity = contentLength?.takeIf { it > 0L }?.toInt()?.plus(1)?.coerceAtMost(MAX_RESPONSE_SIZE + 1) ?: 8192
+                    val initialCapacity = contentLength?.takeIf { it > 0L }?.toInt()?.plus(1)?.coerceAtMost(65_536) ?: 8192
                     val channel = response.bodyAsChannel()
                     var bytes = ByteArray(initialCapacity)
                     var size = 0
@@ -84,7 +88,7 @@ class Network(private val client: HttpClient) {
             current = redirect!!
         }
         error("Too many redirects")
-    } ?: error("Request exceeded ${timeoutMillis}ms")
+    } ?: throw NetworkTimeoutException(timeoutMillis)
 }
 
 private fun originKey(url: String): String = runCatching {

@@ -11,10 +11,14 @@ class DanmakuClientTest {
             assertEquals("/example-token/api/v2/bangumi/42", request.url.encodedPath)
             respond("""{"success":true,"bangumi":{"seasons":[{"id":"two","name":"第二季"}],"episodes":[{"seasonId":"two","episodeId":99,"episodeTitle":"正片","episodeNumber":"2"}]}}""")
         }))
+        val client = DanmakuClient(Network(http), "https://example.test/example-token/")
         try {
-            val episodes = DanmakuClient(Network(http), "https://example.test/example-token/").episodes(42)
+            val episodes = client.episodes(42)
             assertEquals(DanmakuEpisode(99, "正片", "2", season = 2, seasonId = "two"), episodes.single())
-        } finally { http.close() }
+        } finally {
+            client.close()
+            http.close()
+        }
     }
 
     @Test fun parsesCapturedServiceShapeAndRejectsInvalidTimestamps() {

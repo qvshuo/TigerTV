@@ -1,7 +1,7 @@
 package art.anjing.tigertv.ui.viewmodel
 
 import androidx.compose.runtime.mutableStateMapOf
-import art.anjing.tigertv.data.Result
+import art.anjing.tigertv.core.productDefaults
 import art.anjing.tigertv.domain.FetchResponse
 import art.anjing.tigertv.domain.ResourceId
 import art.anjing.tigertv.domain.SearchResult
@@ -10,7 +10,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.ensureActive
-import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 
@@ -28,7 +28,7 @@ internal class DetailRequests(
 
     fun cachedDetail(source: SearchResult): FetchResponse? {
         val entry = entries[source.resourceId] as? Entry.Ready ?: return null
-        return entry.detail.takeIf { entry.at.elapsedNow() < 5.minutes }
+        return entry.detail.takeIf { entry.at.elapsedNow() < productDefaults.detailCacheTtlMs.milliseconds }
     }
 
     fun isDetailLoading(source: SearchResult): Boolean = entries[source.resourceId] is Entry.Loading
@@ -52,17 +52,18 @@ internal class DetailRequests(
         val result = scope.async(start = CoroutineStart.LAZY) {
             val outcome = fetch(source)
             ensureActive()
-            if (outcome is Result.Success) {
+            val detail = outcome.getOrNull()
+            if (detail != null) {
                 entries.keys.toList().forEach { entryKey ->
-                    val expired = (entries[entryKey] as? Entry.Ready)?.at?.elapsedNow()?.let { it >= 5.minutes } == true
+                    val expired = (entries[entryKey] as? Entry.Ready)?.at?.elapsedNow()?.let { it >= productDefaults.detailCacheTtlMs.milliseconds } == true
                     if (expired) entries.remove(entryKey)
                 }
-                if (entries.size >= 64 && key !in entries) {
+                while (entries.values.count { it is Entry.Ready } >= productDefaults.detailCacheMaxEntries) {
                     entries.entries.filter { it.value is Entry.Ready }
                         .maxByOrNull { (it.value as Entry.Ready).at.elapsedNow() }
-                        ?.let { entries.remove(it.key) }
+                        ?.let { entries.remove(it.key) } ?: break
                 }
-                entries[key] = Entry.Ready(TimeSource.Monotonic.markNow(), outcome.data)
+                entries[key] = Entry.Ready(TimeSource.Monotonic.markNow(), detail)
             } else {
                 entries[key] = Entry.Failed
             }

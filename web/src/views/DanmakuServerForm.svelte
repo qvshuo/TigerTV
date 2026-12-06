@@ -31,6 +31,13 @@
   const canSave = $derived(draftServer !== normalizedSaved)
   const statusText = $derived(serverError || (savedAt ? savedNotice : ''))
 
+  export function reset() {
+    server = savedServer
+    serverError = ''
+    savedAt = 0
+    savedNotice = ''
+  }
+
   function apply(address: string) {
     onSave(address)
     server = address

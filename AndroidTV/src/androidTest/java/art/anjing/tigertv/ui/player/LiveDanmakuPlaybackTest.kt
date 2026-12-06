@@ -169,8 +169,9 @@ class LiveDanmakuPlaybackTest {
             openMenu()
             main { preferences.edit().putString("server", service + "/missing").apply() }
             awaitRequest()
-            compose.onNodeWithTag("danmaku-options").performScrollToNode(hasText("无法加载弹幕"))
-            compose.onNodeWithText("无法加载弹幕").assertExists()
+            val errorMatcher = hasText("弹幕服务异常") or hasText("无法连接弹幕服务")
+            compose.onNodeWithTag("danmaku-options").performScrollToNode(errorMatcher)
+            compose.onNode(errorMatcher).assertExists()
             val errorPosition = main { player().currentPosition }
             compose.waitUntil(10_000) { main { assertNull(player().playerError); player().currentPosition > errorPosition + 500 } }
             android.util.Log.i("TigerTVDanmakuLive", "work=$work disabledStopsDrawing=true episodeCleared=true apiFailureVideoContinues=true")

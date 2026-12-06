@@ -3,7 +3,6 @@ package art.anjing.tigertv.ui.results
 
 import art.anjing.tigertv.ui.components.MediaCard
 import androidx.activity.compose.BackHandler
-import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.background
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
@@ -27,6 +26,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.collectAsState
@@ -60,6 +60,7 @@ import art.anjing.tigertv.ui.components.UiSpacing
 import art.anjing.tigertv.ui.components.CardFocusScroll
 import art.anjing.tigertv.ui.components.ErrorMessage
 import art.anjing.tigertv.ui.components.LoadingIndicator
+import art.anjing.tigertv.ui.components.LoadingOverlay
 import art.anjing.tigertv.ui.requestFocusSafely
 import art.anjing.tigertv.ui.viewmodel.TigerTVViewModel
 import art.anjing.tigertv.data.normalizeCoverUrl
@@ -89,7 +90,7 @@ fun ResultsScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(UiSpacing.md)
             ) {
-                ScreenTitle("${stringResource(R.string.results_title)}: ${viewModel.submittedKeyword}", Modifier.weight(1f))
+                ScreenTitle("“${viewModel.submittedKeyword}”的搜索结果", Modifier.weight(1f))
                 if (viewModel.isSearching && viewModel.works.isNotEmpty()) {
                     LoadingIndicator(Modifier.size(UiMetrics.compactLoadingIndicator))
                 }
@@ -99,11 +100,9 @@ fun ResultsScreen(
 
             when {
                 viewModel.submittedKeyword.isEmpty() -> Unit
-                viewModel.isSearching && viewModel.works.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    LoadingIndicator(Modifier.size(UiMetrics.compactLoadingIndicator))
-                }
+                viewModel.isSearching && viewModel.works.isEmpty() -> LoadingOverlay("正在搜索…", Modifier.fillMaxSize())
                 viewModel.searchErrorMessage != null -> ErrorMessage(
-                    message = viewModel.searchErrorMessage ?: stringResource(R.string.error_generic),
+                    message = viewModel.searchErrorMessage!!,
                     onRetry = { viewModel.retrySearch() }
                 )
                 viewModel.works.isEmpty() -> Box(
@@ -178,9 +177,9 @@ private fun ResultsGrid(
                 WorkCard(
                     work = work,
                     result = viewModel.cardSource(work),
-                    poster = viewModel.workCover(work.id),
-                    onPosterShown = { viewModel.rememberWorkCover(work.id, it) },
-                    coverFallback = { key -> coverFallbacks[key] },
+                    workCover = viewModel::workCover,
+                    onPosterShown = viewModel::rememberWorkCover,
+                    coverFallbacks = coverFallbacks,
                     onLoadCoverFallback = onLoadCoverFallback,
                     onSelectResult = onSelectResult,
                     modifier = if (work.id == focusWorkId) Modifier.focusRequester(cardFocusRequester) else Modifier
@@ -195,28 +194,28 @@ private fun ResultsGrid(
 private fun WorkCard(
     work: VideoWork,
     result: SearchResult,
-    poster: String?,
-    onPosterShown: (String) -> Unit,
-    coverFallback: (String) -> String?,
+    workCover: (String) -> String?,
+    onPosterShown: (String, String) -> Unit,
+    coverFallbacks: Map<String, String>,
     onLoadCoverFallback: (VideoWork) -> Unit,
     onSelectResult: (VideoWork) -> Unit,
     modifier: Modifier = Modifier
 ) {
     LaunchedEffect(work.sources) { onLoadCoverFallback(work) }
-    val resolvedFallbacks = work.orderedSources.map { coverFallback(it.coverKey).orEmpty() }
-    val urls = remember(work.id, result.coverKey, poster, work.sources, resolvedFallbacks) {
-        (listOfNotNull(poster) + (listOf(result) + work.orderedSources).flatMapIndexed { index, source ->
-            val fb = if (index == 0) coverFallback(source.coverKey).orEmpty() else resolvedFallbacks[index - 1]
-            listOfNotNull(normalizeCoverUrl(source.vodPic), normalizeCoverUrl(fb))
-        }).distinct()
+    val urls by remember(work.id, result.coverKey, work.sources, workCover, coverFallbacks) {
+        derivedStateOf {
+            (listOfNotNull(workCover(work.id)) + (listOf(result) + work.orderedSources).flatMap { source ->
+                listOfNotNull(normalizeCoverUrl(source.vodPic), normalizeCoverUrl(coverFallbacks[source.coverKey].orEmpty()))
+            }).distinct()
+        }
     }
     MediaCard(onClick = { onSelectResult(work) }, modifier = modifier) {
         WorkPoster(
             workId = work.id,
             urls = urls,
-            onShown = onPosterShown,
+            onShown = { onPosterShown(work.id, it) },
             title = result.vodName,
-            modifier = Modifier.fillMaxWidth().aspectRatio(CoverAspectRatio).clip(MaterialTheme.shapes.small)
+            modifier = Modifier.fillMaxWidth().aspectRatio(CoverAspectRatio)
         )
         art.anjing.tigertv.ui.components.MediaCardDetails(
             title = if (result.vodYear.isBlank() || result.vodYear == "0") result.vodName else "${result.vodName} (${result.vodYear})",

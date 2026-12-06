@@ -4,6 +4,7 @@ import type { Title, DanmakuEpisode } from './client.ts'
 
 const textPatterns = selectionRules.textPatterns
 const seasonPattern = new RegExp(textPatterns.season, 'i')
+const seasonStrip = new RegExp(textPatterns.season, 'gi')
 const ordinal = new RegExp(textPatterns.ordinal, 'g')
 const special = new RegExp(textPatterns.special, 'i')
 const metadata = new RegExp(textPatterns.metadata, 'gi')
@@ -78,7 +79,7 @@ function titleParts(raw: string) {
   const year = [...text.matchAll(yearPattern)][0]
   const aliases = [...text.matchAll(aliasPattern)].map(match => match[1])
   const main = text.replace(aliasPattern, '').replace(yearPattern, '').replace(/[《》]/g, '').trim()
-  const key = (name: string) => matchKey(name.replace(seasonPattern, ''))
+  const key = (name: string) => matchKey(name.replace(seasonStrip, ''))
   const names = [main, ...aliases].map(key).filter(Boolean)
   return { main, key: key(main), names, year: Number(year?.[1] ?? year?.[2]) || undefined, season: season(main) }
 }
@@ -169,7 +170,7 @@ export function matchingEpisode(episodes: DanmakuEpisode[], name: string, workSe
     if (target.number && target.number === episodeNumber)
       return [{ episode, score: !title.number ? .5 : target.date === title.date ? 1 : .8 }]
     if (target.number || target.date || title.number || title.date) return []
-    const key = (text: string) => matchKey(fold(text).replace(metadata, '').replace(seasonPattern, ''))
+    const key = (text: string) => matchKey(fold(text).replace(metadata, '').replace(seasonStrip, ''))
     const threshold = selectionRules.episodeMatchThreshold
     const score = similarity(key(name), key(episode.title), threshold)
     return score >= threshold ? [{ episode, score }] : []

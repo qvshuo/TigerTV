@@ -1,5 +1,9 @@
 package art.anjing.tigertv.core
 
+import io.ktor.client.network.sockets.ConnectTimeoutException
+import io.ktor.client.network.sockets.SocketTimeoutException
+import io.ktor.client.plugins.HttpRequestTimeoutException
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
@@ -26,8 +30,104 @@ internal data class DanmakuSelectionRules(
     val directoryCacheEntries: Int,
     val trackMemoryCacheEntries: Int,
     val diskCacheEntries: Int,
+    val retryAttempts: Int,
+    val retryDelayMs: Long,
+    val loading: DanmakuLoadingLabels,
+    val errors: DanmakuErrorLabels,
     val textPatterns: DanmakuTextPatterns,
 )
+
+@Serializable
+internal data class DanmakuLoadingLabels(
+    val search: String,
+    val episodes: String,
+    val track: String,
+)
+
+@Serializable
+internal data class DanmakuErrorLabels(
+    val unreachable: String,
+    val restricted: String,
+    val timeout: String,
+    val service: String,
+    val notFound: String,
+)
+
+enum class DanmakuErrorKind {
+    Unreachable,
+    Restricted,
+    Timeout,
+    Service,
+    NotFound,
+    ;
+
+    val label: String
+        get() = when (this) {
+            Unreachable -> selectionRules.errors.unreachable
+            Restricted -> selectionRules.errors.restricted
+            Timeout -> selectionRules.errors.timeout
+            Service -> selectionRules.errors.service
+            NotFound -> selectionRules.errors.notFound
+        }
+}
+
+internal class DanmakuServiceException(message: String) : IllegalStateException(message)
+
+fun classifyDanmakuError(error: Throwable): DanmakuErrorKind {
+    var current: Throwable? = error
+    repeat(8) {
+        val item = current ?: return@repeat
+        when (item) {
+            is HttpStatusException -> return when {
+                item.status == 401 || item.status == 403 || item.status == 429 -> DanmakuErrorKind.Restricted
+                item.status == 408 || item.status == 504 -> DanmakuErrorKind.Timeout
+                else -> DanmakuErrorKind.Service
+            }
+            is NetworkTimeoutException,
+            is HttpRequestTimeoutException,
+            is ConnectTimeoutException,
+            is SocketTimeoutException,
+            is TimeoutCancellationException -> return DanmakuErrorKind.Timeout
+            is DanmakuServiceException -> return DanmakuErrorKind.Service
+            is IllegalStateException -> {
+                val msg = item.message.orEmpty()
+                if (msg.contains("timed out", ignoreCase = true) || msg.contains("timeout", ignoreCase = true)) {
+                    return DanmakuErrorKind.Timeout
+                }
+                if (msg.startsWith("Response exceeds") || msg == "Too many redirects" || msg == "Missing redirect location") {
+                    return DanmakuErrorKind.Service
+                }
+            }
+        }
+        val name = item::class.simpleName.orEmpty()
+        if (name.contains("Timeout", ignoreCase = true)) return DanmakuErrorKind.Timeout
+        if (name.contains("Serialization", ignoreCase = true) || name.contains("Json", ignoreCase = true)) {
+            return DanmakuErrorKind.Service
+        }
+        current = item.cause
+    }
+    return DanmakuErrorKind.Unreachable
+}
+
+internal fun isTransientDanmakuError(error: Throwable): Boolean {
+    var current: Throwable? = error
+    repeat(8) {
+        val item = current ?: return@repeat
+        when (item) {
+            is HttpStatusException -> return item.status == 408 || item.status >= 500
+            is DanmakuServiceException -> return false
+            is NetworkTimeoutException,
+            is HttpRequestTimeoutException,
+            is ConnectTimeoutException,
+            is SocketTimeoutException,
+            is TimeoutCancellationException -> return true
+        }
+        val name = item::class.simpleName.orEmpty()
+        if (name.contains("Serialization", ignoreCase = true) || name.contains("Json", ignoreCase = true)) return false
+        current = item.cause
+    }
+    return classifyDanmakuError(error) == DanmakuErrorKind.Unreachable
+}
 @Serializable
 internal data class DanmakuTextPatterns(
     val titleSpacing: String,
@@ -48,7 +148,7 @@ internal data class DanmakuTextPatterns(
     val year: String,
     val alias: String,
 )
-internal val selectionRules by lazy { Json.decodeFromString<DanmakuSelectionRules>(danmakuSelectionJson) }
+internal val selectionRules by lazy { wireJson.decodeFromString<DanmakuSelectionRules>(danmakuSelectionJson) }
 private val platformPriorityMap by lazy {
     buildMap {
         selectionRules.platformPriority.forEachIndexed { index, group ->
@@ -101,3 +201,4 @@ data class DanmakuRenderRules(
 }
 
 val danmakuRenderRules: DanmakuRenderRules get() = selectionRules.render
+val danmakuTrackTtlMs: Long get() = selectionRules.trackTtlMs

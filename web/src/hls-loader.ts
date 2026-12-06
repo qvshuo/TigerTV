@@ -78,7 +78,7 @@ export function playlistLoader(publish: (intervals: Interval[]) => void, filterA
         ...callbacks,
         onSuccess(response, stats, ctx, networkDetails) {
           const raw = response.data
-          const playlist = typeof raw === 'string' && raw.length <= 10 * 1024 * 1024 ? raw : undefined
+          const playlist = typeof raw === 'string' && raw.length <= productDefaults.maxResponseBytes ? raw : undefined
           const url = response.url || ctx.url
           const variant = type === 'level' ? variants.get(ctx.url) : undefined
           if (type === 'manifest' || variant !== undefined) {

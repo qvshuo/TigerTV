@@ -319,7 +319,7 @@ class CoreServiceTest {
     }
 
     @Test fun staleCacheFallbackAndHistoryLimit() = runTest {
-        val store = MemoryStorage().apply { files["cache/source-config-cache.json"] = """{"fetchedAtMillis":0,"config":$config}""" }
+        val store = MemoryStorage().apply { files["cache/source-config-cache.json"] = "0\n$config" }
         val core = CoreService("cache", storage = store, client = configureClient(HttpClient(testEngine { error("offline") })), clock = { 99 * CoreService.DAY })
         try {
             assertEquals(1, core.config.load().apiSite.size)
@@ -408,5 +408,19 @@ class CoreServiceTest {
         val cancelled = configureClient(HttpClient(testEngine { throw CancellationException("cancelled") }))
         try { assertFailsWith<CancellationException> { Network(cancelled).get("https://a.test") } }
         finally { cancelled.close() }
+    }
+
+    @Test fun allFailedSitesAreAnErrorButSuccessfulEmptySitesAreNot() = runTest {
+        val store = MemoryStorage().apply { files["source"] = """{"api_site":{"a":{"name":"🎬一","api":"https://a.test"}}}""" }
+        var failed = true
+        val core = CoreService("cache", "source", store, configureClient(HttpClient(testEngine {
+            if (failed) respond("", HttpStatusCode.ServiceUnavailable)
+            else respond("""{"code":1,"list":[]}""")
+        })))
+        try {
+            assertFailsWith<IllegalStateException> { core.catalog.search("剧") }
+            failed = false
+            assertTrue(core.catalog.search("剧").works.isEmpty())
+        } finally { core.close() }
     }
 }

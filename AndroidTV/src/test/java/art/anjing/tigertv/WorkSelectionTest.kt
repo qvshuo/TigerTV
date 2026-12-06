@@ -241,22 +241,19 @@ class WorkSelectionTest {
                 else -> respond("""{"total":1,"subject_collection_items":[{"id":"3","title":"其他"}]}""")
             }
         }
-        viewModel.loadHotSearchCategories()
         val firstCategory = viewModel.hotSearchCategories[0].id
         val secondCategory = "korean"
-        val loadJob = launch { viewModel.loadHotSearches() }
+        viewModel.loadHotSearches()
         runCurrent()
         assertEquals(listOf("国产甲"), viewModel.hotSearches.map { it.title })
         assertFalse(viewModel.isLoadingHotSearches)
 
         viewModel.selectHotSearchCategory(secondCategory)
-        loadJob.join()
-        val secondJob = launch { viewModel.loadHotSearches() }
         runCurrent()
         assertEquals(listOf("韩剧甲"), viewModel.hotSearches.map { it.title })
         viewModel.cancelHotSearchWarmup()
         blockWarm.complete(Unit)
-        secondJob.join()
+        advanceUntilIdle()
         assertEquals(firstCategory, viewModel.hotSearchCategories[0].id)
     }
 
@@ -265,7 +262,6 @@ class WorkSelectionTest {
             if ("tv_domestic" in path) respond("""{"total":1,"subject_collection_items":[{"id":"1","title":"国产甲"}]}""")
             else respond("""{"total":1,"subject_collection_items":[{"id":"2","title":"预加载韩剧"}]}""")
         }
-        viewModel.loadHotSearchCategories()
         viewModel.loadHotSearches()
         advanceUntilIdle()
         val secondCategory = viewModel.hotSearchCategories[1].id
@@ -284,16 +280,14 @@ class WorkSelectionTest {
                 respond("""{"total":1,"subject_collection_items":[{"id":"2","title":"韩剧甲"}]}""")
             }
         }
-        viewModel.loadHotSearchCategories()
         val firstCategory = viewModel.hotSearchCategories[0].id
         val secondCategory = viewModel.hotSearchCategories[1].id
         assertEquals(firstCategory, viewModel.selectedHotCategory)
-        val old = launch { viewModel.loadHotSearches() }
+        viewModel.loadHotSearches()
         runCurrent()
         assertTrue(viewModel.isLoadingHotSearches)
         viewModel.selectHotSearchCategory(secondCategory)
-        old.cancelAndJoin()
-        viewModel.loadHotSearches()
+        runCurrent()
         assertEquals(listOf("韩剧甲"), viewModel.hotSearches.map { it.title })
         assertFalse(viewModel.isLoadingHotSearches)
         viewModel.selectHotSearchCategory("unknown")
@@ -808,7 +802,6 @@ class WorkSelectionTest {
         viewModel.selectEpisode(0)
         runCurrent()
         viewModel.selectResult(b)
-        advanceUntilIdle()
         advanceUntilIdle()
         assertNull(viewModel.playbackSession?.url)
         assertEquals(0, viewModel.selectedPlaybackSourceIndex)

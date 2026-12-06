@@ -12,6 +12,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
@@ -26,6 +27,7 @@ import androidx.media3.exoplayer.source.MediaLoadData
 import androidx.media3.session.MediaSession
 import art.anjing.tigertv.core.USER_AGENT
 import art.anjing.tigertv.core.effectiveToVideoMs
+import art.anjing.tigertv.core.hlsPrefetchDefaults
 import art.anjing.tigertv.core.normalizeUrl
 import art.anjing.tigertv.core.productDefaults
 import art.anjing.tigertv.core.videoToEffectiveMs
@@ -162,20 +164,29 @@ class Media3Controller(context: Context) {
                 if (listener === this) hasVideoFrame = true
             }
 
+            private fun applyRestoreSeek(duration: Long) {
+                if (restoring) {
+                    if (mayFilter) {
+                        val effective = videoToEffectiveMs(currentSession.removed, positionMillis)
+                        if (effective > 0) player.seekTo(if (duration != C.TIME_UNSET && effective >= duration) 0 else effective)
+                    } else if (duration != C.TIME_UNSET && positionMillis >= duration) player.seekTo(0)
+                    restoring = false
+                } else if (clampPrestartedPosition) {
+                    clampPrestartedPosition = false
+                    if (duration != C.TIME_UNSET && player.currentPosition >= duration) player.seekTo(0)
+                }
+            }
+
+            override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+                if (listener !== this || timeline.isEmpty) return
+                val duration = player.duration
+                if (duration != C.TIME_UNSET && duration > 0L) applyRestoreSeek(duration)
+            }
+
             override fun onPlaybackStateChanged(state: Int) {
                 if (listener !== this) return
                 if (state == Player.STATE_READY || state == Player.STATE_ENDED) {
-                    val duration = player.duration
-                    if (restoring) {
-                        if (mayFilter) {
-                            val effective = videoToEffectiveMs(currentSession.removed, positionMillis)
-                            if (effective > 0) player.seekTo(if (duration != C.TIME_UNSET && effective >= duration) 0 else effective)
-                        } else if (duration != C.TIME_UNSET && positionMillis >= duration) player.seekTo(0)
-                        restoring = false
-                    } else if (clampPrestartedPosition) {
-                        clampPrestartedPosition = false
-                        if (duration != C.TIME_UNSET && player.currentPosition >= duration) player.seekTo(0)
-                    }
+                    applyRestoreSeek(player.duration)
                 }
                 if (state == Player.STATE_ENDED && didStart && !ended) {
                     ended = true
@@ -277,8 +288,9 @@ class Media3Controller(context: Context) {
         val duration = player.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: return false
         val position = player.currentPosition.coerceAtLeast(0)
         val buffered = player.bufferedPosition.coerceAtLeast(0)
-        return duration - position <= 30_000L &&
-            (buffered >= (duration - 2_000L).coerceAtLeast(0L) || buffered - position >= 15_000L)
+        return duration - position <= hlsPrefetchDefaults.nextPreheatRemainingSeconds * 1000L &&
+            (buffered >= (duration - hlsPrefetchDefaults.nextPreheatEndMarginSeconds * 1000L).coerceAtLeast(0L) ||
+                buffered - position >= hlsPrefetchDefaults.nextPreheatAheadSeconds * 1000L)
     }
 
     fun togglePlayback() {
@@ -312,6 +324,7 @@ class Media3Controller(context: Context) {
         if (closed || inBackground) return
         inBackground = true
         resumeOnForeground = player.playWhenReady && !ended
+        hlsPrefetch?.cancelPending()
         savePosition(force = true)
         player.pause()
     }

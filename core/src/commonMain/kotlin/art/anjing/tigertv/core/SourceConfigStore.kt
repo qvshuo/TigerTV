@@ -4,7 +4,6 @@ import art.anjing.tigertv.domain.SourceConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.serialization.json.*
 
 class SourceConfigStore internal constructor(
     directory: String,
@@ -18,6 +17,7 @@ class SourceConfigStore internal constructor(
     private val mutex = Mutex()
     private val cachePath = "$directory/source-config-cache.json"
     private var memory: Pair<Long, SourceConfig>? = null
+    private var staleUntil = 0L
 
     suspend fun load(): SourceConfig = mutex.withLock {
         if (source != null) {
@@ -25,13 +25,14 @@ class SourceConfigStore internal constructor(
                 .also { memory = 0L to it }
         }
         val now = clock()
-        memory?.takeIf { now - it.first in 0 until CoreService.DAY }?.let { return@withLock it.second }
+        memory?.takeIf { now - it.first in 0 until CoreService.DAY || now < staleUntil }?.let { return@withLock it.second }
         val disk = readCachedConfig()
         val timestamp = disk?.first ?: 0L
         val raw = disk?.second
         if (raw != null && now - timestamp in 0 until CoreService.DAY) {
             cacheRead { parseConfig(raw) }?.let {
                 memory = timestamp to it
+                staleUntil = 0L
                 return@withLock it
             }
         }
@@ -43,6 +44,7 @@ class SourceConfigStore internal constructor(
                 val fetchedAt = clock()
                 cacheRead { storage.writeAtomic(cachePath, "$fetchedAt\n$text") }
                 memory = fetchedAt to config
+                staleUntil = 0L
                 return@withLock config
             } catch (e: CancellationException) {
                 throw e
@@ -52,19 +54,17 @@ class SourceConfigStore internal constructor(
             }
         }
         if (raw != null) {
-            cacheRead { parseConfig(raw) }?.let { return@withLock it }
+            cacheRead { parseConfig(raw) }?.let {
+                memory = timestamp to it
+                staleUntil = now + 60_000L
+                return@withLock it
+            }
         }
         error("加载配置失败: ${errors.joinToString("; ")}")
     }
 
     private fun readCachedConfig(): Pair<Long, String>? {
         val text = cacheRead { storage.read(cachePath) }?.trimStart() ?: return null
-        if (text.startsWith('{')) {
-            val legacy = cacheRead { wireJson.parseToJsonElement(text) as? JsonObject } ?: return null
-            val raw = legacy["config"]?.toString() ?: return null
-            val timestamp = (legacy["fetchedAtMillis"] as? JsonPrimitive)?.longOrNull ?: 0L
-            return timestamp to raw
-        }
         val newline = text.indexOf('\n')
         if (newline <= 0) return null
         val timestamp = text.substring(0, newline).toLongOrNull() ?: return null

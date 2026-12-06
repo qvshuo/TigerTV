@@ -70,7 +70,7 @@ class ResultsRemoteTest {
             compose.waitUntil(5_000) { model.fetchResponse != null }
             instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
             compose.waitForIdle()
-            compose.waitUntil(5_000) { compose.onAllNodes(hasText("搜索结果: 审查")).fetchSemanticsNodes().isNotEmpty() }
+            compose.waitUntil(5_000) { compose.onAllNodes(hasText("“审查”的搜索结果")).fetchSemanticsNodes().isNotEmpty() }
             compose.waitUntil(5_000) {
                 compose.onAllNodes(hasText("审查作品26") and hasClickAction() and isFocused()).fetchSemanticsNodes().isNotEmpty()
             }
@@ -133,7 +133,7 @@ class ResultsRemoteTest {
             compose.onNodeWithText("小老虎爱看剧").assertIsDisplayed()
             compose.onNode(recommendation).performSemanticsAction(SemanticsActions.RequestFocus) { assertTrue(it()) }
             remote(KeyEvent.KEYCODE_DPAD_CENTER)
-            compose.waitUntil(10_000) { compose.onAllNodes(hasText("搜索结果: 热门验收")).fetchSemanticsNodes().isNotEmpty() }
+            compose.waitUntil(10_000) { compose.onAllNodes(hasText("“热门验收”的搜索结果")).fetchSemanticsNodes().isNotEmpty() }
             remote(KeyEvent.KEYCODE_BACK)
             compose.waitUntil(10_000) { compose.onAllNodes(recommendation and isFocused()).fetchSemanticsNodes().isNotEmpty() }
             remote(KeyEvent.KEYCODE_DPAD_UP)

@@ -336,11 +336,6 @@ class PlayerRemoteTest {
         assertTrue(first.bottom <= second.top)
         assertTrue(first.right <= bounds.right)
         compose.onNodeWithTag("danmaku-loaded").assertDoesNotExist()
-        if (InstrumentationRegistry.getArguments().getString("capture_danmaku") == "true") {
-            val capture = instrumentation.uiAutomation.executeShellCommand("screencap -p /data/local/tmp/tigertv-polish-settings.png")
-            android.os.ParcelFileDescriptor.AutoCloseInputStream(capture).use { val _ = it.readBytes() }
-            android.util.Log.i("TigerTVLayout", "settings-captured")
-        }
         panel.performScrollToNode(hasTestTag("danmaku-title-101"))
         compose.onNodeWithTag("danmaku-title-101").performSemanticsAction(SemanticsActions.OnClick) { assertTrue(it()) }
         compose.waitUntil(5_000) { panel.fetchSemanticsNode().config[SemanticsProperties.StateDescription] == "就绪" }

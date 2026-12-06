@@ -1,10 +1,11 @@
+import productDefaults from '../../shared/product-defaults.json' with { type: 'json' }
 import { getDetail, type Detail, type Source } from './api.ts'
 import { LruCache } from './lib/lru-cache.ts'
 
 export const sourceKey = (item: Source) => JSON.stringify([item.site.gateway ?? item.site.name, item.id])
 
 export function catalogDetails() {
-  const detailCache = new LruCache<Detail>(64, 5 * 60_000)
+  const detailCache = new LruCache<Detail>(productDefaults.detailCacheMaxEntries, productDefaults.detailCacheTtlMs)
   let version = $state(0)
   type Request = { promise: Promise<Detail>; cancel: AbortController }
   let requests = $state.raw(new Map<string, Request | 'failed'>())

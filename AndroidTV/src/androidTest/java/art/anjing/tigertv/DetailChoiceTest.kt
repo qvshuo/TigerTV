@@ -67,7 +67,7 @@ class DetailChoiceTest {
                 }
             }
         }
-        listOf("逐玉", "清空历史").forEach { title ->
+        listOf("逐玉", "清空").forEach { title ->
             val layouts = mutableListOf<TextLayoutResult>()
             compose.onNodeWithText(title, useUnmergedTree = true)
                 .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(layouts)) }

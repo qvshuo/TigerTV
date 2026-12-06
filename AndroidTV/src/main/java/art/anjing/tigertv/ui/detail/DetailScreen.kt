@@ -141,6 +141,7 @@ fun DetailScreen(viewModel: TigerTVViewModel, onBack: () -> Unit, onPlay: (Int) 
             if (it.type == KeyEventType.KeyDown) {
                 when (it.key) {
                     Key.DirectionUp, Key.DirectionDown, Key.DirectionLeft, Key.DirectionRight -> {
+                        entryFocusRequested = true
                         sourceViewport = null
                         restoreRetryFocus = false
                     }
@@ -211,6 +212,7 @@ fun DetailScreen(viewModel: TigerTVViewModel, onBack: () -> Unit, onPlay: (Int) 
                                                         if (source.coverKey == focusSource?.coverKey) Modifier.focusRequester(sourceFocus) else Modifier
                                                     )) {
                                                     if (!active) {
+                                                        entryFocusRequested = true
                                                         restoreRetryFocus = false
                                                         sourceViewport = gridState.layoutInfo.visibleItemsInfo
                                                             .firstOrNull { it.key == "sources" }?.let { it.index to -it.offset.y }
@@ -249,7 +251,7 @@ fun DetailScreen(viewModel: TigerTVViewModel, onBack: () -> Unit, onPlay: (Int) 
                                 when {
                                     viewModel.isFetching -> LoadingOverlay("加载剧集…", Modifier.fillMaxWidth().height(120.dp))
                                     viewModel.fetchErrorMessage != null -> ErrorMessage(
-                                        message = viewModel.fetchErrorMessage ?: stringResource(R.string.error_generic),
+                                        message = viewModel.fetchErrorMessage!!,
                                         onRetry = {
                                             restoreRetryFocus = true
                                             viewModel.retryFetch()

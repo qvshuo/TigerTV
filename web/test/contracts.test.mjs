@@ -2,7 +2,8 @@ import { spyOn, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import Hls from 'hls.js'
-import { integer, parseConfig, parseJson, parseLines, webUrl, workId } from '../src/api.ts'
+import { object, parseJson } from '../common/http.ts'
+import { integer, parseConfig, parseLines, webUrl, workId } from '../src/api.ts'
 import { playlistLoader, rateAwareAbr } from '../src/hls-loader.ts'
 import { hlsVideoVariants } from '../src/hls-prefetch-playlist.ts'
 import { fragmentLoader } from '../src/hls-prefetch.ts'
@@ -307,6 +308,9 @@ test('automatic danmaku uses a same-date fallback while the preferred track is p
   const fallback = { duration: 60, comments: [{ mode: 1, time: 1, text: '备用', color: 0xffffff }] }
   const signal = AbortSignal.timeout(1000)
   const client = {
+    cachedSearch: () => undefined,
+    cachedEpisodes: () => undefined,
+    cachedTrack: async () => undefined,
     search: async () => [
       { id: 1, title: '日期综艺', source: 'imgo' },
       { id: 2, title: '日期综艺', source: 'migu' },
