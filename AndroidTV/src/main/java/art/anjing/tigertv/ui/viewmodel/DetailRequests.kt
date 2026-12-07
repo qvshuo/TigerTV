@@ -33,6 +33,9 @@ internal class DetailRequests(
 
     fun isDetailLoading(source: SearchResult): Boolean = entries[source.resourceId] is Entry.Loading
 
+    suspend fun detailForCover(source: SearchResult): FetchResponse? =
+        cachedDetail(source) ?: (entries[source.resourceId] as? Entry.Loading)?.result?.await()?.getOrNull()
+
     fun hasFailed(source: SearchResult): Boolean = entries[source.resourceId] is Entry.Failed
 
     fun canDefaultTo(source: SearchResult): Boolean {

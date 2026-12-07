@@ -11,25 +11,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonNull
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.contentOrNull
-
-@Serializable
-private data class CoverPage(
-    val code: JsonElement = JsonNull,
-    val msg: JsonElement = JsonNull,
-    val list: List<CoverItem>? = null,
-)
-
-@Serializable
-private data class CoverItem(
-    @SerialName("vod_id") val vodId: JsonElement = JsonNull,
-    @SerialName("vod_pic") val vodPic: JsonElement = JsonNull,
-)
 
 @Serializable
 private data class StoredCover(val url: String, val fetchedAtMillis: Long)
@@ -78,16 +60,7 @@ class CoverResolver internal constructor(
             }
         }
         try {
-            val url = semaphore.withPermit {
-                val vodId = source.vodId
-                val raw = catalog.network.get(
-                    apiUrl(catalog.resolveSite(source).api, mapOf("ac" to "detail", "ids" to vodId.toString())),
-                )
-                val page = wireJson.decodeFromString<CoverPage>(raw)
-                check(apiInt(page.code, "code") == 1) { (page.msg as? JsonPrimitive)?.contentOrNull?.ifBlank { null } ?: "接口错误" }
-                val pic = page.list.orEmpty().firstOrNull { apiInt(it.vodId, "vod_id") == vodId }?.vodPic
-                (pic as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }?.let(::normalizeUrl)
-            }
+            val url = semaphore.withPermit { catalog.cover(source) }
             if (url != null) {
                 mutex.withLock {
                     val now = clock()

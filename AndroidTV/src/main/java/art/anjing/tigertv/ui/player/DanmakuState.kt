@@ -33,7 +33,6 @@ internal class DanmakuState(
     var error by mutableStateOf<String?>(null); private set
     private var job: Job? = null
     private var episodesHydrationJob: Job? = null
-    private var prefetchJob: Job? = null
     private enum class RequestMode { Automatic, Manual }
     private var requestMode: RequestMode? = null
     private var workTitle = ""
@@ -49,7 +48,6 @@ internal class DanmakuState(
     fun toggleEnabled() {
         enabled = !enabled
         if (!enabled) {
-            prefetchJob?.cancel(); prefetchJob = null
             if (requestMode == RequestMode.Automatic) cancelRequest()
         }
     }
@@ -86,7 +84,6 @@ internal class DanmakuState(
         val normalized = url.trim().trimEnd('/')
         if (base == normalized) return
         cancelRequest(); episodesHydrationJob?.cancel(); episodesHydrationJob = null
-        prefetchJob?.cancel(); prefetchJob = null
         error = null
         base = normalized
         configuredClient = normalized.takeIf { it.isNotEmpty() }?.let(client)
@@ -193,23 +190,19 @@ internal class DanmakuState(
         }
     }
 
-    fun prefetchNext(nextEpisodeLabel: String) {
+    suspend fun prefetchNext(nextEpisodeLabel: String) {
         val api = configuredClient ?: return
         val match = activeChoice ?: return
         if (!enabled || nextEpisodeLabel.isBlank()) return
         val nextSeason = danmakuSeason(workTitle) ?: danmakuSeason(nextEpisodeLabel)
-        prefetchJob?.cancel()
-        prefetchJob = scope.launch {
-            try {
-                val available = if (!match.episodesIncomplete) match.episodes else api.episodes(match.title.id)
-                val nextEpisode = matchingDanmakuEpisode(available, nextEpisodeLabel, nextSeason) ?: return@launch
-                if (nextEpisode.id == match.episode.id) return@launch
-                api.comments(nextEpisode.id)
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Throwable) {
-                android.util.Log.d("TigerTVDanmaku", "prefetch next failed [${classifyDanmakuError(error).name}]")
-            }
+        try {
+            val available = if (!match.episodesIncomplete) match.episodes else api.episodes(match.title.id)
+            val nextEpisode = matchingDanmakuEpisode(available, nextEpisodeLabel, nextSeason) ?: return
+            if (nextEpisode.id != match.episode.id) api.comments(nextEpisode.id)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            android.util.Log.d("TigerTVDanmaku", "prefetch next failed [${classifyDanmakuError(error).name}]")
         }
     }
 

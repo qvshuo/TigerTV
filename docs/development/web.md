@@ -8,7 +8,7 @@ bun run build
 bun run start
 ```
 
-Vite 开发时复用生产元数据处理器。PWA 只预缓存同一构建的应用外壳。在线导航读取当前站点，离线使用已安装的外壳。新版本等待用户确认更新或旧页面全部关闭后激活，更新入口在播放器以外的页面展示。离线豆瓣快照用 `bun web/scripts/update-douban.mjs`（仓库根目录）更新。
+Vite 开发时复用生产元数据处理器。PWA 只预缓存同一构建的应用外壳。在线导航读取当前站点，离线使用已安装的外壳。新版本等待用户确认更新或旧页面全部关闭后激活，更新入口在播放器以外的页面展示。播放器模块加载失败时检查更新，有新版本就绪即可在失败页更新。离线豆瓣快照用 `bun web/scripts/update-douban.mjs`（仓库根目录）更新。
 
 Web 默认读取仓库手动维护的 [LunaTV-config.json](../../shared/LunaTV-config.json)。来源启用条件见[跨端契约](../contract.md#来源与搜索)。修改默认名单后重新构建镜像。`TIGERTV_SITES` 可从名单中按配置键选取子集。
 

@@ -3,9 +3,42 @@ package art.anjing.tigertv.core
 import kotlin.test.*
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.*
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 class DanmakuClientTest {
+    @Test fun reusedDiskSlotWithStaleIndexIsACacheMiss() = runTest {
+        val disk = mutableMapOf<String, String>()
+        val committed = CompletableDeferred<Unit>()
+        val storage = object : Storage {
+            override fun read(path: String) = disk[path]
+            override fun writeAtomic(path: String, text: String) {
+                disk[path] = text
+                if (path == "tracks/index.json") committed.complete(Unit)
+            }
+        }
+        val url = "https://example.test/episodes/7"
+        val track = DanmakuTrack(null, listOf(DanmakuComment(500L, "第七集", 1, 0)))
+        val writer = DanmakuTrackCache(clock = { 1L }, storage = storage, directory = "tracks")
+        try {
+            writer.cachedOrFetchTrack(url, manual = false, diskChecked = true) { track }
+            committed.await()
+        } finally {
+            writer.close()
+        }
+        val reader = DanmakuTrackCache(clock = { 1L }, storage = storage, directory = "tracks")
+        try {
+            val slot = "tracks/slot-0.json"
+            val current = wireJson.decodeFromString<JsonObject>(disk.getValue(slot))
+            disk[slot] = wireJson.encodeToString(JsonObject(current + ("key" to JsonPrimitive("another-track"))))
+            assertNull(reader.peekTrack(url))
+        } finally {
+            reader.close()
+        }
+    }
+
     @Test fun tokenPathAndEpisodeTitlesUseTheUpstreamContract() = runTest {
         val http = configureClient(HttpClient(testEngine { request ->
             assertEquals("/example-token/api/v2/bangumi/42", request.url.encodedPath)

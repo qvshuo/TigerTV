@@ -19,6 +19,8 @@ class HistoryStore internal constructor(
 
     private val current = MutableStateFlow<PlaybackHistory?>(null)
     val playback = current.asStateFlow()
+    private val currentSearches = MutableStateFlow<List<String>>(emptyList())
+    val searches = currentSearches.asStateFlow()
 
     private class PlaybackRead(val text: String, val stored: PlaybackHistory, val mtime: Long?, val epoch: Long)
     private class HistoryRead(val items: List<String>, val mtime: Long?, val epoch: Long)
@@ -130,7 +132,9 @@ class HistoryStore internal constructor(
         }
     }
 
-    suspend fun searchHistory(): List<String> = historyMutex.withLock { readHistory() }
+    suspend fun searchHistory(): List<String> = historyMutex.withLock {
+        readHistory().also { currentSearches.value = it }
+    }
 
     private fun readHistory(): List<String> {
         val mtime = storage.modifiedAt(historyPath)
@@ -153,6 +157,7 @@ class HistoryStore internal constructor(
             storage.writeAtomic(historyPath, wireJson.encodeToString(updated))
             historyEpoch++
             lastHistoryRead = HistoryRead(updated, storage.modifiedAt(historyPath), historyEpoch)
+            currentSearches.value = updated
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

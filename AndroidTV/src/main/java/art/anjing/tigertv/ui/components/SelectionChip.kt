@@ -24,7 +24,7 @@ internal fun SelectionChip(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     onLongClick: (() -> Unit)? = null,
-    verticalPadding: Dp = 6.dp,
+    verticalPadding: Dp = UiSpacing.choiceRow,
     focusedScale: Float = UiMetrics.focusedScale,
     content: @Composable () -> Unit
 ) {
@@ -46,7 +46,7 @@ internal fun SelectionChip(
         ),
         scale = SelectableSurfaceDefaults.scale(focusedScale = focusedScale),
     ) {
-        Box(Modifier.heightIn(min = UiMetrics.choiceHeight).padding(horizontal = 12.dp, vertical = verticalPadding),
+        Box(Modifier.heightIn(min = UiMetrics.choiceHeight).padding(horizontal = UiSpacing.compact, vertical = verticalPadding),
             contentAlignment = Alignment.Center) {
             ProvideTextStyle(MaterialTheme.typography.labelLarge, content)
         }

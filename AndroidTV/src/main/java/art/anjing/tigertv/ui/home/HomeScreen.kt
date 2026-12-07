@@ -137,7 +137,7 @@ fun HomeScreen(viewModel: TigerTVViewModel, onSearch: () -> Unit, onSettings: ()
         verticalArrangement = Arrangement.spacedBy(UiMetrics.cardGap),
     ) {
         item("home-header") {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(UiSpacing.choiceColumn),
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(UiSpacing.compact),
                 verticalAlignment = Alignment.CenterVertically) {
                 ScreenTitle(stringResource(R.string.app_name), Modifier.weight(1f))
                 ToolbarAction(R.drawable.ic_search, "搜索", { pendingFocus = PendingFocus.Header; onSearch() },
@@ -160,7 +160,7 @@ fun HomeScreen(viewModel: TigerTVViewModel, onSearch: () -> Unit, onSettings: ()
             item("hot-categories") {
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(UiMetrics.cardGap)) {
                     SectionHeading("热门推荐")
-                    LazyRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(UiSpacing.choiceColumn),
+                    LazyRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(UiSpacing.compact),
                         contentPadding = PaddingValues(vertical = UiSpacing.xs)) {
                         items(viewModel.hotSearchCategories, key = { it.id }) { category ->
                             SelectionChip(selected = category.id == viewModel.selectedHotCategory, verticalPadding = UiSpacing.xs,
@@ -232,15 +232,16 @@ private val homeNavigationKeys = setOf(Key.DirectionUp, Key.DirectionDown, Key.D
 internal fun SearchScreen(viewModel: TigerTVViewModel, onResults: () -> Unit) {
     val focus = remember { FocusRequester() }
     val scope = rememberCoroutineScope()
+    val searchHistory by viewModel.searchHistory.collectAsState()
     fun search() { if (viewModel.search()) onResults() }
     LaunchedEffect(Unit) { requestFocusSafely(focus) }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())
         .padding(horizontal = UiMetrics.pageHorizontalPadding, vertical = UiMetrics.pageVerticalPadding),
-        verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        verticalArrangement = Arrangement.spacedBy(UiSpacing.md)) {
         ScreenTitle("搜索")
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            horizontalArrangement = Arrangement.spacedBy(UiSpacing.md)) {
             TvTextInput(viewModel.keyword, viewModel::onKeywordChange, ::search, focus, Modifier.weight(1f),
                 hint = stringResource(R.string.search_hint), focusedScale = 1f)
             ActionButton(
@@ -257,12 +258,12 @@ internal fun SearchScreen(viewModel: TigerTVViewModel, onResults: () -> Unit) {
         viewModel.configErrorMessage?.let { error ->
             ErrorMessage(error, onRetry = viewModel::retryLoadConfig, compact = true, focusRetry = false)
         }
-        if (viewModel.searchHistory.isNotEmpty()) {
-            SearchHistoryRow(viewModel.searchHistory,
+        if (searchHistory.isNotEmpty()) {
+            SearchHistoryRow(searchHistory,
                 onSelect = { viewModel.onKeywordChange(it); search() },
                 onRemove = {
                     viewModel.removeHistory(it)
-                    if (viewModel.searchHistory.isEmpty()) scope.launch { requestFocusSafely(focus) }
+                    if (searchHistory.size == 1) scope.launch { requestFocusSafely(focus) }
                 },
                 onClear = {
                     viewModel.clearHistory()

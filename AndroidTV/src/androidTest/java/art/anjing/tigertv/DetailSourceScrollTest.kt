@@ -53,10 +53,12 @@ class DetailSourceScrollTest {
             repeat(2) { instrumentation.sendKeyDownUpSync(down); compose.waitForIdle() }
             compose.onNode(hasText("第1集") and hasClickAction()).assertIsFocused()
             fun send(key: Int) {
+                val intervalMillis = 35L
                 val start = android.os.SystemClock.uptimeMillis()
                 instrumentation.sendKeyDownUpSync(key)
+                compose.mainClock.advanceTimeBy(intervalMillis)
                 val latency = android.os.SystemClock.uptimeMillis() - start
-                android.os.SystemClock.sleep((35 - latency).coerceAtLeast(0))
+                android.os.SystemClock.sleep((intervalMillis - latency).coerceAtLeast(0))
             }
             repeat(18) { send(down) }
             compose.waitForIdle()

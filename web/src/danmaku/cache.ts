@@ -87,18 +87,6 @@ async function trackKey(url: string): Promise<string> {
 
 type StoredTrack = { key: string; storedAt: number; track: Track }
 
-async function touchStoredTrack(db: IDBDatabase, key: string, track: Track) {
-  try {
-    await new Promise<void>(resolve => {
-      const tx = db.transaction(storeName, 'readwrite')
-      tx.objectStore(storeName).put({ key, storedAt: Date.now(), track } satisfies StoredTrack)
-      tx.oncomplete = () => resolve()
-      tx.onerror = () => resolve()
-      tx.onabort = () => resolve()
-    })
-  } catch { }
-}
-
 export async function readStoredTrack(url: string): Promise<Track | undefined> {
   try {
     const db = await openDb()
@@ -113,14 +101,7 @@ export async function readStoredTrack(url: string): Promise<Track | undefined> {
     }), undefined, 'read')
     if (!row) return undefined
     const age = Date.now() - row.storedAt
-    if (age < 0 || age >= trackTtlMs) {
-      try {
-        const tx = db.transaction(storeName, 'readwrite')
-        tx.objectStore(storeName).delete(key)
-      } catch { }
-      return undefined
-    }
-    if (age >= 60_000) void touchStoredTrack(db, key, row.track)
+    if (age < 0 || age >= trackTtlMs) return undefined
     trackCache.set(url, row.track)
     return row.track
   } catch (error) {

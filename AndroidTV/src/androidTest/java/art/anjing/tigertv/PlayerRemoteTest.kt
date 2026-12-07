@@ -430,7 +430,7 @@ class PlayerRemoteTest {
         compose.onNodeWithText("倍速 1.0×").assertDoesNotExist()
         remote(KeyEvent.KEYCODE_DPAD_CENTER)
         compose.onNodeWithText("播放倍速").assertDoesNotExist()
-        listOf("0.5×", "0.75×", "1.0×", "1.25×", "1.5×", "2.0×").forEach { rate ->
+        listOf("0.5×", "0.75×", "1.0×", "1.25×", "1.5×", "1.75×", "2.0×").forEach { rate ->
             val label = compose.onNodeWithText(rate, useUnmergedTree = true)
             label.assertIsDisplayed()
             val layouts = mutableListOf<TextLayoutResult>()
@@ -452,6 +452,8 @@ class PlayerRemoteTest {
         compose.onNodeWithText("1.25×").assertIsSelected()
         remote(KeyEvent.KEYCODE_DPAD_DOWN)
         compose.onNodeWithText("1.5×").assertIsFocused()
+        remote(KeyEvent.KEYCODE_DPAD_DOWN)
+        compose.onNodeWithText("1.75×").assertIsFocused()
         remote(KeyEvent.KEYCODE_DPAD_DOWN)
         compose.onNodeWithText("2.0×").assertIsFocused()
         remote(KeyEvent.KEYCODE_DPAD_DOWN)

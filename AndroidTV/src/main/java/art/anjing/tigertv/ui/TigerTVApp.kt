@@ -34,7 +34,6 @@ sealed class Screen(val route: String) {
     data object Results : Screen("results")
     data object Episodes : Screen("episodes")
     data object Player : Screen("player")
-    data object RecentPlayer : Screen("recent-player")
 }
 
 @Composable
@@ -108,9 +107,8 @@ internal fun TigerTVNavHost(viewModel: TigerTVViewModel, navController: NavHostC
             }
             val exactEpisode = viewModel.exactRecentEpisode
             LaunchedEffect(exactEpisode) {
-                if (exactEpisode != null) viewModel.takeExactRecentEpisode()?.let { index ->
-                    viewModel.selectEpisode(index)
-                    navController.navigate(Screen.RecentPlayer.route) {
+                if (exactEpisode != null && viewModel.startRecentPlayback()) {
+                    navController.navigate(Screen.Player.route) {
                         popUpTo(Screen.Episodes.route) { inclusive = true }
                     }
                 }
@@ -128,30 +126,29 @@ internal fun TigerTVNavHost(viewModel: TigerTVViewModel, navController: NavHostC
                 }
             )
         }
-        for (screen in listOf(Screen.Player, Screen.RecentPlayer)) {
-            composable(screen.route) { entry ->
-                if (viewModel.playbackSession == null) {
-                    RecoverHome(navController, entry)
-                    return@composable
-                }
-                val fromRecent = screen == Screen.RecentPlayer
-                PlayerScreen(
-                    viewModel = viewModel,
-                    onSettings = { navController.navigateSingle(Screen.DanmakuSettings.route) },
-                    onExitCleanup = {
-                        if (fromRecent) viewModel.leaveDetail()
-                        else viewModel.returnFromPlayback(viewModel.selectedEpisodeIndex.takeIf { it >= 0 })
-                    },
-                    onChooseSource = if (fromRecent) {
-                        {
-                            navController.navigate(Screen.Episodes.route) {
-                                popUpTo(Screen.RecentPlayer.route) { inclusive = true }
-                            }
-                        }
-                    } else null,
-                    onBack = { navController.popBackStack() }
-                )
+        composable(Screen.Player.route) { entry ->
+            val session = viewModel.playbackSession
+            if (session == null) {
+                RecoverHome(navController, entry)
+                return@composable
             }
+            PlayerScreen(
+                viewModel = viewModel,
+                onSettings = { navController.navigateSingle(Screen.DanmakuSettings.route) },
+                onExitCleanup = {
+                    if (session.returnHome) viewModel.leaveDetail()
+                    else viewModel.returnFromPlayback(viewModel.selectedEpisodeIndex.takeIf { it >= 0 })
+                },
+                onChooseSource = {
+                    viewModel.chooseSourceAfterPlayback()
+                    if (session.returnHome) {
+                        navController.navigate(Screen.Episodes.route) {
+                            popUpTo(Screen.Player.route) { inclusive = true }
+                        }
+                    } else navController.popBackStack()
+                },
+                onBack = { navController.popBackStack() }
+            )
         }
     }
 }

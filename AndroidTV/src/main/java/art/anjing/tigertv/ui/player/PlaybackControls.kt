@@ -39,6 +39,7 @@ import androidx.compose.ui.platform.LocalDensity
 import art.anjing.tigertv.R
 import art.anjing.tigertv.ui.components.ActionButton
 import art.anjing.tigertv.ui.components.UiMetrics
+import art.anjing.tigertv.ui.components.UiSpacing
 import kotlin.math.abs
 
 enum class DanmakuAction { Toggle, Choose }
@@ -78,11 +79,11 @@ fun PlaybackControls(
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = UiMetrics.pageHorizontalPadding, vertical = UiMetrics.pageVerticalPadding),
-            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            verticalArrangement = Arrangement.spacedBy(UiSpacing.sm)) {
             if (controls.danmakuQuickOpen) {
                 Surface(modifier = Modifier.align(Alignment.End).padding(end = 16.dp).width(152.dp).heightIn(max = speedMenuHeight),
                     shape = MaterialTheme.shapes.extraLarge, tonalElevation = 3.dp) {
-                    Column(Modifier.verticalScroll(rememberScrollState()).padding(12.dp).focusGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Column(Modifier.verticalScroll(rememberScrollState()).padding(UiSpacing.compact).focusGroup(), verticalArrangement = Arrangement.spacedBy(UiSpacing.xs)) {
                         ListItem(selected = false, onClick = { onDanmakuAction(DanmakuAction.Toggle) },
                             scale = ListItemDefaults.scale(focusedScale = UiMetrics.focusedScale),
                             shape = ListItemDefaults.shape(shape = MaterialTheme.shapes.large),
@@ -106,8 +107,8 @@ fun PlaybackControls(
                     shape = MaterialTheme.shapes.extraLarge, tonalElevation = 3.dp) {
                     val speeds = productDefaults.playbackSpeeds
                     val focusedSpeed = speeds.minBy { abs(it - snapshot.speed) }
-                    Column(Modifier.verticalScroll(rememberScrollState()).padding(12.dp).focusGroup(),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Column(Modifier.verticalScroll(rememberScrollState()).padding(UiSpacing.compact).focusGroup(),
+                        verticalArrangement = Arrangement.spacedBy(UiSpacing.xs)) {
                         speeds.forEachIndexed { index, speed ->
                             ListItem(selected = snapshot.speed == speed, onClick = { onSpeed(speed) },
                                 scale = ListItemDefaults.scale(focusedScale = UiMetrics.focusedScale),
@@ -160,7 +161,7 @@ fun PlaybackControls(
                         modifier = Modifier.testTag("player-previous").focusRequester(previousFocus).size(UiMetrics.controlHeight).then(actionModifier).focusProperties {
                             canFocus = canPrevious; left = FocusRequester.Cancel; right = playFocus
                         }) {
-                        Icon(painterResource(R.drawable.player_skip_previous), contentDescription = "上一集", modifier = Modifier.size(24.dp))
+                        Icon(painterResource(R.drawable.player_skip_previous), contentDescription = "上一集", modifier = Modifier.size(UiMetrics.iconSize))
                     }
                     val playTag = if (snapshot.ended) "player-replay" else if (snapshot.playWhenReady) "player-pause" else "player-play"
                     IconButton(scale = IconButtonDefaults.scale(focusedScale = UiMetrics.focusedScale), onClick = onTogglePlayback,
@@ -176,10 +177,10 @@ fun PlaybackControls(
                         modifier = Modifier.testTag("player-next").focusRequester(nextFocus).size(UiMetrics.controlHeight).then(actionModifier).focusProperties {
                             canFocus = canNext; left = playFocus; right = speedFocus
                         }) {
-                        Icon(painterResource(R.drawable.player_skip_next), contentDescription = "下一集", modifier = Modifier.size(24.dp))
+                        Icon(painterResource(R.drawable.player_skip_next), contentDescription = "下一集", modifier = Modifier.size(UiMetrics.iconSize))
                     }
                 }
-                Row(Modifier.align(if (stacked) Alignment.BottomEnd else Alignment.CenterEnd), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.align(if (stacked) Alignment.BottomEnd else Alignment.CenterEnd), horizontalArrangement = Arrangement.spacedBy(UiSpacing.compact), verticalAlignment = Alignment.CenterVertically) {
                 ActionButton(onClick = onSpeedMenu,
                     modifier = Modifier.testTag("player-speed").focusRequester(speedFocus).onFocusChanged { if (it.isFocused) onFocus(PlayerFocusArea.SpeedButton) }.semantics { contentDescription = "倍速 ${snapshot.speed}×" }.focusProperties {
                         left = if (canNext) nextFocus else playFocus; right = danmakuFocus
@@ -191,7 +192,7 @@ fun PlaybackControls(
                         }
                         down = FocusRequester.Cancel
                     }, contentPadding = PaddingValues(horizontal = 20.dp)) {
-                    Icon(painterResource(R.drawable.player_speed), contentDescription = null, modifier = Modifier.size(24.dp))
+                    Icon(painterResource(R.drawable.player_speed), contentDescription = null, modifier = Modifier.size(UiMetrics.iconSize))
                     Spacer(Modifier.width(8.dp))
                     Text("倍速", style = MaterialTheme.typography.labelLarge, maxLines = 1)
                 }
@@ -203,7 +204,7 @@ fun PlaybackControls(
                         PlayerOverlay.Hidden -> FocusRequester.Default
                     }; down = FocusRequester.Cancel }
                     .onFocusChanged { if (it.isFocused) onFocus(PlayerFocusArea.Danmaku) }, contentPadding = PaddingValues(horizontal = 20.dp)) {
-                    Icon(painterResource(if (danmakuEnabled) R.drawable.player_danmaku else R.drawable.player_danmaku_off), contentDescription = null, modifier = Modifier.size(24.dp))
+                    Icon(painterResource(if (danmakuEnabled) R.drawable.player_danmaku else R.drawable.player_danmaku_off), contentDescription = null, modifier = Modifier.size(UiMetrics.iconSize))
                     Spacer(Modifier.width(8.dp))
                     Text("弹幕", style = MaterialTheme.typography.labelLarge, maxLines = 1)
                 }

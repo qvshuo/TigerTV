@@ -190,7 +190,10 @@ class ResultsRemoteTest {
             compose.onNode(recommendation).assertIsFocused()
             recent.performSemanticsAction(SemanticsActions.RequestFocus) { assertTrue(it()) }
             remote(KeyEvent.KEYCODE_DPAD_CENTER)
-            compose.waitUntil(10_000) { navigation.currentDestination?.route == Screen.RecentPlayer.route }
+            compose.waitUntil(10_000) {
+                navigation.currentDestination?.route == Screen.Player.route &&
+                    navigation.previousBackStackEntry?.destination?.route == Screen.Home.route
+            }
             assertTrue(model.works.isEmpty())
             org.junit.Assert.assertEquals("第一集", model.playbackSession?.episode)
             backTo(Screen.Home.route)
@@ -206,7 +209,7 @@ class ResultsRemoteTest {
             org.junit.Assert.assertEquals(restingCard, recent.fetchSemanticsNode().boundsInRoot)
             captureWhenRequested("home-recent")
 
-            for (stale in listOf(Screen.Results, Screen.Episodes, Screen.Player, Screen.RecentPlayer)) {
+            for (stale in listOf(Screen.Results, Screen.Episodes, Screen.Player)) {
                 compose.runOnIdle { navigation.navigate(stale.route) }
                 compose.waitUntil(5_000) { currentRoute() == Screen.Home.route }
                 compose.onNodeWithTag("home-search").assertIsDisplayed()

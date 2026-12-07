@@ -3,7 +3,6 @@ package art.anjing.tigertv.ui.viewmodel
 import android.util.Log
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -13,7 +12,6 @@ import androidx.lifecycle.viewModelScope
 import art.anjing.tigertv.TigerTVApplication
 import art.anjing.tigertv.core.CoreService
 import art.anjing.tigertv.core.PlaybackHistory
-import art.anjing.tigertv.core.productDefaults
 import art.anjing.tigertv.data.PersistenceQueue
 import art.anjing.tigertv.data.normalizeCoverUrl
 import art.anjing.tigertv.domain.EpisodeLink
@@ -27,6 +25,7 @@ import art.anjing.tigertv.domain.SearchResult
 import art.anjing.tigertv.domain.SourceSite
 import art.anjing.tigertv.domain.VideoWork
 import art.anjing.tigertv.domain.episodePositionKey
+import art.anjing.tigertv.domain.preferredLineIndex
 import art.anjing.tigertv.domain.workId
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -64,6 +63,7 @@ class TigerTVViewModel(
     val submittedKeyword get() = searchState?.query.orEmpty()
     val isSearching get() = searchState is SearchState.Loading
     val searchErrorMessage get() = if (searchState is SearchState.Failed) "资源暂不可用" else null
+    val searchIncomplete get() = (searchState as? SearchState.Complete)?.response?.failedSites?.let { it > 0 } == true
     val works get() = when (val state = searchState) {
         is SearchState.Loading -> state.response?.works.orEmpty()
         is SearchState.Complete -> state.response.works
@@ -84,15 +84,21 @@ class TigerTVViewModel(
     }
     var returnWorkId by mutableStateOf<String?>(null)
         private set
-    var returnEpisodeIndex by mutableStateOf<Int?>(null)
-        private set
+    private sealed interface DetailReturn {
+        data class Episode(val index: Int) : DetailReturn
+        data object Resources : DetailReturn
+    }
+
+    private var detailReturn by mutableStateOf<DetailReturn?>(null)
+    val returnEpisodeIndex get() = (detailReturn as? DetailReturn.Episode)?.index
+    val returnToResources get() = detailReturn == DetailReturn.Resources
 
     fun clearReturnWork() {
         returnWorkId = null
     }
 
     fun clearReturnEpisode() {
-        returnEpisodeIndex = null
+        if (detailReturn is DetailReturn.Episode) detailReturn = null
     }
 
     internal var viewingHistory by mutableStateOf<PlaybackHistory?>(null)
@@ -127,7 +133,8 @@ class TigerTVViewModel(
             .filter { it.coverKey == source.coverKey || workId(it) == recent.workId }
             .distinctBy { it.coverKey }
         detailVisit = DetailVisit(VideoWork(recent.workId, source.vodName, sources, source.coverKey), recent)
-        returnEpisodeIndex = null
+        resourceDetail = null
+        detailReturn = null
         selectResult(source, forceRefresh = true)
     }
 
@@ -139,8 +146,17 @@ class TigerTVViewModel(
             return fetchResponse?.playSources?.getOrNull(selectedPlaybackSourceIndex)?.bookmarkedIndex(recent.bookmark)
         }
 
+    val recentEpisodeUnavailable get() =
+        detailVisit?.autoResume == true && !isFetching && exactRecentEpisode == null
+
     fun takeExactRecentEpisode(): Int? = exactRecentEpisode.also {
         detailVisit = detailVisit?.copy(autoResume = false)
+    }
+
+    fun startRecentPlayback(): Boolean {
+        val index = takeExactRecentEpisode() ?: return false
+        selectEpisode(index, returnHome = true)
+        return playbackSession?.returnHome == true
     }
 
     val availableSources: List<SearchResult>
@@ -155,20 +171,26 @@ class TigerTVViewModel(
         val detail = resourceDetail as? ResourceDetail.Ready ?: return
         if (detail.response.playSources.getOrNull(index) == null || index == detail.lineIndex) return
         clearPlayback()
-        returnEpisodeIndex = null
+        detailReturn = null
         resourceDetail = detail.copy(lineIndex = index)
     }
 
     private sealed interface ResourceDetail {
         val source: SearchResult
-        data class Loading(override val source: SearchResult) : ResourceDetail
+        data class Loading(override val source: SearchResult, val previous: FetchResponse?) : ResourceDetail
         data class Ready(override val source: SearchResult, val response: FetchResponse, val lineIndex: Int) : ResourceDetail
-        data class Failed(override val source: SearchResult) : ResourceDetail
+        data class Failed(override val source: SearchResult, val previous: FetchResponse?) : ResourceDetail
     }
 
     private var resourceDetail by mutableStateOf<ResourceDetail?>(null)
     val selectedResult get() = resourceDetail?.source
     val fetchResponse get() = (resourceDetail as? ResourceDetail.Ready)?.response
+    val detailPreview get() = when (val state = resourceDetail) {
+        is ResourceDetail.Ready -> state.response
+        is ResourceDetail.Loading -> state.previous
+        is ResourceDetail.Failed -> state.previous
+        null -> null
+    }
     val isFetching get() = resourceDetail is ResourceDetail.Loading
     val fetchErrorMessage get() = if (resourceDetail is ResourceDetail.Failed) "资源加载失败" else null
 
@@ -200,19 +222,18 @@ class TigerTVViewModel(
 
     val selectedEpisodeIndex get() = playbackSession?.index ?: -1
     val playbackErrorMessage get() = if (activePlayback?.phase == PlaybackPhase.Failed) "无法播放" else null
-    val endedPlaybackAttempt get() = activePlayback?.takeIf { it.phase == PlaybackPhase.Ended }?.session?.attempt
 
     private enum class PlaybackPhase { Preparing, Playing, Ended, Failed }
-    private class PlaybackAttempt(val session: PlaybackSession) {
+    private class PlaybackAttempt(val session: PlaybackSession, val positions: MutableMap<Int, Long>) {
         var phase by mutableStateOf(PlaybackPhase.Preparing)
+        var completed = false
         var positionMillis = session.positionMillis
         var lastDiskSaveAtMillis = -1L
     }
     private var activePlayback by mutableStateOf<PlaybackAttempt?>(null)
     private var nextPlaybackAttempt = 0
 
-    private val _searchHistory = mutableStateListOf<String>()
-    val searchHistory: List<String> get() = _searchHistory
+    val searchHistory = core.history.searches
     var hotSearches by mutableStateOf<List<HotSearchItem>>(emptyList())
         private set
     val hotSearchCategories: List<HotSearchCategory> = core.hotSearch.categories()
@@ -235,6 +256,8 @@ class TigerTVViewModel(
         val index: Int,
         val positionMillis: Long,
         val attempt: Int = 0,
+        val inheritedDanmaku: Boolean? = null,
+        val returnHome: Boolean = false,
     ) {
         val site get() = source.site
         val sourceKey get() = source.coverKey
@@ -243,9 +266,9 @@ class TigerTVViewModel(
     }
 
     val playbackSession get() = activePlayback?.session
-    val playbackPositionMillis: Long get() = activePlayback?.positionMillis ?: 0L
-
     private fun attemptFor(session: PlaybackSession) = activePlayback?.takeIf { it.session === session }
+
+    fun playbackPosition(session: PlaybackSession): Long? = attemptFor(session)?.positionMillis
 
     fun playbackDidStart(session: PlaybackSession) {
         val attempt = attemptFor(session) ?: return
@@ -299,11 +322,16 @@ class TigerTVViewModel(
         }
     }
 
-    fun playbackDidEnd(session: PlaybackSession): Boolean {
+    fun playbackDidEnd(session: PlaybackSession, autoNext: Boolean = false, danmakuEnabled: Boolean? = null): Boolean {
         val attempt = attemptFor(session) ?: return false
         if (attempt.phase != PlaybackPhase.Playing) return false
         savePlaybackPosition(session, 0, 100)
         attempt.phase = PlaybackPhase.Ended
+        if (attempt.completed) return false
+        attempt.completed = true
+        if (autoNext && session.index + 1 in session.episodes.indices) {
+            switchEpisode(session, session.index + 1, danmakuEnabled)
+        }
         return true
     }
 
@@ -318,7 +346,6 @@ class TigerTVViewModel(
     private val coverFallbackPermits = Semaphore(3)
     private val attemptedCoverKeys = mutableSetOf<String>()
     private var searchGeneration = 0
-    private var historyRevision = 0
 
     private var searchJob: Job? = null
     private var fetchJob: Job? = null
@@ -326,11 +353,10 @@ class TigerTVViewModel(
     private var hotSearchJob: Job? = null
     private var hotSearchGeneration = 0
     private var hotWarmJob: Job? = null
-    private val warmedHotSearches = mutableMapOf<String, List<HotSearchItem>>()
 
     init {
         loadConfig()
-        loadSearchHistory()
+        persistence.enqueue { core.history.searchHistory() }
         viewModelScope.launch { core.history.playback.collect { viewingHistory = it } }
         viewModelScope.launch { withContext(ioDispatcher) { core.history.snapshot() } }
     }
@@ -354,8 +380,7 @@ class TigerTVViewModel(
         hotWarmJob = null
         hotSearchJob?.cancel()
         hotSearchGeneration++
-        hotSearches = warmedHotSearches[category].orEmpty()
-        isLoadingHotSearches = hotSearches.isEmpty()
+        hotSearches = core.hotSearch.cachedInMemory(category)
         selectedHotCategory = category
         loadHotSearches()
     }
@@ -386,17 +411,12 @@ class TigerTVViewModel(
                 }.getOrNull().orEmpty()
                 ensureActive()
                 if (generation == hotSearchGeneration && selectedHotCategory == category) {
-                    if (titles.isNotEmpty()) {
-                        hotSearches = titles
-                        warmedHotSearches[category] = titles
-                    }
+                    if (titles.isNotEmpty()) hotSearches = titles
                     if (titles.isNotEmpty() && hotWarmJob == null) {
                         hotWarmJob = viewModelScope.launch {
                             runSafely {
                                 withContext(ioDispatcher) {
-                                    core.hotSearch.warm(category) { warmedCategory, items ->
-                                        withContext(Dispatchers.Main.immediate) { warmedHotSearches[warmedCategory] = items }
-                                    }
+                                    core.hotSearch.warm(category)
                                 }
                             }
                         }
@@ -418,17 +438,6 @@ class TigerTVViewModel(
         }
     }
 
-    private fun loadSearchHistory() {
-        val revision = historyRevision
-        viewModelScope.launch {
-            val saved = withContext(ioDispatcher) { core.history.searchHistory() }
-            if (revision == historyRevision) {
-                _searchHistory.clear()
-                _searchHistory.addAll(saved)
-            }
-        }
-    }
-
     fun retryLoadConfig() {
         loadConfig()
     }
@@ -447,8 +456,9 @@ class TigerTVViewModel(
                         _coverFallbacks[key]?.let { return@launch }
                         if (!attemptedCoverKeys.add(key)) continue
                         val url = coverFallbackPermits.withPermit {
-                            runSafely { withContext(ioDispatcher) { core.covers.resolve(source) } }.getOrNull()
-                        }?.let(::normalizeCoverUrl)
+                            detailRequests.detailForCover(source)?.vodPic?.let(::normalizeCoverUrl)
+                                ?: runSafely { withContext(ioDispatcher) { core.covers.resolve(source) } }.getOrNull()?.let(::normalizeCoverUrl)
+                        }
                         ensureActive()
                         if (url != null) {
                             _coverFallbacks[key] = url
@@ -468,14 +478,14 @@ class TigerTVViewModel(
 
     fun search(): Boolean = search(keyword)
 
-    fun retrySearch() = search(submittedKeyword)
+    fun retrySearch() = search(submittedKeyword, previous = works)
 
-    private fun search(query: String): Boolean {
+    private fun search(query: String, previous: List<VideoWork> = emptyList()): Boolean {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return false
         cancelSearch()
         cancelDetailRequests(clearAll = true)
-        searchState = SearchState.Loading(trimmed)
+        searchState = SearchState.Loading(trimmed, SearchResponse(trimmed, previous))
         addHistory(trimmed)
         clearPlayback()
         detailVisit = null
@@ -486,7 +496,7 @@ class TigerTVViewModel(
             val requestContext = coroutineContext
             val result = runSafely {
                 withContext(ioDispatcher) {
-                    core.catalog.search(trimmed) { update ->
+                    core.catalog.search(trimmed, previous) { update ->
                         withContext(Dispatchers.Main) {
                             if (requestContext[Job]?.isActive != false) {
                                 searchState = SearchState.Loading(trimmed, update)
@@ -504,9 +514,10 @@ class TigerTVViewModel(
                         configErrorMessage = null
                     }
                 }
-                searchState = SearchState.Complete(response.copy(keyword = trimmed))
+                searchState = SearchState.Complete(response)
             } else {
-                searchState = SearchState.Failed(trimmed)
+                searchState = if (previous.isEmpty()) SearchState.Failed(trimmed)
+                    else SearchState.Complete(SearchResponse(trimmed, previous, failedSites = 1))
             }
         }
         return true
@@ -562,8 +573,9 @@ class TigerTVViewModel(
 
     fun openWork(work: VideoWork) {
         detailVisit = DetailVisit(work)
+        resourceDetail = null
         returnWorkId = work.id
-        returnEpisodeIndex = null
+        detailReturn = null
         val available = work.sources.filter { detailRequests.canDefaultTo(it) }
         selectResult(viewingHistory?.preferredSource(work, available) ?: available.firstOrNull() ?: work.sources.first())
     }
@@ -576,9 +588,10 @@ class TigerTVViewModel(
             work.sources.any { it.coverKey == result.coverKey }
         }?.let { detailVisit = DetailVisit(it) }
         if (recentFor(result) == null) detailVisit = detailVisit?.copy(autoResume = false)
-        returnEpisodeIndex = null
+        detailReturn = null
         clearPlayback()
-        resourceDetail = ResourceDetail.Loading(result)
+        val previous = detailPreview
+        resourceDetail = ResourceDetail.Loading(result, previous)
         val cached = if (forceRefresh) null else cachedDetail(result)
         if (cached != null) {
             applyDetail(result, cached)
@@ -588,24 +601,18 @@ class TigerTVViewModel(
             val fetched = detailRequests.requestDetail(result, forceRefresh).await()
             ensureActive()
             val detail = fetched.getOrNull()
-            if (detail != null) applyDetail(result, detail) else resourceDetail = ResourceDetail.Failed(result)
+            if (detail != null) applyDetail(result, detail) else resourceDetail = ResourceDetail.Failed(result, previous)
         }
     }
 
     private fun applyDetail(source: SearchResult, detail: FetchResponse) {
-        val lines = detail.playSources
-        val remembered = lines.indexOfFirst { it.id == playbackBookmark?.line }
-        val direct = lines.indexOfFirst { line -> line.episodes.all { episode ->
-            val path = episode.url.substringBefore('?').substringBefore('#')
-            path.endsWith(".m3u8", ignoreCase = true) || path.endsWith(".mp4", ignoreCase = true)
-        } }
-        resourceDetail = ResourceDetail.Ready(source, detail, if (remembered >= 0) remembered else direct.coerceAtLeast(0))
+        resourceDetail = ResourceDetail.Ready(source, detail, preferredLineIndex(detail.playSources, playbackBookmark))
     }
 
     fun leaveDetail() {
         detailVisit = null
         resourceDetail = null
-        returnEpisodeIndex = null
+        detailReturn = null
         cancelDetailRequests()
         clearPlayback()
     }
@@ -615,7 +622,7 @@ class TigerTVViewModel(
         selectResult(current, forceRefresh = true)
     }
 
-    fun selectEpisode(index: Int) {
+    fun selectEpisode(index: Int, returnHome: Boolean = false) {
         val work = selectedWork ?: return
         val source = selectedResult ?: return
         val detail = fetchResponse ?: return
@@ -630,28 +637,46 @@ class TigerTVViewModel(
         startPlayback(PlaybackSession(work.id, actual, cardSource(work), title, year, line.id, line.episodes,
             index, playbackSession?.takeIf { it.workId == work.id && it.sourceKey == source.coverKey &&
                 it.line == line.id && it.index == index }?.let { attemptFor(it)?.positionMillis }
-                ?: positionFor(work, source, line, index)))
+                ?: positionFor(work, source, line, index), returnHome = returnHome))
     }
 
-    fun switchEpisode(session: PlaybackSession, index: Int) {
-        if (playbackSession !== session || index !in session.episodes.indices) return
+    fun switchEpisode(session: PlaybackSession, index: Int, inheritedDanmaku: Boolean? = null) {
+        val attempt = attemptFor(session) ?: return
+        if (index !in session.episodes.indices) return
+        attempt.positions[session.index] = attempt.positionMillis
         val line = PlaybackSource(session.line, "", session.episodes)
-        val position = viewingHistory?.position(session.workId, session.source, line, index) ?: 0
-        startPlayback(session.copy(index = index, positionMillis = position))
+        val position = attempt.positions[index] ?: viewingHistory?.position(session.workId, session.source, line, index) ?: 0
+        startPlayback(session.copy(index = index, positionMillis = position, inheritedDanmaku = inheritedDanmaku), attempt.positions)
+    }
+
+    fun replayPlayback(session: PlaybackSession) {
+        val attempt = attemptFor(session) ?: return
+        if (attempt.phase == PlaybackPhase.Ended) {
+            startPlayback(session.copy(positionMillis = 0), attempt.positions)
+        }
     }
 
     fun retryPlayback(session: PlaybackSession) {
         val attempt = attemptFor(session) ?: return
-        startPlayback(session.copy(positionMillis = attempt.positionMillis))
+        startPlayback(session.copy(positionMillis = attempt.positionMillis), attempt.positions)
     }
 
-    private fun startPlayback(session: PlaybackSession) {
-        activePlayback = PlaybackAttempt(session.copy(attempt = ++nextPlaybackAttempt))
+    private fun startPlayback(session: PlaybackSession, positions: MutableMap<Int, Long> = mutableMapOf()) {
+        activePlayback = PlaybackAttempt(session.copy(attempt = ++nextPlaybackAttempt), positions)
     }
 
     fun returnFromPlayback(episodeIndex: Int?) {
-        returnEpisodeIndex = episodeIndex
+        detailReturn = episodeIndex?.let { DetailReturn.Episode(it) }
         clearPlayback()
+    }
+
+    fun chooseSourceAfterPlayback() {
+        detailReturn = DetailReturn.Resources
+        clearPlayback()
+    }
+
+    fun clearReturnToResources() {
+        if (detailReturn == DetailReturn.Resources) detailReturn = null
     }
 
     fun clearPlayback() {
@@ -659,24 +684,14 @@ class TigerTVViewModel(
     }
 
     private fun addHistory(item: String) {
-        _searchHistory.remove(item)
-        _searchHistory.add(0, item)
-        while (_searchHistory.size > productDefaults.searchHistoryLimit) {
-            _searchHistory.removeAt(_searchHistory.size - 1)
-        }
-        historyRevision++
         persistence.enqueue { core.history.addSearchHistory(item) }
     }
 
     fun removeHistory(item: String) {
-        _searchHistory.remove(item)
-        historyRevision++
         persistence.enqueue { core.history.removeSearchHistory(item) }
     }
 
     fun clearHistory() {
-        _searchHistory.clear()
-        historyRevision++
         persistence.enqueue { core.history.clearSearchHistory() }
     }
 

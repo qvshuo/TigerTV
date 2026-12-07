@@ -8,6 +8,7 @@ import kotlinx.serialization.Transient
 data class SearchResponse(
     @SerialName("query") val keyword: String,
     val works: List<VideoWork>,
+    @Transient val failedSites: Int = 0,
 )
 
 @Serializable
@@ -94,6 +95,26 @@ data class VideoWork(
         }
 }
 
+internal fun mergeSearchWorks(
+    previous: List<VideoWork>,
+    fresh: List<VideoWork>,
+    sourceOrder: Map<String, Int> = emptyMap(),
+    keepSource: (SearchResult) -> Boolean = { false },
+): List<VideoWork> {
+    if (previous.isEmpty()) return fresh
+    val byId = fresh.associateByTo(linkedMapOf()) { it.id }
+    val freshIds = fresh.flatMapTo(mutableSetOf()) { work -> work.sources.map { it.resourceId } }
+    val kept = previous.mapNotNull { old ->
+        val current = byId.remove(old.id)
+        val retained = old.sources.filter { keepSource(it) && it.resourceId !in freshIds }
+        if (retained.isEmpty()) return@mapNotNull current
+        val sources = (current?.sources.orEmpty() + retained).sortedBy { sourceOrder.getValue(it.siteId) }
+        val display = current?.displaySource ?: sources.firstOrNull { it.coverKey == old.displaySourceId } ?: sources.first()
+        VideoWork(old.id, display.vodName, sources, display.coverKey)
+    }
+    return kept + byId.values
+}
+
 @Serializable
 data class PlaybackSource(val id: String, val name: String, val episodes: List<EpisodeLink>) {
     fun bookmarkedIndex(bookmark: PlaybackBookmark?): Int? {
@@ -104,6 +125,17 @@ data class PlaybackSource(val id: String, val name: String, val episodes: List<E
     }
 
     fun resumeEpisodeIndex(bookmark: PlaybackBookmark?): Int = bookmarkedIndex(bookmark) ?: 0
+}
+
+fun preferredLineIndex(lines: List<PlaybackSource>, bookmark: PlaybackBookmark?): Int {
+    val remembered = lines.indexOfFirst { it.id == bookmark?.line }
+    if (remembered >= 0) return remembered
+    return lines.indexOfFirst { line ->
+        line.episodes.isNotEmpty() && line.episodes.all { episode ->
+            val path = episode.url.substringBefore('?').substringBefore('#')
+            path.endsWith(".m3u8", ignoreCase = true) || path.endsWith(".mp4", ignoreCase = true)
+        }
+    }.coerceAtLeast(0)
 }
 
 private val taggedAlias = Regex("[（(【](?:又名|别名|原名|英文名|aka)\\s*[:：]\\s*[^)）】]+[)）】]\\s*$", RegexOption.IGNORE_CASE)

@@ -74,15 +74,20 @@ export function warmSegment(url: string, signal: AbortSignal) {
   existing?.detach()
   existing?.controller.abort()
   const controller = new AbortController()
-  const onAbort = () => controller.abort()
+  const onAbort = () => {
+    controller.abort()
+    if (warmedSegment === entry) warmedSegment = undefined
+  }
   signal.addEventListener('abort', onAbort, { once: true })
   const detach = () => signal.removeEventListener('abort', onAbort)
   const progress: Progress = { start: performance.now(), first: 0, loaded: 0, total: 0 }
   const entry: WarmedSegment = {
     url, controller, progress, expiresAt: Date.now() + heuristics.warmSegmentTtlMs, detach,
     result: download(url, controller, progress).then(result => {
-      detach()
-      if (!result && warmedSegment === entry) warmedSegment = undefined
+      if (!result) {
+        detach()
+        if (warmedSegment === entry) warmedSegment = undefined
+      }
       return result
     }),
   }

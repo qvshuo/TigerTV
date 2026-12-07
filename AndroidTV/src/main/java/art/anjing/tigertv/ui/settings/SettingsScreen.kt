@@ -77,7 +77,7 @@ internal fun SettingsScreen(focusDanmaku: Boolean = false) {
             verticalArrangement = Arrangement.spacedBy(UiSpacing.md)) {
             ScreenTitle("设置")
             Column(Modifier.widthIn(max = 840.dp).fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(UiSpacing.choiceColumn)) {
+                verticalArrangement = Arrangement.spacedBy(UiSpacing.compact)) {
                 SectionHeading("播放")
                 PlaybackSetting("自动连播", playbackSettings.autoNext, Modifier.focusRequester(playbackFocus)) { playback.autoNext = it }
                 PlaybackSetting("记忆倍速", playbackSettings.rememberSpeed) { playback.rememberSpeed = it }

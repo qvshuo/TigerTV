@@ -380,7 +380,8 @@ class WorkDetailTest {
                 val page = request.url.parameters["pg"]!!.toInt()
                 assertEquals("100", request.url.parameters["pagesize"])
                 assertEquals("逐玉", request.url.parameters["wd"])
-                respond("""{"code":1,"pagecount":"2","list":[{"vod_id":$page,"vod_name":"逐玉","vod_year":2026,"type_name":"国产剧"}]}""")
+                val id = if (page == 3) 2 else 1
+                respond("""{"code":1,"pagecount":"3","list":[{"vod_id":$id,"vod_name":"逐玉","vod_year":2026,"type_name":"国产剧"}]}""")
             }
         })))
         try {
@@ -396,7 +397,7 @@ class WorkDetailTest {
             val json = wireJson.encodeToString(detail)
             assertFalse("vod_play_url" in json)
             assertFalse("vod_down_url" in json)
-            assertEquals(3, requests.size)
+            assertEquals(4, requests.size)
         } finally { core.close() }
     }
 

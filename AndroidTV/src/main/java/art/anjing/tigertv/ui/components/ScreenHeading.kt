@@ -44,6 +44,6 @@ internal fun ToolbarAction(@DrawableRes iconRes: Int, label: String, onClick: ()
         colors = IconButtonDefaults.colors(focusedContainerColor = colors.surfaceVariant, focusedContentColor = colors.onSurface),
         border = IconButtonDefaults.border(focusedBorder = Border(BorderStroke(2.dp, colors.onSurface))),
         scale = IconButtonDefaults.scale(focusedScale = UiMetrics.focusedScale)) {
-        Icon(painterResource(iconRes), contentDescription = label, modifier = Modifier.size(24.dp))
+        Icon(painterResource(iconRes), contentDescription = label, modifier = Modifier.size(UiMetrics.iconSize))
     }
 }

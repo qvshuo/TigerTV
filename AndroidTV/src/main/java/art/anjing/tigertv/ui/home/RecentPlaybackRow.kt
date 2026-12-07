@@ -32,6 +32,7 @@ import art.anjing.tigertv.data.normalizeCoverUrl
 import art.anjing.tigertv.domain.RecentPlayback
 import art.anjing.tigertv.ui.components.MediaCard
 import art.anjing.tigertv.ui.components.SectionHeading
+import art.anjing.tigertv.ui.components.UiSpacing
 import art.anjing.tigertv.ui.components.WorkPoster
 import art.anjing.tigertv.ui.requestFocusSafely
 
@@ -55,19 +56,19 @@ internal fun RecentPlaybackRow(
 
     Column {
         SectionHeading("继续观看")
-        Row(Modifier.fillMaxWidth().padding(vertical = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        Row(Modifier.fillMaxWidth().padding(vertical = UiSpacing.compact),
+            horizontalArrangement = Arrangement.spacedBy(UiSpacing.md)) {
             visible.forEach { item ->
                 key(item.workId) {
                     MediaCard(onClick = { onSelect(item) }, modifier = Modifier.weight(1f)
                         .then(if (restoreId == item.workId) Modifier.focusRequester(target) else Modifier)
                         .testTag("recent-card")) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(UiSpacing.compact)) {
                             WorkPoster(item.workId, listOfNotNull(workCover(item.workId), normalizeCoverUrl(item.cardSource.vodPic),
                                 normalizeCoverUrl(item.source.vodPic)).distinct(), item.cardSource.vodName,
                                 Modifier.width(44.dp).aspectRatio(2f / 3f),
                                 onShown = { onCoverShown(item.workId, it) })
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(UiSpacing.xs)) {
                                 Text(item.cardSource.vodName.ifBlank { "未命名作品" }, style = MaterialTheme.typography.titleMedium,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(item.bookmark.episode.ifBlank { "第 ${(item.bookmark.index ?: 0) + 1} 集" },

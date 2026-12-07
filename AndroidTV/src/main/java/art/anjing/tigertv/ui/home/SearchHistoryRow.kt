@@ -43,13 +43,13 @@ fun SearchHistoryRow(
         ) {
             SectionHeading(stringResource(R.string.history_title))
             ActionButton(onClick = onClear, height = UiMetrics.compactControlHeight, colors = ButtonDefaults.colors(containerColor = Color.Transparent),
-                contentPadding = PaddingValues(horizontal = 16.dp)) {
+                contentPadding = PaddingValues(horizontal = UiSpacing.md)) {
                 Text(stringResource(R.string.clear_history))
             }
         }
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(UiSpacing.compact))
         LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(UiSpacing.compact),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
         ) {
             items(history, key = { it }) { item ->

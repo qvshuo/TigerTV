@@ -96,7 +96,10 @@ fun ResultsScreen(
                 }
                 ToolbarAction(R.drawable.ic_search, "搜索", onSearch, Modifier.focusRequester(searchFocus))
             }
-            Spacer(modifier = Modifier.height(UiSpacing.choiceColumn))
+            Spacer(modifier = Modifier.height(UiSpacing.compact))
+            if (viewModel.searchIncomplete) {
+                ErrorMessage("部分资源未查全", onRetry = { viewModel.retrySearch() }, compact = true, focusRetry = false)
+            }
 
             when {
                 viewModel.submittedKeyword.isEmpty() -> Unit

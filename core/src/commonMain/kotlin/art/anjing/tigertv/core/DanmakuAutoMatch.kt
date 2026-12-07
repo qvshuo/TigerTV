@@ -110,16 +110,16 @@ suspend fun DanmakuClient.autoMatch(
                 val episode = matchingDanmakuEpisode(episodes, episodeLabel, season) ?: return null
                 return EpisodeMatch(title, episodes, episode)
             }
-            suspend fun readTrack(id: Long, manual: Boolean = false): DanmakuTrack? {
+            suspend fun readTrack(id: Long): DanmakuTrack? {
                 cachedComments(id)?.takeIf { it.comments.isNotEmpty() }?.let { return it }
                 if (!takeBudget()) return null
                 onPhase(DanmakuPhase.Track)
-                return attempt { comments(id, manual) }?.takeIf { it.comments.isNotEmpty() }
+                return attempt { commentsAfterCacheMiss(id) }?.takeIf { it.comments.isNotEmpty() }
             }
 
             if (savedEpisode != null) {
                 val (title, episode) = savedEpisode
-                val track = readTrack(episode.id, manual = false)
+                val track = readTrack(episode.id)
                 if (track != null) {
                     val cachedEps = cachedEpisodes(title.id)?.takeIf { it.isNotEmpty() }
                     val eps = cachedEps ?: listOf(episode)
@@ -132,7 +132,7 @@ suspend fun DanmakuClient.autoMatch(
                 savedAutoEpisode.episode.id != savedEpisode?.episode?.id &&
                 (savedTitle == null || savedAutoEpisode.title.id == savedTitle)) {
                 val (title, episode) = savedAutoEpisode
-                val track = readTrack(episode.id, manual = false)
+                val track = readTrack(episode.id)
                 if (track != null) {
                     val cachedEps = cachedEpisodes(title.id)?.takeIf { it.isNotEmpty() }
                     val eps = cachedEps ?: listOf(episode)
@@ -232,7 +232,7 @@ suspend fun DanmakuClient.autoMatch(
                             if (!shouldLaunch) continue
                             onPhase(DanmakuPhase.Track)
                             trackTasks += async {
-                                val track = attempt { comments(candidate.episode.id) }?.takeIf { it.comments.isNotEmpty() } ?: return@async
+                                val track = attempt { commentsAfterCacheMiss(candidate.episode.id) }?.takeIf { it.comments.isNotEmpty() } ?: return@async
                                 stateLock.withLock {
                                     if (shouldReplaceDanmaku(best, bestPriority, track, candidatePriority)) {
                                         best = track

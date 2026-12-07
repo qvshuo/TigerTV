@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte'
   import Poster from '../Poster.svelte'
   import { categories, doubanPoster, type HotItem, type Work } from '../api.ts'
   import { infiniteScroll } from '../lib/scroll.ts'
@@ -8,7 +9,7 @@
     recent,
     hotItems,
     hotVisible = $bindable(20),
-    hotError,
+    hotState,
     category,
     posterCandidates,
     onRememberPoster,
@@ -20,7 +21,7 @@
     recent: Recent[]
     hotItems: HotItem[]
     hotVisible: number
-    hotError: boolean
+    hotState: 'loading' | 'ready' | 'failed'
     category: string
     posterCandidates: (work: Work) => string[]
     onRememberPoster: (work: Work, url: string) => void
@@ -29,6 +30,14 @@
     onSelectHot: (item: HotItem) => void
     onRetryHot: () => void
   } = $props()
+
+  async function loadMore() {
+    const first = hotItems[hotVisible]
+    if (!first) return
+    hotVisible += 20
+    await tick()
+    document.getElementById('hot-' + first.id)?.focus()
+  }
 </script>
 
 {#if recent.length}
@@ -57,7 +66,7 @@
 {/if}
 
 <section aria-labelledby="hot-heading" class="catalog-section">
-  <h2 id="hot-heading" class="catalog-lead">热门推荐</h2>
+  <h2 id="hot-heading" class="catalog-lead" data-page-focus tabindex="-1">热门推荐</h2>
   <div class="choices hot-categories" aria-label="热门分类">
     {#each categories as [id, name] (id)}
       <button class="choice" aria-pressed={category === id} onclick={() => onChooseCategory(id)}>{name}</button>
@@ -74,11 +83,15 @@
       </li>
     {/each}
   </ul>
-  {#if hotVisible < hotItems.length}<div use:infiniteScroll={() => { hotVisible += 20 }} aria-hidden="true"></div>{/if}
-  {#if hotError}
+  {#if hotVisible < hotItems.length}
+    <button type="button" class="quiet" use:infiniteScroll={() => { hotVisible += 20 }} onclick={loadMore}>加载更多</button>
+  {/if}
+  {#if hotState === 'failed'}
     <div class="feedback">
       <p role="alert">推荐暂不可用</p>
       <button class="quiet" onclick={onRetryHot}>重试</button>
     </div>
+  {:else if !hotItems.length}
+    <p class="muted status-note" role="status">{hotState === 'loading' ? '正在加载推荐' : '暂无推荐'}</p>
   {/if}
 </section>

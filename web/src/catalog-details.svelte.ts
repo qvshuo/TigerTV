@@ -1,8 +1,26 @@
 import productDefaults from '../../shared/product-defaults.json' with { type: 'json' }
-import { getDetail, type Detail, type Source } from './api.ts'
+import { getDetail, sourceKey, type Detail, type Episode, type Line, type Source, type Work } from './api.ts'
 import { LruCache } from './lib/lru-cache.ts'
+import type { Bookmark } from './storage.ts'
 
-export const sourceKey = (item: Source) => JSON.stringify([item.site.gateway ?? item.site.name, item.id])
+export function preferredResource(work: Work, candidates: Source[], previous?: Source, lastSite?: string): Source | undefined {
+  return (previous ? candidates.find(item => sourceKey(item) === sourceKey(previous)) : undefined) ??
+    (lastSite ? candidates.find(item => item.site.gateway === lastSite) : undefined) ??
+    candidates[0] ?? work.sources[0]
+}
+
+export function preferredLine(lines: Line[], remembered?: string) {
+  return lines.find(item => item.id === remembered) ??
+    lines.find(item => item.episodes.length > 0 &&
+      item.episodes.every(episode => /\.(?:m3u8|mp4)$/i.test(episode.url.split(/[?#]/, 1)[0]))) ??
+    lines[0]
+}
+
+export function episodeIndex(items: Episode[], bookmark: Bookmark) {
+  if (items[bookmark.index]?.name === bookmark.episode) return bookmark.index
+  const first = items.findIndex(item => item.name === bookmark.episode)
+  return first === items.findLastIndex(item => item.name === bookmark.episode) ? first : -1
+}
 
 export function catalogDetails() {
   const detailCache = new LruCache<Detail>(productDefaults.detailCacheMaxEntries, productDefaults.detailCacheTtlMs)
@@ -60,7 +78,11 @@ export function catalogDetails() {
   return {
     get visit() { return detailVisit },
     enter: ensureDetailVisit,
-    leave: () => detailVisit?.abort(),
+    leave() {
+      detailVisit?.abort()
+      detailVisit = undefined
+      requests = new Map()
+    },
     cached: cachedDetail,
     request: requestDetail,
     state: (key: string) => {

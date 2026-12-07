@@ -71,6 +71,7 @@ private data class DanmakuEpisodeItem(
 
 @Serializable
 private data class StoredDanmakuTrack(
+    val key: String,
     val d: Long? = null,
     val t: LongArray = LongArray(0),
     val c: IntArray = IntArray(0),
@@ -177,11 +178,17 @@ class DanmakuClient internal constructor(
             }
         }
     }
-    suspend fun comments(episodeId: Long, manual: Boolean = false): DanmakuTrack {
+    suspend fun comments(episodeId: Long, manual: Boolean = false): DanmakuTrack =
+        comments(episodeId, manual, diskChecked = false)
+
+    internal suspend fun commentsAfterCacheMiss(episodeId: Long): DanmakuTrack =
+        comments(episodeId, manual = false, diskChecked = true)
+
+    private suspend fun comments(episodeId: Long, manual: Boolean, diskChecked: Boolean): DanmakuTrack {
         require(episodeId > 0)
         val url = commentUrl(episodeId)
         val timeout = if (manual) selectionRules.manualTrackTimeoutMs else selectionRules.trackTimeoutMs
-        return tracks.cachedOrFetchTrack(url, manual) {
+        return tracks.cachedOrFetchTrack(url, manual, diskChecked) {
             withRetry("comment/$episodeId") {
                 val text = network.get(url, timeout, socketTimeoutMillis = timeout)
                 withContext(Dispatchers.Default) { parseDanmakuTrack(text) }
@@ -340,9 +347,9 @@ internal class DanmakuTrackCache(
     suspend fun cachedOrFetchEpisodes(url: String, fetch: suspend () -> List<DanmakuEpisode>): List<DanmakuEpisode> =
         episodes.dedupe(url, fresh = false, keep = { it.isNotEmpty() }, fetch = fetch)
 
-    suspend fun cachedOrFetchTrack(url: String, manual: Boolean = false, fetch: suspend () -> DanmakuTrack): DanmakuTrack =
+    suspend fun cachedOrFetchTrack(url: String, manual: Boolean, diskChecked: Boolean, fetch: suspend () -> DanmakuTrack): DanmakuTrack =
         tracks.dedupe(url, flightKey = if (manual) "$url#manual" else url, fresh = false, keep = { it.comments.isNotEmpty() }) {
-            readDisk(url)?.let { return@dedupe it }
+            if (!diskChecked) readDisk(url)?.let { return@dedupe it }
             fetch().also { track ->
                 if (track.comments.isNotEmpty() && storage != null && directory != null) {
                     scope.launch(Dispatchers.IO) { writeDisk(url, track) }
@@ -362,6 +369,7 @@ internal class DanmakuTrackCache(
                     val now = clock()
                     if (now - entry.savedAt !in 0 until ttlMillis) return@withLock null
                     val stored = danmakuJson.decodeFromString<StoredDanmakuTrack>(store.read("$dir/slot-${entry.slot}.json") ?: return@withLock null)
+                    if (stored.key != key) return@withLock null
                     if (index.entries.lastOrNull()?.key != key) {
                         val touched = index.entries.filterNot { it.key == key } + entry
                         cacheRead { store.writeAtomic("$dir/index.json", danmakuJson.encodeToString(StoredDanmakuIndex(touched))) }
@@ -410,7 +418,7 @@ internal class DanmakuTrackCache(
                         colors[i] = comment.color
                         texts.add(comment.text)
                     }
-                    val encoded = StoredDanmakuTrack(d = track.referenceDurationMs, t = times, c = colors, x = texts)
+                    val encoded = StoredDanmakuTrack(key, d = track.referenceDurationMs, t = times, c = colors, x = texts)
                     store.writeAtomic("$dir/slot-$slot.json", danmakuJson.encodeToString(encoded))
                     store.writeAtomic("$dir/index.json", danmakuJson.encodeToString(StoredDanmakuIndex(updated)))
                 } catch (e: CancellationException) {

@@ -27,7 +27,7 @@ export function danmakuSession(
   let manualStatus = $state('')
   let request: { controller: AbortController; mode: 'auto' | 'manual' } | undefined
   let hydrateController: AbortController | undefined
-  let prefetchState: { server: string; controller: AbortController } | undefined
+  let prefetchState: { server: string; from: Selection; controller: AbortController } | undefined
 
   $effect(() => () => {
     prefetchState?.controller.abort()
@@ -205,7 +205,11 @@ export function danmakuSession(
     const nextName = nextEpisodeName?.()
     const match = activeDanmaku?.match
     const address = server
-    if (prefetchState && prefetchState.server !== address) {
+    const from = selection
+    const previous = prefetchState?.from
+    const canKeep = previous && previous.work.id === from.work.id && previous.source === from.source &&
+      previous.line === from.line && (previous.index === from.index || previous.index + 1 === from.index)
+    if (prefetchState && (!enabled || prefetchState.server !== address || !canKeep)) {
       prefetchState.controller.abort()
       prefetchState = undefined
     }
@@ -213,7 +217,7 @@ export function danmakuSession(
     const timer = window.setTimeout(() => {
       prefetchState?.controller.abort()
       const controller = new AbortController()
-      prefetchState = { server: address, controller }
+      prefetchState = { server: address, from, controller }
       const client = new DanmakuClient(address, controller.signal)
       void (async () => {
         const available = !match.episodesIncomplete ? match.episodes : await client.episodes(match.title.id)

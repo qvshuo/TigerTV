@@ -22,22 +22,24 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.PlayerView
 import androidx.tv.material3.Text
-import art.anjing.tigertv.core.normalizeUrl
 import art.anjing.tigertv.domain.displaySourceName
 import art.anjing.tigertv.ui.components.ActionButton
 import art.anjing.tigertv.ui.components.ErrorMessage
 import art.anjing.tigertv.ui.components.LoadingOverlay
 import art.anjing.tigertv.ui.requestFocusSafely
 import art.anjing.tigertv.ui.viewmodel.TigerTVViewModel
+import art.anjing.tigertv.ui.viewmodel.TigerTVViewModel.PlaybackSession
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+
+private data class DanmakuPreheat(val from: PlaybackSession, val server: String, val job: Job)
 
 @OptIn(UnstableApi::class)
 @Composable
@@ -54,6 +56,8 @@ fun PlayerScreen(
     val windowFocused = LocalWindowInfo.current.isWindowFocused
     val activity = context as? Activity
     val controller = remember { Media3Controller(context) }
+    val playerScope = rememberCoroutineScope()
+    var danmakuPreheat by remember { mutableStateOf<DanmakuPreheat?>(null) }
     val snapshot = controller.snapshot
     val session = viewModel.playbackSession
     val url = session?.url
@@ -65,13 +69,9 @@ fun PlayerScreen(
     var consumedCenter by remember { mutableStateOf(false) }
     var showBuffering by remember { mutableStateOf(false) }
     var exiting by remember { mutableStateOf(false) }
-    val danmakuScope = rememberCoroutineScope()
     val preferences = remember(context) { DanmakuPreferences.of(context) }
     val playbackPreferences = remember(context) { PlaybackPreferences.of(context) }
     val playbackSettings by playbackPreferences.settings.collectAsState()
-    var automaticOptions by remember { mutableStateOf<Pair<Int, Boolean>?>(null) }
-    val inheritedDanmaku = automaticOptions?.takeIf { it.first == session?.attempt }?.second
-    val naturallyEnded = viewModel.endedPlaybackAttempt
     var configuredServer by remember(preferences) { mutableStateOf(preferences.server) }
     DisposableEffect(preferences) {
         val unsubscribe = preferences.observeServer { configuredServer = it }
@@ -86,11 +86,11 @@ fun PlayerScreen(
     val initialDanmakuEnabled = if (episodePreferences.hasSavedEnabled()) {
         episodePreferences.enabled
     } else {
-        inheritedDanmaku ?: episodePreferences.enabled
+        session?.inheritedDanmaku ?: episodePreferences.enabled
     }
     val danmakuState = remember(episodePreferences) {
         DanmakuState(
-            danmakuScope,
+            playerScope,
             viewModel::danmakuClient,
             initialDanmakuEnabled,
             rememberTitle = episodePreferences::rememberTitle,
@@ -212,13 +212,6 @@ fun PlayerScreen(
             showControls(PlayerFocusArea.Actions)
         }
     }
-    LaunchedEffect(naturallyEnded) {
-        if (naturallyEnded == null || naturallyEnded != session?.attempt || blocked || exiting || controls.seek != null) return@LaunchedEffect
-        if (playbackSettings.autoNext && nextEpisode != null) {
-            switchEpisode(1)
-            viewModel.playbackSession?.let { automaticOptions = it.attempt to danmakuState.enabled }
-        } else showControls(PlayerFocusArea.Actions)
-    }
     LaunchedEffect(controls.lastInteractionMillis, controls.overlay, snapshot.playWhenReady, blocked) {
         if (!blocked && controls.overlay == PlayerOverlay.Controls && snapshot.playWhenReady) {
             val remaining = (5_000 - (SystemClock.elapsedRealtime() - controls.lastInteractionMillis)).coerceAtLeast(0)
@@ -235,17 +228,26 @@ fun PlayerScreen(
             if (exiting) onExitCleanup()
         }
     }
+    val endAction by rememberUpdatedState({
+        if (session != null) {
+            val advance = playbackSettings.autoNext && !exiting && controls.seek == null
+            viewModel.playbackDidEnd(session, advance, danmakuState.enabled)
+            if (!exiting && viewModel.playbackSession === session) showControls(PlayerFocusArea.Actions)
+        }
+    })
     DisposableEffect(url, session?.attempt) {
-        if (url != null) {
+        val position = session?.let(viewModel::playbackPosition)
+        if (session != null && position != null) {
             val title = listOf(session.title, session.episode).filter { it.isNotBlank() }.joinToString(" · ")
-            controller.load(url, viewModel.playbackPositionMillis, title,
+            controller.load(session.url, position, title,
                 onStarted = { viewModel.playbackDidStart(session) },
                 onPosition = { pos, force -> viewModel.savePlaybackPosition(session, pos, controller.playbackProgressPercent(pos), force = force) },
                 onError = { viewModel.playbackDidFail(session, it) },
                 filterAds = playbackSettings.filterAds,
                 speed = playbackPreferences.speed(session.workId),
-                onEnded = { viewModel.playbackDidEnd(session) },
-                onResumed = { viewModel.playbackDidResume(session) })
+                onEnded = { if (viewModel.playbackSession === session) endAction() },
+                onResumed = { viewModel.playbackDidResume(session) },
+                onReplay = { viewModel.replayPlayback(session) })
             controller.play()
         }
         onDispose { controller.unload() }
@@ -259,26 +261,31 @@ fun PlayerScreen(
         }
     }
     LaunchedEffect(session?.attempt, lifecycleState, blocked, playbackSettings.autoNext, playbackSettings.filterAds) {
+        if (!playbackSettings.autoNext) controller.cancelNextPreheat()
         if (blocked || !lifecycleState.isAtLeast(Lifecycle.State.RESUMED)) return@LaunchedEffect
-        var preheated = false
         while (true) {
             delay(5_000)
             controller.savePosition()
-            if (preheated || !playbackSettings.autoNext || nextEpisode == null) continue
-            if (controller.shouldPreheatNextEpisode()) {
-                preheated = true
-                val nextUri = normalizeUrl(nextEpisode.url).toUri()
-                if (mayFilterHls(nextUri)) launch {
-                    HlsPlaylistCache.prefetch(nextUri, playbackSettings.filterAds)?.firstSegmentUri
-                        ?.let { HlsSegmentPrefetch.warmSegment(it) }
-                }
+            if (playbackSettings.autoNext && nextEpisode != null) {
+                controller.preheatNext(playerScope, nextEpisode.url, playbackSettings.filterAds)
             }
         }
     }
-    LaunchedEffect(danmakuState, danmakuState.hasComments, danmakuState.enabled, nextEpisode?.name, playbackSettings.autoNext) {
-        if (!danmakuState.hasComments || !danmakuState.enabled || !playbackSettings.autoNext || nextEpisode == null) return@LaunchedEffect
+    LaunchedEffect(session, danmakuState.track, danmakuState.enabled, configuredServer, playbackSettings.autoNext) {
+        val preheat = danmakuPreheat
+        if (preheat != null && (session == null || preheat.server != configuredServer ||
+                !danmakuState.enabled || !playbackSettings.autoNext ||
+                preheat.from.workId != session.workId || preheat.from.source.resourceId != session.source.resourceId ||
+                preheat.from.line != session.line || session.index !in preheat.from.index..preheat.from.index + 1)) {
+            preheat.job.cancel()
+            danmakuPreheat = null
+        }
+        if (session == null || !danmakuState.hasComments || !danmakuState.enabled ||
+            !playbackSettings.autoNext || nextEpisode == null) return@LaunchedEffect
         delay(5_000)
-        danmakuState.prefetchNext(nextEpisode.name)
+        danmakuPreheat?.job?.cancel()
+        val job = playerScope.launch { danmakuState.prefetchNext(nextEpisode.name) }
+        danmakuPreheat = DanmakuPreheat(session, configuredServer, job)
     }
     val cancelSeekOnBackground by rememberUpdatedState({ finishSeek(false) })
     DisposableEffect(lifecycleOwner) {
@@ -458,7 +465,6 @@ fun PlayerScreen(
                         if (onChooseSource == null) exitPlayer()
                         else {
                             controller.unload()
-                            viewModel.clearPlayback()
                             onChooseSource()
                         }
                     }) { Text("返回选源") }

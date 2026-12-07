@@ -29,8 +29,10 @@ import java.io.IOException
 import java.io.InterruptedIOException
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
+import java.util.concurrent.FutureTask
 import java.util.concurrent.ThreadFactory
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantLock
@@ -338,18 +340,20 @@ internal class HlsSegmentPrefetch(
     @Synchronized
     private fun remember(playlist: HlsMediaPlaylist) {
         if (closed || !playlist.hasEndTag) return
-        val segments = playlist.segments.map { segment ->
-            UriUtil.resolveToUri(playlist.baseUri, segment.url).takeIf { uri ->
+        var previous: Uri? = null
+        for (segment in playlist.segments) {
+            val current = UriUtil.resolveToUri(playlist.baseUri, segment.url).takeIf { uri ->
                 segment.byteRangeLength == C.LENGTH_UNSET.toLong() &&
                     segment.drmInitData == null &&
                     !segment.hasGapTag && (uri.scheme == "https" || uri.scheme == "http")
             }
+            if (previous != null) {
+                val next = current?.takeUnless { it == previous }
+                successors[previous] = if (previous !in successors || successors[previous] == next) next else null
+            }
+            previous = current
         }
-        for ((index, uri) in segments.withIndex()) {
-            if (uri == null) continue
-            val next = segments.getOrNull(index + 1)?.takeUnless { it == uri }
-            successors[uri] = if (uri !in successors || successors[uri] == next) next else null
-        }
+        if (previous != null) successors[previous] = null
     }
 
     @Synchronized
@@ -417,15 +421,11 @@ internal class HlsSegmentPrefetch(
             val segment = StreamingSegment(next) { delta -> pendingBytes.addAndGet(delta.toLong()) }
             val job = Download(next, prefetchClient.newCall(request), segment, SystemClock.elapsedRealtime() + ttlMs)
             pending[next] = job
-            inFlight.incrementAndGet()
-            job.future = sharedPrefetchExecutor.submit {
-                try {
-                    val ok = streamDownload(job)
-                    if (!ok) removePendingIfSame(next, job)
-                } finally {
-                    inFlight.decrementAndGet()
-                }
+            val task = SegmentPrefetchTask(inFlight) {
+                if (!streamDownload(job)) removePendingIfSame(next, job)
             }
+            job.future = task
+            sharedPrefetchExecutor.execute(task)
         }
         return current
     }
@@ -529,5 +529,29 @@ internal class HlsSegmentPrefetch(
                 prefetchedHeaders = null
             }
         }
+    }
+}
+
+internal class SegmentPrefetchTask(
+    private val inFlight: AtomicInteger,
+    download: Runnable,
+) : FutureTask<Unit>(download, Unit) {
+    private val claimed = AtomicBoolean()
+
+    init {
+        inFlight.incrementAndGet()
+    }
+
+    override fun run() {
+        if (!claimed.compareAndSet(false, true)) return
+        try {
+            super.run()
+        } finally {
+            inFlight.decrementAndGet()
+        }
+    }
+
+    override fun done() {
+        if (claimed.compareAndSet(false, true)) inFlight.decrementAndGet()
     }
 }

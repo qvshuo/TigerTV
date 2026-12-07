@@ -6,7 +6,7 @@
   import '@videojs/html/i18n'
   import '@videojs/html/i18n/locales/zh-CN/register'
   import { displaySourceName, type Episode } from './api.ts'
-  import { saveVolume, type PlaybackOptions, type Selection, type Settings } from './storage.ts'
+  import type { PlaybackOptions, Selection, Settings } from './storage.ts'
   import { drawComments } from './danmaku/canvas.ts'
   import { danmakuSession } from './danmaku/session.svelte.ts'
   import { startPlaybackController, type Media } from './playback-controller.ts'
@@ -29,8 +29,8 @@
 
   let danmakuPickerOpen = $state(false)
   let hasVideoFrame = $state(false)
-  let attempt = $state(0)
-  let playbackError = $state(false)
+  let restart = $state.raw<{ selection: Selection; position: number }>()
+  let playbackNotice = $state<'failed' | 'autoplay-blocked'>()
 
   let media: Media | undefined
   let duration = 0
@@ -38,7 +38,7 @@
   let muted = false
   let buffering = true
   let danmakuFontSize = 0
-  let releaseAttempt: (() => void) | undefined
+  let activeAttempt: ReturnType<typeof startPlaybackController> | undefined
   let wakeDanmaku: (reset?: boolean) => void = () => {}
   let fullscreenExitedAt = -Infinity
 
@@ -56,7 +56,7 @@
     return () => window.clearTimeout(timer)
   })
   $effect(() => {
-    if (playbackError) retryButton?.focus({ preventScroll: true })
+    if (playbackNotice === 'failed') retryButton?.focus({ preventScroll: true })
   })
 
   function fullscreenChanged() {
@@ -76,7 +76,6 @@
     media.muted = mute
     volume = media.volume
     muted = media.muted
-    saveVolume(volume, muted, settings.rememberVolume)
   }
   function exit(action: () => void) {
     if (player?.store?.isFullscreen && !document.fullscreenElement) {
@@ -85,14 +84,18 @@
     closeAttempt()
     action()
   }
-  export function closeAttempt() { releaseAttempt?.() }
+  export function closeAttempt() { activeAttempt?.close() }
+  function restartPlayback(position?: number) {
+    const saved = activeAttempt?.close()
+    restart = { selection, position: position ?? saved ?? 0 }
+  }
   function showEpisodePicker() {
     episodeDialog?.showModal()
     episodeDialog?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'center' })
   }
   function shortcut(event: KeyboardEvent) {
     if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || document.querySelector(':modal, :popover-open')) return
-    if (playbackError && event.key !== 'Escape') return
+    if (playbackNotice === 'failed' && event.key !== 'Escape') return
     const target = event.composedPath()[0]
     if (target instanceof Element && target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return
     if (event.key === ' ' && target instanceof Element && target.closest('button, a, [role=button]')) return
@@ -129,14 +132,14 @@
 
   $effect(() => {
     const session = selection
-    const currentAttempt = attempt
+    const requested = restart
     const ep = episode
     const mount = container
     const overlay = danmakuLayer
     const priorOptions = inherited
     if (!mount || !overlay) return
-    playbackError = false
-    const release = startPlaybackController({
+    playbackNotice = undefined
+    const controller = startPlaybackController({
       mount,
       overlay,
       selection: session,
@@ -144,6 +147,7 @@
       playbackEpisodes,
       settings: untrack(() => ({ ...settings })),
       priorOptions,
+      resumePosition: requested?.selection === session ? requested.position : undefined,
       danmakuEnabled: () => danmaku.enabled,
       autoNextEnabled: () => settings.autoNext,
       onMediaChange: el => { media = el },
@@ -153,13 +157,17 @@
       onBuffering: state => { buffering = state },
       onWakeDanmaku: seekReset => { wakeDanmaku(seekReset) },
       onFontSize: size => { danmakuFontSize = size },
-      onFail: () => { if (selection === session && attempt === currentAttempt) playbackError = true },
+      onFail: () => { if (selection === session && restart === requested) playbackNotice = 'failed' },
+      onAutoplayBlocked: blocked => {
+        if (selection === session && restart === requested) playbackNotice = blocked ? 'autoplay-blocked' : undefined
+      },
+      onReplay: () => restartPlayback(0),
       onSelectEpisode,
     })
-    releaseAttempt = release
+    activeAttempt = controller
     return () => {
-      release()
-      if (releaseAttempt === release) releaseAttempt = undefined
+      controller.close()
+      if (activeAttempt === controller) activeAttempt = undefined
     }
   })
 
@@ -221,11 +229,16 @@
   </tiger-video-skin>
 </tiger-video-player></media-i18n>
 
-{#if playbackError}
+{#if playbackNotice === 'failed'}
   <div class="feedback">
     <p role="alert">无法播放</p>
-    <button class="primary" bind:this={retryButton} onclick={() => { attempt++ }}>重试</button>
+    <button class="primary" bind:this={retryButton} onclick={() => restartPlayback()}>重试</button>
     <button class="quiet" onclick={() => exit(onChooseSource)}>返回选源</button>
+  </div>
+{:else if playbackNotice === 'autoplay-blocked'}
+  <div class="feedback">
+    <p role="status">等待开始播放</p>
+    <button type="button" class="primary" onclick={toggle}>播放</button>
   </div>
 {/if}
 

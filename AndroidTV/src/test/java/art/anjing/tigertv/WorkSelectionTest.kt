@@ -348,6 +348,9 @@ class WorkSelectionTest {
         viewModel.playbackDidStart(current)
         assertTrue(viewModel.playbackDidEnd(current))
         assertFalse(viewModel.playbackDidEnd(current))
+        viewModel.playbackDidResume(current)
+        viewModel.savePlaybackPosition(current, 45_000)
+        assertFalse(viewModel.playbackDidEnd(current, autoNext = true))
         flushPersistence()
         viewModel.clearPlayback()
         viewModel.selectEpisode(1)
@@ -481,7 +484,7 @@ class WorkSelectionTest {
         viewModel.search()
         viewModel.clearHistory()
         flushPersistence()
-        assertTrue(viewModel.searchHistory.isEmpty())
+        assertTrue(viewModel.searchHistory.value.isEmpty())
         assertTrue(core.history.searchHistory().isEmpty())
     }
 

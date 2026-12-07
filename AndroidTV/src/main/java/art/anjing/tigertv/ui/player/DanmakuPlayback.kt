@@ -91,7 +91,7 @@ internal fun DanmakuPlayback(
                     } else {
                         item {
                             Row(Modifier.fillMaxWidth().padding(vertical = UiSpacing.sm),
-                                horizontalArrangement = Arrangement.spacedBy(UiSpacing.choiceColumn), verticalAlignment = Alignment.CenterVertically) {
+                                horizontalArrangement = Arrangement.spacedBy(UiSpacing.compact), verticalAlignment = Alignment.CenterVertically) {
                                 TvTextInput(keyword, { keyword = it }, ::match, entry, Modifier.weight(1f).testTag("danmaku-query"),
                                     hint = "作品名称", focusedScale = 1f, height = UiMetrics.compactControlHeight)
                                 ActionButton(onClick = ::match, enabled = keyword.isNotBlank(),

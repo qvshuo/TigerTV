@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
 import androidx.tv.material3.Text
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.tv.material3.Card
@@ -23,8 +22,8 @@ fun MediaCard(onClick: () -> Unit, modifier: Modifier = Modifier, content: @Comp
         modifier = modifier.fillMaxWidth()
     ) {
         Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            modifier = Modifier.padding(UiSpacing.compact),
+            verticalArrangement = Arrangement.spacedBy(UiSpacing.sm)
         ) {
             content()
         }
@@ -33,10 +32,10 @@ fun MediaCard(onClick: () -> Unit, modifier: Modifier = Modifier, content: @Comp
 
 @Composable
 fun MediaCardDetails(title: String, footer: String = "", information: @Composable () -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(UiSpacing.sm)) {
         Text(title, style = MaterialTheme.typography.titleMedium,
             minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(UiSpacing.xs)) {
             information()
             if (footer.isNotBlank()) {
                 Text(footer, style = MaterialTheme.typography.bodySmall,

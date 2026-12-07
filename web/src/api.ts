@@ -12,6 +12,7 @@ export type Source = { site: Site; id: number; title: string; year: string; post
 export const sourceIdentity = (source: Source) => [
   source.site.gateway ? 'site:' + source.site.gateway : source.site.name, source.id,
 ] as const
+export const sourceKey = (source: Source) => JSON.stringify(sourceIdentity(source))
 export type Work = { id: string; display: Source; sources: Source[] }
 export type Episode = { name: string; url: string }
 export type Line = { id: string; name: string; episodes: Episode[] }
@@ -140,22 +141,43 @@ function vodPage(value: unknown) {
 const searchCache = new Map<string, { expires: number; works: Work[]; siteCount: number; sourceCount: number }>()
 const searchCacheTtl = productDefaults.searchCacheTtlMs
 
-export async function search(query: string, signal: AbortSignal, publish: (works: Work[]) => void) {
+function mergeSearchWorks(previous: Work[], fresh: Work[], order?: Map<string, number>, completed?: Set<string>) {
+  if (!previous.length) return fresh
+  const byId = new Map(fresh.map(work => [work.id, work]))
+  const freshKeys = new Set(fresh.flatMap(work => work.sources.map(sourceKey)))
+  const kept = previous.flatMap(work => {
+    const current = byId.get(work.id)
+    byId.delete(work.id)
+    const retained = order && completed ? work.sources.filter(source => {
+      const site = source.site.gateway
+      return site !== undefined && order.has(site) && !completed.has(site) &&
+        !freshKeys.has(sourceKey(source))
+    }) : []
+    if (!retained.length) return current ? [current] : []
+    const sources = [...current?.sources ?? [], ...retained]
+      .sort((a, b) => order!.get(a.site.gateway!)! - order!.get(b.site.gateway!)!)
+    const display = current?.display ?? (retained.includes(work.display) ? work.display : retained[0])
+    return [{ ...work, sources, display }]
+  })
+  return [...kept, ...byId.values()]
+}
+
+export async function search(query: string, signal: AbortSignal, publish: (works: Work[]) => void, previous: Work[] = []) {
   signal.throwIfAborted()
   const now = Date.now()
   for (const [key, value] of searchCache) if (value.expires <= now) searchCache.delete(key)
   const cached = searchCache.get(query)
   if (cached) {
-    publish(cached.works)
+    publish(mergeSearchWorks(previous, cached.works))
     return { failed: 0, total: cached.siteCount }
   }
   const config = await catalogSites()
   signal.throwIfAborted()
-  const order = new Map<Site, number>(config.map((site, index) => [site, index]))
+  const order = new Map(config.map((site, index) => [site.gateway, index]))
+  const completed = new Set<string>()
   const works = new Map<string, Work>()
   let snapshot: Work[] = []
   let sourceCount = 0
-  let failures = 0
   let dirty = false
   let scheduled: ReturnType<typeof setTimeout> | undefined
   const flush = () => {
@@ -165,7 +187,8 @@ export async function search(query: string, signal: AbortSignal, publish: (works
     }
     if (!dirty || signal.aborted) return
     dirty = false
-    publish(snapshot)
+    snapshot = [...works.values()]
+    publish(mergeSearchWorks(previous, snapshot, order, completed))
   }
   const enqueuePublish = () => {
     dirty = true
@@ -190,23 +213,20 @@ export async function search(query: string, signal: AbortSignal, publish: (works
           if (!insert) {
             const group = works.get(id)
             const sources = group ? [...group.sources] : []
-            const next = sources.findIndex(item => order.get(item.site)! > siteIndex)
+            const next = sources.findIndex(item => order.get(item.site.gateway!)! > siteIndex)
             insert = { sources, index: next < 0 ? sources.length : next }
             inserts.set(id, insert)
             works.set(id, { id, display: group?.display ?? source, sources })
           }
           insert.sources.splice(insert.index++, 0, source)
         }
-        if (inserts.size) {
-          snapshot = [...works.values()]
-          enqueuePublish()
-        }
+        if (inserts.size) enqueuePublish()
         if (!rows.length || page >= pages) break
         if (page === productDefaults.searchMaxPages) throw new Error(`搜索分页超过 ${productDefaults.searchMaxPages} 页`)
       }
+      completed.add(site.gateway)
     } catch (error) {
       if (signal.aborted) return
-      failures++
       console.info('资源站搜索失败', site.name, error)
     }
   }
@@ -222,6 +242,8 @@ export async function search(query: string, signal: AbortSignal, publish: (works
     flush()
   }
   signal.throwIfAborted()
+  const failures = config.length - completed.size
+  if (previous.length) publish(mergeSearchWorks(previous, snapshot, order, completed))
   if (!failures && sourceCount <= productDefaults.searchCacheMaxResults) {
     searchCache.delete(query)
     searchCache.set(query, { expires: Date.now() + searchCacheTtl, works: snapshot, siteCount: config.length, sourceCount })
@@ -266,18 +288,28 @@ export function doubanPoster(url: string) {
   return route ? gatewayUrl(route) : ''
 }
 
-function hotCache(category: string): { at: number; items: HotItem[] } | undefined {
-  try { return JSON.parse(localStorage.getItem(`tigertv:hot:all:${category}`) ?? 'null') ?? undefined } catch { }
+function hotCache(category: string): { at: number; items: HotItem[] } | null {
+  try { return JSON.parse(localStorage.getItem(`tigertv:hot:all:${category}`) ?? 'null') } catch { return null }
 }
 
-export function cachedHot(category: string): HotItem[] | undefined {
-  const cached = hotCache(category)
+async function fallbackHot(category: string, signal: AbortSignal, cached: ReturnType<typeof hotCache>): Promise<HotItem[]> {
   const age = cached ? Date.now() - cached.at : -1
   if (cached && age >= 0 && age < productDefaults.doubanStaleTtlMs) return cached.items
+  const { default: data } = await import('./douban-snapshot.json')
+  signal.throwIfAborted()
+  return data.categories[category as keyof typeof data.categories] ?? []
 }
 
-export async function hot(category: string, signal: AbortSignal, onUpdate: (items: HotItem[]) => void, priority?: RequestPriority): Promise<HotItem[]> {
+export function recommendations(category: string, signal: AbortSignal, onUpdate: (items: HotItem[]) => void) {
   const cached = hotCache(category)
+  return {
+    fallback: fallbackHot(category, signal, cached),
+    current: hot(category, signal, onUpdate, undefined, cached),
+  }
+}
+
+export async function hot(category: string, signal: AbortSignal, onUpdate?: (items: HotItem[]) => void,
+  priority?: RequestPriority, cached = hotCache(category)): Promise<HotItem[]> {
   const age = cached ? Date.now() - cached.at : -1
   if (cached && age >= 0 && age < productDefaults.doubanFreshTtlMs) return cached.items
   const items = new Map<string, HotItem>()
@@ -300,7 +332,7 @@ export async function hot(category: string, signal: AbortSignal, onUpdate: (item
     }
     start += page.length
     if (items.size === previousSize || (typeof raw.total === 'number' ? start >= raw.total : page.length < hotLimit)) break
-    onUpdate([...items.values()])
+    onUpdate?.([...items.values()])
   }
   signal.throwIfAborted()
   const complete = [...items.values()]

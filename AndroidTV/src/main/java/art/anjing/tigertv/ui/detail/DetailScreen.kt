@@ -61,6 +61,8 @@ import art.anjing.tigertv.ui.requestFocusSafely
 import art.anjing.tigertv.ui.viewmodel.TigerTVViewModel
 import art.anjing.tigertv.data.normalizeCoverUrl
 
+private data class SourceViewport(val index: Int, val offset: Int, val overviewHeight: Int)
+
 @OptIn(ExperimentalTvMaterial3Api::class, ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun DetailScreen(viewModel: TigerTVViewModel, onBack: () -> Unit, onPlay: (Int) -> Unit) {
@@ -87,34 +89,26 @@ fun DetailScreen(viewModel: TigerTVViewModel, onBack: () -> Unit, onPlay: (Int) 
             HlsPlaylistCache.prefetch(uri, playbackPreferences.filterAds)
         }
     }
-    var retainedDetail by remember { mutableStateOf(response) }
-    var retainedEpisode by remember { mutableStateOf(currentEpisode) }
-    LaunchedEffect(response, currentEpisode) {
-        if (response != null) {
-            retainedDetail = response
-            retainedEpisode = currentEpisode
-        }
-    }
-    val overviewDetail = response ?: retainedDetail
-    val overviewEpisode = if (response != null) currentEpisode else retainedEpisode
+    val overviewDetail = viewModel.detailPreview
     val focusSource = result?.takeUnless(::isEmpty) ?: sources.firstOrNull { !isEmpty(it) }
     val gridState = rememberLazyGridState()
     val scope = rememberCoroutineScope()
     val playFocus = remember { FocusRequester() }
     val sourceFocus = remember { FocusRequester() }
     val episodeFocus = remember { FocusRequester() }
+    val episodeShortcutFocus = remember { FocusRequester() }
     var entryFocusRequested by remember { mutableStateOf(false) }
     var restoreRetryFocus by remember { mutableStateOf(false) }
-    var sourceViewport by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var sourceViewport by remember { mutableStateOf<SourceViewport?>(null) }
 
     // Only re-anchor when a new response changes the content below the focused resource.
     LaunchedEffect(viewModel.isFetching, response) {
         val (index, offset) = sourceViewport ?: return@LaunchedEffect
         gridState.requestScrollToItem(index, offset)
-        if (!viewModel.isFetching) sourceViewport = null
     }
 
     LaunchedEffect(viewModel.isFetching, response, restoredEpisode) {
+        if (viewModel.returnToResources) return@LaunchedEffect
         if (viewModel.isFetching || viewModel.fetchErrorMessage != null) return@LaunchedEffect
         if (restoredEpisode != null && restoredEpisode in episodes.indices) {
             val itemKey = "episode-$restoredEpisode"
@@ -134,6 +128,15 @@ fun DetailScreen(viewModel: TigerTVViewModel, onBack: () -> Unit, onPlay: (Int) 
         entryFocusRequested = true
     }
 
+    LaunchedEffect(viewModel.returnToResources, focusSource?.resourceId) {
+        if (viewModel.returnToResources && focusSource != null) {
+            entryFocusRequested = true
+            gridState.scrollToItem(1)
+            requestFocusSafely(sourceFocus)
+            viewModel.clearReturnToResources()
+        }
+    }
+
     val focusInset = with(LocalDensity.current) { UiSpacing.sm.toPx() }
     val focusScroll = remember(focusInset) { DetailFocusScroll(focusInset) }
     CompositionLocalProvider(LocalBringIntoViewSpec provides focusScroll) {
@@ -150,7 +153,7 @@ fun DetailScreen(viewModel: TigerTVViewModel, onBack: () -> Unit, onPlay: (Int) 
             false
         }.padding(horizontal = UiMetrics.pageHorizontalPadding, vertical = UiMetrics.pageVerticalPadding)) {
             ScreenTitle(overviewDetail?.vodName.orEmpty().ifBlank { result?.vodName.orEmpty() }, Modifier.fillMaxWidth())
-            Spacer(Modifier.height(UiSpacing.choiceColumn))
+            Spacer(Modifier.height(UiSpacing.compact))
             BoxWithConstraints(Modifier.weight(1f)) {
                 val viewportHeight = maxHeight
                 LazyVerticalGrid(
@@ -163,9 +166,11 @@ fun DetailScreen(viewModel: TigerTVViewModel, onBack: () -> Unit, onPlay: (Int) 
                 ) {
                     if (result != null) {
                         item(key = "overview", span = { GridItemSpan(maxLineSpan) }) {
+                            val minimumHeight = with(LocalDensity.current) { (sourceViewport?.overviewHeight ?: 0).toDp() }
                             DetailOverview(result, overviewDetail, response?.vodPic, viewModel.coverFallbacks[result.coverKey],
-                                overviewEpisode, !viewModel.isFetching && response != null && currentEpisode != null,
-                                hasResumePosition, { onPlay(preferredEpisode) }, playFocus, if (focusSource != null) {
+                                currentEpisode, !viewModel.isFetching && response != null && currentEpisode != null,
+                                hasResumePosition, viewModel.recentEpisodeUnavailable, { onPlay(preferredEpisode) }, playFocus,
+                                if (focusSource != null) {
                                     {
                                         scope.launch {
                                             if (gridState.layoutInfo.visibleItemsInfo.none { it.key == "sources" }) {
@@ -174,7 +179,16 @@ fun DetailScreen(viewModel: TigerTVViewModel, onBack: () -> Unit, onPlay: (Int) 
                                             requestFocusSafely(sourceFocus)
                                         }
                                     }
-                                } else null)
+                                } else null,
+                                if (currentEpisode != null) {
+                                    {
+                                        scope.launch {
+                                            val index = if ((response?.playSources?.size ?: 0) > 1) 4 else 3
+                                            gridState.scrollToItem(index + preferredEpisode)
+                                            requestFocusSafely(episodeShortcutFocus)
+                                        }
+                                    }
+                                } else null, modifier = Modifier.heightIn(min = minimumHeight))
                         }
                     }
                     item(key = "sources", span = { GridItemSpan(maxLineSpan) }) {
@@ -214,8 +228,10 @@ fun DetailScreen(viewModel: TigerTVViewModel, onBack: () -> Unit, onPlay: (Int) 
                                                     if (!active) {
                                                         entryFocusRequested = true
                                                         restoreRetryFocus = false
-                                                        sourceViewport = gridState.layoutInfo.visibleItemsInfo
-                                                            .firstOrNull { it.key == "sources" }?.let { it.index to -it.offset.y }
+                                                        val visible = gridState.layoutInfo.visibleItemsInfo
+                                                        val overviewHeight = visible.firstOrNull { it.key == "overview" }?.size?.height ?: 0
+                                                        sourceViewport = visible.firstOrNull { it.key == "sources" }
+                                                            ?.let { SourceViewport(it.index, -it.offset.y, overviewHeight) }
                                                         viewModel.selectResult(source)
                                                     }
                                                 }
@@ -263,7 +279,9 @@ fun DetailScreen(viewModel: TigerTVViewModel, onBack: () -> Unit, onPlay: (Int) 
                     } else {
                         itemsIndexed(episodes, key = { index, _ -> "episode-$index" }) { index, episode ->
                             EpisodeCard(episode.name.ifBlank { "第 ${index + 1} 集" }, index == selectedEpisode,
-                                if (index == restoredEpisode) Modifier.focusRequester(episodeFocus) else Modifier) {
+                                Modifier
+                                    .then(if (index == restoredEpisode) Modifier.focusRequester(episodeFocus) else Modifier)
+                                    .then(if (index == preferredEpisode) Modifier.focusRequester(episodeShortcutFocus) else Modifier)) {
                                 onPlay(index)
                             }
                         }
@@ -276,10 +294,10 @@ fun DetailScreen(viewModel: TigerTVViewModel, onBack: () -> Unit, onPlay: (Int) 
 
 @Composable
 private fun DetailOverview(result: SearchResult, detail: FetchResponse?, poster: String?, fallback: String?,
-    episode: EpisodeLink?, canPlay: Boolean, hasResumePosition: Boolean, onPlay: () -> Unit,
-    playFocus: FocusRequester, onResources: (() -> Unit)?) {
+    episode: EpisodeLink?, canPlay: Boolean, hasResumePosition: Boolean, recentUnavailable: Boolean,
+    onPlay: () -> Unit, playFocus: FocusRequester, onResources: (() -> Unit)?, onEpisodes: (() -> Unit)?, modifier: Modifier) {
     Row(
-        Modifier.fillMaxWidth().padding(bottom = UiSpacing.sm),
+        modifier.fillMaxWidth().padding(bottom = UiSpacing.sm),
         horizontalArrangement = Arrangement.spacedBy(UiSpacing.lg),
         verticalAlignment = Alignment.Top
     ) {
@@ -297,24 +315,30 @@ private fun DetailOverview(result: SearchResult, detail: FetchResponse?, poster:
                 detail?.typeName?.ifBlank { result.typeName } ?: result.typeName,
                 detail?.vodArea.orEmpty()).filter { it.isNotBlank() }
             if (metadata.isNotEmpty()) Text(metadata.joinToString(" · "), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            ActionButton(onClick = onPlay, enabled = canPlay,
-                height = UiMetrics.compactControlHeight,
-                colors = primaryActionColors(),
-                border = primaryActionBorder(),
-                contentPadding = PaddingValues(horizontal = UiSpacing.lg, vertical = 0.dp),
-                modifier = Modifier.padding(vertical = UiSpacing.sm).focusRequester(playFocus).onPreviewKeyEvent {
-                    if (onResources != null && it.key == Key.DirectionDown && it.type == KeyEventType.KeyDown) {
-                        onResources()
-                        true
-                    } else false
-                }) {
-                Icon(painterResource(R.drawable.player_play_arrow), contentDescription = null, modifier = Modifier.size(24.dp))
-                Spacer(Modifier.width(UiSpacing.sm))
-                val action = if (hasResumePosition) "继续播放" else "播放"
-                Text(episode?.name?.takeIf { it.isNotBlank() }?.let { "$action · $it" } ?: action,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
-                Spacer(Modifier.width(24.dp + UiSpacing.sm))
+            Row(horizontalArrangement = Arrangement.spacedBy(UiSpacing.sm), verticalAlignment = Alignment.CenterVertically) {
+                ActionButton(onClick = onPlay, enabled = canPlay,
+                    height = UiMetrics.compactControlHeight,
+                    colors = primaryActionColors(),
+                    border = primaryActionBorder(),
+                    contentPadding = PaddingValues(horizontal = UiSpacing.lg, vertical = 0.dp),
+                    modifier = Modifier.padding(vertical = UiSpacing.sm).focusRequester(playFocus).onPreviewKeyEvent {
+                        if (onResources != null && it.key == Key.DirectionDown && it.type == KeyEventType.KeyDown) {
+                            onResources()
+                            true
+                        } else false
+                    }) {
+                    Icon(painterResource(R.drawable.player_play_arrow), contentDescription = null, modifier = Modifier.size(UiMetrics.iconSize))
+                    Spacer(Modifier.width(UiSpacing.sm))
+                    val action = if (hasResumePosition) "继续播放" else "播放"
+                    Text(episode?.name?.takeIf { it.isNotBlank() }?.let { "$action · $it" } ?: action,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+                    Spacer(Modifier.width(UiMetrics.iconSize + UiSpacing.sm))
+                }
+                if (onEpisodes != null) ActionButton(onClick = onEpisodes) { Text("选集") }
+                if (onResources != null) ActionButton(onClick = onResources) { Text("换源") }
             }
+            Text("当前资源 · ${displaySourceName(result.site)}", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (recentUnavailable) Text("找不到上次观看的剧集，可重新选源或选集。", color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (!detail?.vodContent.isNullOrBlank()) {
                 Text(detail.vodContent, style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -354,7 +378,7 @@ private fun EpisodeCard(label: String, isSelected: Boolean, modifier: Modifier, 
 }
 
 private val ChoiceInset = UiSpacing.md
-private val ChoiceGap = UiSpacing.choiceColumn
+private val ChoiceGap = UiSpacing.compact
 private val ChoiceVerticalInset = 2.dp
 
 @OptIn(ExperimentalFoundationApi::class)

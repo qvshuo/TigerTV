@@ -1,6 +1,7 @@
 package art.anjing.tigertv.ui.player
 
 import android.content.Context
+import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -31,6 +32,9 @@ import art.anjing.tigertv.core.hlsPrefetchDefaults
 import art.anjing.tigertv.core.normalizeUrl
 import art.anjing.tigertv.core.productDefaults
 import art.anjing.tigertv.core.videoToEffectiveMs
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 
 data class PlayerSnapshot(
     val positionMillis: Long = 0,
@@ -106,12 +110,15 @@ class Media3Controller(context: Context) {
     private var listener: PlaybackListener? = null
     private var onPosition: ((Long, Boolean) -> Unit)? = null
     private var onResumed: (() -> Unit)? = null
+    private var onReplay: (() -> Unit)? = null
     private var lastSavedPosition: Long? = null
     private var didStart = false
     private var restoring = false
     private var clampPrestartedPosition = false
     private var ended = false
     private var closed = false
+    private data class NextPreheat(val uri: Uri, val filterAds: Boolean, val job: Job)
+    private var nextPreheat: NextPreheat? = null
 
     private fun clearEnded() {
         if (ended) {
@@ -124,15 +131,16 @@ class Media3Controller(context: Context) {
         url: String, positionMillis: Long, title: String,
         onStarted: () -> Unit, onPosition: (Long, Boolean) -> Unit, onError: (String) -> Unit,
         filterAds: Boolean = productDefaults.filterAds, speed: Float = 1f, onEnded: () -> Unit = {},
-        onResumed: () -> Unit = {},
+        onResumed: () -> Unit = {}, onReplay: (() -> Unit)? = null,
     ) {
         if (closed) return
         unload()
         if (inBackground) {
-            pendingLoad = { load(url, positionMillis, title, onStarted, onPosition, onError, filterAds, speed, onEnded, onResumed) }
+            pendingLoad = { load(url, positionMillis, title, onStarted, onPosition, onError, filterAds, speed, onEnded, onResumed, onReplay) }
             return
         }
         val uri = normalizeUrl(url).toUri()
+        if (nextPreheat?.let { it.uri != uri || it.filterAds != filterAds } == true) cancelNextPreheat()
         val valid = when (uri.scheme?.lowercase()) {
             "http", "https" -> !uri.host.isNullOrBlank()
             "file" -> uri.path?.startsWith("/") == true
@@ -148,6 +156,7 @@ class Media3Controller(context: Context) {
         hlsSession = currentSession
         this.onPosition = onPosition
         this.onResumed = onResumed
+        this.onReplay = onReplay
         restoring = true
         clampPrestartedPosition = false
         listener = object : PlaybackListener {
@@ -207,6 +216,7 @@ class Media3Controller(context: Context) {
                 if (listener !== this) return
                 if (reason == Player.DISCONTINUITY_REASON_SEEK) {
                     hlsPrefetch?.cancelPending()
+                    if (!restoring && didStart) cancelNextPreheat()
                     clearEnded()
                     savePosition(force = true)
                 }
@@ -216,6 +226,7 @@ class Media3Controller(context: Context) {
                 if (listener !== this) return
                 savePosition(force = true)
                 hlsPrefetch?.cancelPending()
+                cancelNextPreheat()
                 onError(error.message ?: "播放失败")
             }
         }.also {
@@ -283,7 +294,7 @@ class Media3Controller(context: Context) {
         liveBufferedMillis = player.bufferedPosition.coerceAtLeast(0)
     }
 
-    fun shouldPreheatNextEpisode(): Boolean {
+    private fun shouldPreheatNextEpisode(): Boolean {
         if (closed || ended) return false
         val duration = player.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: return false
         val position = player.currentPosition.coerceAtLeast(0)
@@ -293,15 +304,27 @@ class Media3Controller(context: Context) {
                 buffered - position >= hlsPrefetchDefaults.nextPreheatAheadSeconds * 1000L)
     }
 
+    fun preheatNext(scope: CoroutineScope, url: String, filterAds: Boolean) {
+        if (!shouldPreheatNextEpisode()) return
+        val uri = normalizeUrl(url).toUri()
+        if (!mayFilterHls(uri) || nextPreheat?.let { it.uri == uri && it.filterAds == filterAds } == true) return
+        cancelNextPreheat()
+        val job = scope.launch {
+            HlsPlaylistCache.prefetch(uri, filterAds)?.firstSegmentUri?.let { HlsSegmentPrefetch.warmSegment(it) }
+        }
+        nextPreheat = NextPreheat(uri, filterAds, job)
+    }
+
+    fun cancelNextPreheat() {
+        val preheat = nextPreheat ?: return
+        nextPreheat = null
+        preheat.job.cancel()
+        HlsSegmentPrefetch.clearWarmed()
+    }
+
     fun togglePlayback() {
         if (closed) return
-        if (player.playWhenReady && !ended) pause() else {
-            if (ended) {
-                clearEnded()
-                player.seekTo(0)
-            }
-            play()
-        }
+        if (player.playWhenReady && !ended) pause() else play()
         refresh()
     }
 
@@ -325,6 +348,7 @@ class Media3Controller(context: Context) {
         inBackground = true
         resumeOnForeground = player.playWhenReady && !ended
         hlsPrefetch?.cancelPending()
+        cancelNextPreheat()
         savePosition(force = true)
         player.pause()
     }
@@ -359,6 +383,7 @@ class Media3Controller(context: Context) {
     fun play() {
         if (closed) return
         if (ended) {
+            onReplay?.let { it(); return }
             clearEnded()
             player.seekTo(0)
         }
@@ -384,6 +409,7 @@ class Media3Controller(context: Context) {
         listener = null
         onPosition = null
         onResumed = null
+        onReplay = null
         lastSavedPosition = null
         resumeOnForeground = false
         didStart = false
@@ -403,8 +429,8 @@ class Media3Controller(context: Context) {
 
     fun close() {
         if (closed) return
+        cancelNextPreheat()
         unload()
-        HlsSegmentPrefetch.clearWarmed()
         mediaSession.release()
         player.release()
         closed = true

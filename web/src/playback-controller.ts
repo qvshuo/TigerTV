@@ -19,6 +19,7 @@ export type PlaybackControllerCallbacks = {
   playbackEpisodes: Episode[]
   settings: Settings
   priorOptions?: PlaybackOptions
+  resumePosition?: number
   danmakuEnabled: () => boolean
   autoNextEnabled: () => boolean
   onMediaChange: (media: Media | undefined) => void
@@ -29,16 +30,19 @@ export type PlaybackControllerCallbacks = {
   onWakeDanmaku: (reset?: boolean) => void
   onFontSize: (size: number) => void
   onFail: () => void
+  onAutoplayBlocked: (blocked: boolean) => void
+  onReplay: () => void
   onSelectEpisode: (index: number, options?: PlaybackOptions) => void
 }
 
-export function startPlaybackController(cb: PlaybackControllerCallbacks): () => void {
+export function startPlaybackController(cb: PlaybackControllerCallbacks) {
   const { selection, episode, playbackEpisodes, settings, priorOptions, mount, overlay } = cb
   const url = webUrl(episode.url)
   cb.onDuration(0)
+  let livePosition = cb.resumePosition ?? getPosition(selection)
   if (!url) {
     cb.onFail()
-    return () => {}
+    return { close: () => livePosition }
   }
 
   let speed = getSpeed(selection.work.id, settings.rememberSpeed)
@@ -52,19 +56,20 @@ export function startPlaybackController(cb: PlaybackControllerCallbacks): () => 
   const lifetime = new AbortController()
   let attemptedPlay = false
   let phase: 'preparing' | 'playing' | 'ended' | 'failed' = 'preparing'
+  let completed = false
   let recordedStart = false
-  let livePosition = getPosition(selection)
   let lastSaved = livePosition
   let removed: Interval[] = []
   let activeMedia: Media | undefined
   let cleanupMedia: (() => void) | undefined
 
   const release = () => {
-    if (lifetime.signal.aborted) return
+    if (lifetime.signal.aborted) return livePosition
     cleanupMedia?.()
     lifetime.abort()
     activeMedia = undefined
     cb.onMediaChange(undefined)
+    return livePosition
   }
 
   let hlsLoader: typeof import('./hls-loader.ts').playlistLoader | undefined
@@ -80,12 +85,14 @@ export function startPlaybackController(cb: PlaybackControllerCallbacks): () => 
       : document.createElement('video')
     activeMedia = el
     cb.onMediaChange(el)
+    cb.onAutoplayBlocked(false)
     cb.onFirstFrame(false)
     cb.onBuffering(true)
     cb.onWakeDanmaku(true)
     const events = new AbortController()
     let preheatedNext = false
     let nextPreheat: AbortController | undefined
+    let handingOffNext = false
 
     function cancelNextPreheat() {
       nextPreheat?.abort()
@@ -101,6 +108,11 @@ export function startPlaybackController(cb: PlaybackControllerCallbacks): () => 
           ? Math.round(el.currentTime / el.duration * 100) : undefined)
         lastSaved = livePosition
       }
+    }
+
+    function tick() {
+      save()
+      if (phase !== 'playing' || el.seeking) return
       const remaining = Number.isFinite(el.duration) && el.duration > 0 ? el.duration - el.currentTime : Infinity
       if (!preheatedNext && cb.autoNextEnabled() && remaining <= heuristics.nextPreheatRemainingSeconds) {
         const ranges = el.buffered
@@ -181,8 +193,6 @@ export function startPlaybackController(cb: PlaybackControllerCallbacks): () => 
         cb.onWakeDanmaku(event === 'seeking')
       })
     }
-    on('playing', () => { cb.onBuffering(false); cb.onWakeDanmaku() })
-    on('seeked', () => { cb.onBuffering(el.readyState < 3); cb.onWakeDanmaku(true) })
     for (const event of ['pause', 'ratechange', 'ended', 'loadeddata']) on(event, () => cb.onWakeDanmaku())
 
     let boundFilter = false
@@ -207,17 +217,33 @@ export function startPlaybackController(cb: PlaybackControllerCallbacks): () => 
       }
       cb.onDuration(Number.isFinite(el.duration) ? el.duration : 0)
       el.playbackRate = speed
-      if (!attemptedPlay) void el.play().catch(() => {})
+      if (!attemptedPlay) void el.play().catch(error => {
+        if (!events.signal.aborted && error instanceof DOMException && error.name === 'NotAllowedError') {
+          cb.onBuffering(false)
+          cb.onAutoplayBlocked(true)
+        }
+      })
       attemptedPlay = true
     })
     on('durationchange', () => { cb.onDuration(Number.isFinite(el.duration) ? el.duration : 0) })
+    on('play', () => {
+      if (phase === 'ended' && el.currentTime < 0.1) cb.onReplay()
+    })
     on('playing', () => {
       if (lifetime.signal.aborted || phase === 'failed') return
-      phase = 'playing'
+      cb.onBuffering(false)
+      cb.onWakeDanmaku()
+      cb.onAutoplayBlocked(false)
+      if (phase === 'preparing') phase = 'playing'
       if (!recordedStart) { recordedStart = true; recordStarted(selection) }
     })
     on('pause', save)
-    on('seeked', save)
+    on('seeked', () => {
+      cb.onBuffering(el.readyState < 3)
+      cb.onWakeDanmaku(true)
+      if (phase === 'ended' && el.currentTime >= 0.1 && !el.ended) phase = 'playing'
+      save()
+    })
     on('ratechange', () => {
       if (el.playbackRate === speed) return
       speed = el.playbackRate
@@ -236,16 +262,20 @@ export function startPlaybackController(cb: PlaybackControllerCallbacks): () => 
     on('ended', () => {
       if (lifetime.signal.aborted || phase !== 'playing' || el.seeking) return
       phase = 'ended'
+      livePosition = 0
       savePosition(selection, 0, 100)
       lastSaved = 0
-      if (cb.autoNextEnabled() && playbackEpisodes[selection.index + 1]) {
+      const advance = !completed && cb.autoNextEnabled() && playbackEpisodes[selection.index + 1]
+      completed = true
+      if (advance) {
+        handingOffNext = true
         cb.onSelectEpisode(selection.index + 1, {
           volume: el.volume, muted: el.muted, danmakuEnabled: cb.danmakuEnabled(),
         })
-      }
+      } else cancelNextPreheat()
     })
     on('error', () => {
-      if (lifetime.signal.aborted || phase === 'failed') return
+      if (lifetime.signal.aborted || phase === 'failed' || phase === 'ended') return
       cancelNextPreheat()
       save()
       if (!(el instanceof HTMLVideoElement) && el.engineName === 'hlsjs' &&
@@ -266,11 +296,11 @@ export function startPlaybackController(cb: PlaybackControllerCallbacks): () => 
     const visibility = () => { if (document.hidden) save() }
     document.addEventListener('visibilitychange', visibility, { signal: events.signal })
     window.addEventListener('pagehide', save, { signal: events.signal })
-    const timer = window.setInterval(save, 5000)
+    const timer = window.setInterval(tick, 5000)
 
     cleanupMedia = () => {
       if (events.signal.aborted) return
-      if (phase !== 'ended') cancelNextPreheat()
+      if (!handingOffNext) cancelNextPreheat()
       save()
       events.abort()
       hasFrame = false
@@ -339,5 +369,5 @@ export function startPlaybackController(cb: PlaybackControllerCallbacks): () => 
     install()
   }
 
-  return release
+  return { close: release }
 }

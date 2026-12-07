@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte'
   import Poster from '../Poster.svelte'
   import type { Source, Work } from '../api.ts'
   import { infiniteScroll } from '../lib/scroll.ts'
@@ -26,10 +27,18 @@
     onRetry: () => void
     onOpen: (work: Work) => void
   } = $props()
+
+  async function loadMore() {
+    const first = results[resultLimit]
+    if (!first) return
+    resultLimit += 16
+    await tick()
+    document.getElementById('result-' + first.id)?.focus()
+  }
 </script>
 
 {#if submitted}
-  <h1 class="catalog-lead search-results-title">
+  <h1 class="catalog-lead search-results-title" data-page-focus tabindex="-1">
     <span>“{submitted}”的搜索结果</span>
     {#if searchBusy}<span class="spinner" role="status" aria-label="正在搜索"></span>{/if}
   </h1>
@@ -59,5 +68,7 @@
       </li>
     {/each}
   </ul>
-  {#if resultLimit < results.length}<div use:infiniteScroll={() => { resultLimit += 16 }} aria-hidden="true"></div>{/if}
+  {#if resultLimit < results.length}
+    <button type="button" class="quiet" use:infiniteScroll={() => { resultLimit += 16 }} onclick={loadMore}>加载更多</button>
+  {/if}
 {/if}

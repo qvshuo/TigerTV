@@ -107,7 +107,6 @@ function parseKey(text: string) {
 }
 
 const encrypted = (segment: Segment) => Boolean(segment.key && segment.key !== '#EXT-X-KEY:METHOD=NONE')
-const range = (start: number, end: number) => Array.from({ length: end - start }, (_, index) => start + index)
 const uriPath = (uri: string) => uri.split(/[?#]/, 1)[0].replace(/^(?:[A-Za-z][A-Za-z0-9+.-]*:)?\/\/[^/]*/, '')
 
 function segmentPath(uri: string, baseDirectory: string) {
@@ -132,11 +131,14 @@ function smartAdIndices(segments: Segment[], playlistUrl: string) {
   const { minSeconds, maxSeconds } = heuristics.common
   const accepted = new Set<number>()
   function propose(start: number, end: number) {
-    const indices = range(start, end)
-    if (!indices.length || indices.some(index => accepted.has(index))) return
-    const seconds = indices.reduce((sum, index) => sum + segments[index].micros, 0) / 1e6
+    let micros = 0
+    for (let index = start; index < end; index++) {
+      if (accepted.has(index)) return
+      micros += segments[index].micros
+    }
+    const seconds = micros / 1e6
     if (seconds < minSeconds || seconds > maxSeconds) return
-    for (const index of indices) accepted.add(index)
+    for (let index = start; index < end; index++) accepted.add(index)
   }
 
   const path = uriPath(playlistUrl)
@@ -150,10 +152,11 @@ function smartAdIndices(segments: Segment[], playlistUrl: string) {
   for (const strategy of strategies) {
     const { segmentPattern, contentPattern } = strategy
     const contentSide = (uri: string) => contentPattern ? contentPattern.test(uri) : !segmentPattern.test(uri)
-    const matches = new Map<string, [number, number][]>()
     const seenDurations = new Set<number>()
     const innerOffsets = strategy.innerDiscontinuityOffsets
     const boundaryStep = innerOffsets?.length ? 2 : 1
+    const grouped = strategy.repeated || boundaryStep > 1 ? new Map<string, [number, number][]>() : undefined
+    const runs: [number, number][] = []
     for (let index = 0; index + boundaryStep < spliceBoundaries.length; index++) {
       const start = spliceBoundaries[index]
       const end = spliceBoundaries[index + boundaryStep]
@@ -166,17 +169,20 @@ function smartAdIndices(segments: Segment[], playlistUrl: string) {
       if (durationIndex < 0 && !(windows?.length === count && windows.every(([min, max], offset) =>
         segments[start + offset].micros >= min && segments[start + offset].micros <= max))) continue
       if (!contentSide(pathAt(start - 1)) || end < segments.length && !contentSide(pathAt(end))) continue
-      const group = segments.slice(start, end)
-      if (!group.every((segment, offset) => !encrypted(segment) && segmentPattern.test(pathAt(start + offset)))) continue
+      let candidate = start
+      while (candidate < end && !encrypted(segments[candidate]) && segmentPattern.test(pathAt(candidate))) candidate++
+      if (candidate < end) continue
       if (durationIndex >= 0) seenDurations.add(durationIndex)
-      const key = JSON.stringify(group.map((segment, offset) => [pathAt(start + offset), segment.byteRange]))
-      const runs = matches.get(key) ?? []
-      runs.push([start, end])
-      matches.set(key, runs)
+      if (grouped) {
+        const key = JSON.stringify(segments.slice(start, end).map((segment, offset) => [pathAt(start + offset), segment.byteRange]))
+        const matching = grouped.get(key)
+        if (matching) matching.push([start, end])
+        else grouped.set(key, [[start, end]])
+      } else runs.push([start, end])
     }
     if (strategy.requireAllDurations && seenDurations.size !== strategy.durationsMicros?.length) continue
-    for (const runs of matches.values()) if (!strategy.repeated || runs.length > 1) {
-      for (const [start, end] of runs) propose(start, end)
+    for (const matching of grouped?.values() ?? [runs]) if (!strategy.repeated || matching.length > 1) {
+      for (const [start, end] of matching) propose(start, end)
     }
   }
 

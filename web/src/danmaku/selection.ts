@@ -82,7 +82,7 @@ export async function autoMatch(
       if (cached && scrollingCount(cached)) return cached
       if (!budget || blocked) return undefined
       budget--
-      const track = await client.track(episodeId, undefined, manual)
+      const track = await client.track(episodeId, undefined, manual, true)
       if (scrollingCount(track)) return track
     } catch (error) {
       failed(error)
@@ -199,7 +199,7 @@ export async function autoMatch(
           if (!budget || (blocked && (downloads > 0 || best !== undefined))) continue
           budget--
           downloads++
-          tasks.push(client.track(match.episode.id).then(track => {
+          tasks.push(client.track(match.episode.id, undefined, false, true).then(track => {
             if (!signal.aborted && scrollingCount(track) && shouldReplace(best, bestPriority, track, candidatePriority)) {
               best = track
               bestPriority = candidatePriority

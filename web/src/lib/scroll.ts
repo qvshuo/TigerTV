@@ -1,8 +1,9 @@
-export function infiniteScroll(node: HTMLElement, onReach: () => void) {
+export function infiniteScroll(node: HTMLButtonElement, onReach: () => void) {
+  if (!globalThis.IntersectionObserver) return
   let active = onReach
   let raf = 0
   const observer = new IntersectionObserver(entries => {
-    if (!entries[0]?.isIntersecting) return
+    if (!entries[0]?.isIntersecting || document.activeElement === node) return
     active()
     observer.unobserve(node)
     cancelAnimationFrame(raf)

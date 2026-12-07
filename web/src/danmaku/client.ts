@@ -179,7 +179,7 @@ export class DanmakuClient {
       return items
     })
   }
-  async track(episodeId: number, timeout = selectionRules.trackTimeoutMs, manual = false): Promise<Track> {
+  async track(episodeId: number, timeout = selectionRules.trackTimeoutMs, manual = false, diskChecked = false): Promise<Track> {
     this.onPhase?.('track')
     this.signal.throwIfAborted()
     const url = this.trackUrl(episodeId)
@@ -187,8 +187,10 @@ export class DanmakuClient {
     if (cached) return cached
     const flightKey = (manual ? 'track-manual:' : 'track:') + url
     return dedupeRequest(flightKey, this.signal, async shared => {
-      const stored = await readStoredTrack(url)
-      if (stored) return stored
+      if (!diskChecked) {
+        const stored = await readStoredTrack(url)
+        if (stored) return stored
+      }
       shared.throwIfAborted()
       const raw = object(await withRetry(`comment/${episodeId}`, shared, () =>
         getJson(url, shared, timeout, JSON.parse)))

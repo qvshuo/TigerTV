@@ -14,7 +14,7 @@ import kotlinx.serialization.json.JsonObject
 
 class CatalogClient internal constructor(
     private val configStore: SourceConfigStore,
-    internal val network: Network,
+    private val network: Network,
     private val clock: () -> Long,
     private val searchCacheTtlMillis: Long,
     private val log: suspend (String, Exception) -> Unit,
@@ -25,21 +25,34 @@ class CatalogClient internal constructor(
     internal suspend fun list(site: SourceSite, parameters: Map<String, String>): List<JsonObject> =
         parseVodList(network.get(apiUrl(site.api, parameters)))
 
-    suspend fun search(keyword: String, onUpdate: (suspend (SearchResponse) -> Unit)? = null): SearchResponse {
+    suspend fun search(
+        keyword: String,
+        previous: List<VideoWork> = emptyList(),
+        onUpdate: (suspend (SearchResponse) -> Unit)? = null,
+    ): SearchResponse {
         val cached = searchCacheMutex.withLock {
             searchCache.entries.removeAll { clock() - it.value.first !in 0 until searchCacheTtlMillis }
             searchCache[keyword]?.second
         }
-        if (cached != null) return cached.also { onUpdate?.invoke(it) }
+        if (cached != null) {
+            val ordered = if (previous.isEmpty()) cached else cached.copy(works = mergeSearchWorks(previous, cached.works))
+            return ordered.also { onUpdate?.invoke(it) }
+        }
         val sites = configStore.load().apiSite.values
         val sourceOrder = sites.mapIndexed { index, site -> site.id to index }.toMap()
         val index = WorkIndex(sourceOrder)
         val indexMutex = Mutex()
         val publishMutex = Mutex()
         val concurrency = Semaphore(networkTimeouts.searchConcurrency)
-        var successfulSites = 0
+        val successfulSites = mutableSetOf<String>()
         var snapshotVersion = 0L
         var publishedVersion = 0L
+
+        fun merge(response: SearchResponse) = if (previous.isEmpty()) response else response.copy(works = mergeSearchWorks(
+            previous, response.works,
+            sourceOrder = sourceOrder,
+            keepSource = { it.siteId in sourceOrder && it.siteId !in successfulSites },
+        ))
 
         suspend fun publish(versioned: Pair<Long, SearchResponse>?) {
             if (onUpdate == null || versioned == null) return
@@ -59,9 +72,10 @@ class CatalogClient internal constructor(
                             val complete = withTimeoutOrNull(networkTimeouts.searchSiteMs) {
                                 searchSite(site, keyword) { page ->
                                     val snapshot = indexMutex.withLock {
+                                        val previousCount = index.sourceCount
                                         index.addPage(page)
-                                        if (onUpdate != null && index.sourceCount > 0) {
-                                            ++snapshotVersion to SearchResponse(keyword, index.snapshot())
+                                        if (onUpdate != null && index.sourceCount > previousCount) {
+                                            ++snapshotVersion to merge(SearchResponse(keyword, index.snapshot()))
                                         } else null
                                     }
                                     publish(snapshot)
@@ -69,7 +83,7 @@ class CatalogClient internal constructor(
                                 true
                             }
                             check(complete == true) { "站点搜索超过 ${networkTimeouts.searchSiteMs / 1000} 秒" }
-                            indexMutex.withLock { successfulSites++ }
+                            indexMutex.withLock { successfulSites += site.id }
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
@@ -79,10 +93,10 @@ class CatalogClient internal constructor(
                 }
             }.awaitAll()
         }
-        check(successfulSites > 0 || index.sourceCount > 0) { "资源暂不可用" }
-        val response = SearchResponse(keyword, index.snapshot())
+        check(successfulSites.isNotEmpty() || index.sourceCount > 0) { "资源暂不可用" }
+        val response = SearchResponse(keyword, index.snapshot(), sites.size - successfulSites.size)
         searchCacheMutex.withLock {
-            if (searchCacheTtlMillis > 0 && successfulSites == sites.size && index.sourceCount <= productDefaults.searchCacheMaxResults) {
+            if (searchCacheTtlMillis > 0 && successfulSites.size == sites.size && index.sourceCount <= productDefaults.searchCacheMaxResults) {
                 searchCache.remove(keyword)
                 searchCache[keyword] = clock() to response
                 while (searchCache.size > productDefaults.searchCacheMaxEntries || searchCache.values.sumOf { entry ->
@@ -90,7 +104,7 @@ class CatalogClient internal constructor(
                 } > productDefaults.searchCacheMaxResults) searchCache.remove(searchCache.keys.first())
             }
         }
-        return response
+        return merge(response)
     }
 
     private suspend fun searchSite(
@@ -107,7 +121,7 @@ class CatalogClient internal constructor(
             val added = batch.filter { seen.add(it.vodId) }
             val pageCount = response.pageCount()
             if (added.isNotEmpty()) onPage(added)
-            if (added.isEmpty() || page >= pageCount) break
+            if (batch.isEmpty() || page >= pageCount) break
             page++
             check(page <= productDefaults.searchMaxPages) { "搜索分页超过 ${productDefaults.searchMaxPages} 页" }
         } while (true)
@@ -136,10 +150,16 @@ class CatalogClient internal constructor(
 
     suspend fun fetch(source: SearchResult): FetchResponse = fetch(resolveSite(source), source.vodId)
 
-    private suspend fun fetch(site: SourceSite, vodId: Int): FetchResponse {
+    internal suspend fun cover(source: SearchResult): String? =
+        resourceRow(resolveSite(source), source.vodId)?.text("vod_pic")?.trim()?.takeIf { it.isNotEmpty() }?.let(::normalizeUrl)
+
+    private suspend fun resourceRow(site: SourceSite, vodId: Int): JsonObject? {
         check(vodId > 0) { "vod_id 必须大于 0" }
-        val item = list(site, mapOf("ac" to "detail", "ids" to vodId.toString()))
-            .firstOrNull { it.vodId() == vodId } ?: error("未找到该视频: $vodId")
+        return list(site, mapOf("ac" to "detail", "ids" to vodId.toString())).firstOrNull { it.vodId() == vodId }
+    }
+
+    private suspend fun fetch(site: SourceSite, vodId: Int): FetchResponse {
+        val item = resourceRow(site, vodId) ?: error("未找到该视频: $vodId")
         return FetchResponse(
             vodId, site.name,
             vodName = item.text("vod_name"), vodPic = item.text("vod_pic"), vodYear = item.text("vod_year"),

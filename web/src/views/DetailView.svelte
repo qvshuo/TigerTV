@@ -1,7 +1,7 @@
 <script lang="ts">
   import Poster from '../Poster.svelte'
-  import { displaySourceName, type Detail, type Line, type Source, type Work } from '../api.ts'
-  import { sourceKey } from '../catalog-details.svelte.ts'
+  import { displaySourceName, sourceKey, type Detail, type Line, type Source, type Work } from '../api.ts'
+  import { episodeFocus } from '../router.svelte.ts'
 
   let {
     visibleWork,
@@ -15,6 +15,9 @@
     sourceGroups,
     resumeIndex,
     resumesPlayback,
+    resumeUnavailable,
+    openResources,
+    onResourcesOpened,
     cachedDetail,
     sourceState,
     onBack,
@@ -35,6 +38,9 @@
     sourceGroups: { title: string; sources: Source[] }[]
     resumeIndex: number
     resumesPlayback: boolean
+    resumeUnavailable: boolean
+    openResources: boolean
+    onResourcesOpened: () => void
     cachedDetail: (key: string) => Detail | undefined
     sourceState: (key: string) => 'loading' | 'failed' | undefined
     onBack: () => void
@@ -44,6 +50,19 @@
     onRetryDetail: () => void
     onRetryRestore: () => void
   } = $props()
+
+  let resourceDialog = $state<HTMLDialogElement>()
+  let resourceTrigger = $state<HTMLButtonElement>()
+  const activeSource = $derived(source && sourceKey(source))
+  const canChooseSource = $derived(sourceGroups.some(group => group.sources.some(item => sourceKey(item) !== activeSource)))
+
+  $effect(() => {
+    if (openResources && resourceDialog && canChooseSource) {
+      resourceTrigger?.focus({ preventScroll: true })
+      resourceDialog.showModal()
+      onResourcesOpened()
+    }
+  })
 </script>
 
 {#if visibleWork && source}
@@ -58,16 +77,29 @@
       <Poster title={source.title} candidates={[detailPoster, source.poster]} eager priority />
     {/key}
     <div class="work-summary">
-      <h1>{detail?.source.title || source.title}</h1>
+      <h1 data-page-focus tabindex="-1">{detail?.source.title || source.title || visibleWork.display.title}</h1>
       {#if metadata}<p class="muted work-meta">{metadata}</p>{/if}
       {#if detail?.overview}<p class="synopsis">{detail.overview}</p>{/if}
-      <button class="primary hero-play" disabled={detailBusy || !line} onclick={() => onPlay(playIndex)}>
-        {[resumesPlayback ? '继续播放' : '播放', playEpisode].filter(Boolean).join(' · ')}
-      </button>
+      <div class="detail-actions">
+        <button class="primary hero-play" disabled={detailBusy || !line} onclick={() => onPlay(playIndex)}>
+          {[resumesPlayback ? '继续播放' : '播放', playEpisode].filter(Boolean).join(' · ')}
+        </button>
+        {#if canChooseSource}
+          <button type="button" class="quiet" bind:this={resourceTrigger} aria-haspopup="dialog"
+            onclick={() => resourceDialog?.showModal()}>换源</button>
+        {/if}
+      </div>
+      {#if source.site.name}<p class="muted work-meta">当前资源 · {displaySourceName(source.site.name)}</p>{/if}
+      {#if resumeUnavailable}
+        <p class="muted" role="status">找不到上次观看的剧集，可重新选源或选集。</p>
+      {/if}
     </div>
   </div>
-  <section class="detail-section" aria-labelledby="resources-heading">
-    <h2 id="resources-heading">资源</h2>
+  <dialog bind:this={resourceDialog} aria-labelledby="resources-heading">
+    <form method="dialog" class="dialog-header">
+      <h1 id="resources-heading">选择资源</h1>
+      <button class="quiet">完成</button>
+    </form>
     {#each sourceGroups as group (group.title)}
       {#if group.sources.length}
         <div class="source-group">
@@ -94,7 +126,15 @@
         </div>
       {/if}
     {/each}
-  </section>
+    {#if detailBusy}
+      <p class="muted" role="status">正在加载剧集</p>
+    {:else if detailError}
+      <p role="alert">资源加载失败</p>
+      <button class="quiet" onclick={onRetryDetail}>重试</button>
+    {:else if !line}
+      <p class="muted" role="status">暂无剧集</p>
+    {/if}
+  </dialog>
   {#if readyDetail && readyDetail.lines.length > 1}
     <section class="detail-section" aria-labelledby="line-heading">
       <h2 id="line-heading">线路</h2>
@@ -124,7 +164,7 @@
     {:else}
       <div class="choices">
         {#each line.episodes as item, index (index)}
-          <button class="choice" id={'episode-' + index} onclick={() => onPlay(index)}>{item.name || `第 ${index + 1} 集`}</button>
+          <button class="choice" id={episodeFocus(line.id, item.name, index)} onclick={() => onPlay(index)}>{item.name || `第 ${index + 1} 集`}</button>
         {/each}
       </div>
     {/if}

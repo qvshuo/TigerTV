@@ -1,31 +1,35 @@
 <script lang="ts">
   import productDefaults from '../../shared/product-defaults.json' with { type: 'json' }
   import { onMount, tick, untrack } from 'svelte'
-  import { catalogDetails, sourceKey } from './catalog-details.svelte.ts'
+  import { catalogDetails, episodeIndex, preferredLine, preferredResource } from './catalog-details.svelte.ts'
+  import { catalogSearch } from './catalog-search.svelte.ts'
   import { playerWarmup } from './player-warmup.svelte.ts'
   import { shellUpdate } from './shell-update.svelte.ts'
-  import { cachedHot, categories, defaultDanmakuUrl, gatewayConfig, hot, search, webUrl, workId, type Detail, type Episode, type HotItem, type Site, type Source, type Work } from './api.ts'
-  import { getBookmark, getPosition, getRecent, getSettings, read, write, type Bookmark, type PlaybackOptions, type Recent, type Selection } from './storage.ts'
-  import { historyRoute, newRouteId, rememberEntry, routePath, type DetailRoute, type Playback, type PlayRoute, type Route, type SearchRoute } from './router.svelte.ts'
+  import { categories, defaultDanmakuUrl, gatewayConfig, hot, recommendations as loadRecommendations, sourceKey, webUrl, type Detail, type HotItem, type Site, type Source, type Work } from './api.ts'
+  import { getBookmark, getPosition, getRecent, getSettings, read, write, type PlaybackOptions, type Recent, type Selection } from './storage.ts'
+  import { episodeFocus, historyRoute, newRouteId, rememberEntry, routePath, type DetailRoute, type Playback, type PlayRoute, type Route, type SearchRoute } from './router.svelte.ts'
   import HomeView from './views/HomeView.svelte'
   import SearchView from './views/SearchView.svelte'
   import DetailView from './views/DetailView.svelte'
   import SettingsView from './views/SettingsView.svelte'
   import DanmakuServerForm from './views/DanmakuServerForm.svelte'
 
-  const update = shellUpdate()
   const { searchHistoryLimit } = productDefaults
   let route = $state.raw<Route>({ page: 'home', id: '' })
   const page = $derived(route.page)
+  const warmup = playerWarmup()
+  const update = shellUpdate(() => page !== 'play' || warmup.loadFailed)
+  $effect(() => { if (page === 'play' && warmup.loadFailed) update.check() })
   const detailWorks = new Map<string, Work>()
-  const playbacks = new Map<string, Playback>()
-  let playback = $state.raw<Playback>()
+  let playbacks = $state.raw(new Map<string, Playback>())
+  const playback = $derived(route.page === 'play' ? playbacks.get(route.id) : undefined)
   let playerView = $state<{ closeAttempt(): void }>()
   let playbackSettingsDialog = $state<HTMLDialogElement>()
   let danmakuForm = $state<{ reset(): void }>()
   let settingsDialogTrigger: HTMLElement | null = null
   let pendingFocus = $state<string>()
   let keyboardMode = false
+  let focusInteraction = 0
   let main = $state<HTMLElement>()
 
   const initialSettings = getSettings()
@@ -34,9 +38,9 @@
   const effectiveDanmakuServer = $derived(settings.danmakuServer || (defaultDanmaku ? defaultDanmakuUrl() : ''))
 
   let category = $state<string>(categories[0][0])
-  let hotItems = $state.raw<HotItem[]>([])
+  let recommendations = $state.raw<{ category: string; kind: 'loading' | 'ready' | 'failed'; items: HotItem[] }>()
+  const hotItems = $derived(recommendations?.items ?? [])
   let hotVisible = $state(20)
-  let hotError = $state(false)
   let hotAttempt = $state(0)
   let recent = $state.raw<Recent[]>(getRecent())
   const recentById = $derived(new Map(recent.map(item => [item.work.id, item])))
@@ -44,16 +48,12 @@
   let historyItems = $state(read<string[]>('search-history', []).slice(0, searchHistoryLimit))
   let workPosters = $state.raw(read<Record<string, string>>('work-posters', {}))
 
-  type SearchState =
-    | { kind: 'loading'; works: Work[] }
-    | { kind: 'ready'; works: Work[] }
-    | { kind: 'failed'; works: Work[]; message: string }
-  let searchVisit = $state.raw<SearchRoute>()
-  let searchState = $state.raw<SearchState>()
+  const searchSession = catalogSearch()
+  const searchState = $derived(searchSession.state)
+  const searchVisit = $derived(searchState?.visit)
   const submitted = $derived(searchVisit?.query ?? '')
   const results = $derived(searchState?.works ?? [])
-  const searchBusy = $derived(searchState?.kind === 'loading')
-  let searchRequest: AbortController | undefined
+  const searchBusy = $derived(searchState?.status === 'loading')
   let configuredSites = $state.raw<Site[]>([])
   let resultLimit = $state(16)
 
@@ -64,13 +64,21 @@
   const activeDetail = $derived(route.page === 'detail' ? route : route.page === 'play' ? route.detail : undefined)
   let selected = $state.raw<Work>()
   let detailState = $state.raw<DetailState>()
-  const source = $derived(detailState?.kind === 'ready' ? detailState.value.source : detailState?.source)
+  const source = $derived.by<Source | undefined>(() => {
+    if (detailState?.kind === 'ready') return detailState.value.source
+    if (detailState?.source) return detailState.source
+    if (detailState?.kind === 'failed' && activeDetail && visibleWork) {
+      const { gateway, id } = activeDetail.source
+      const { title, year } = visibleWork.display
+      return { site: { name: '', gateway }, id, title, year, poster: '', remarks: '' }
+    }
+  })
   const detail = $derived(detailState?.kind === 'ready' ? detailState.value : detailState?.previous)
   const detailBusy = $derived(detailState?.kind === 'loading')
   const detailError = $derived(detailState?.kind === 'failed')
+  let resumeUnavailable = $state(false)
+  let resourcePickerFor = $state<string>()
   const details = catalogDetails()
-  const warmup = playerWarmup()
-  let detailSelection = 0
   let searchInput = $state<HTMLInputElement>()
   let searchPanel = $state<HTMLElement>()
 
@@ -78,7 +86,7 @@
   const selectedLine = $derived(detailState?.kind === 'ready' ? detailState.line : undefined)
   const line = $derived(readyDetail?.lines.find(item => item.id === selectedLine))
   const visibleWork = $derived((activeDetail?.search?.id === searchVisit?.id
-    ? results.find(work => work.id === selected?.id) : undefined) ?? selected)
+    ? results.find(work => work.id === activeDetail?.workId) : undefined) ?? selected)
   const sourceGroups = $derived([
     { title: '推荐资源', sources: visibleWork?.sources.filter(item => item.site.recommendation) ?? [] },
     { title: '其他资源', sources: visibleWork?.sources.filter(item => !item.site.recommendation) ?? [] },
@@ -89,8 +97,8 @@
     return matched ?? (visibleWork && source && getBookmark(visibleWork.id, source))
   })
   const resumeIndex = $derived(line && bookmark?.line === line.id && bookmark ? episodeIndex(line.episodes, bookmark) : -1)
-  const resumeSelection = $derived(selected && source && line && resumeIndex >= 0
-    ? identifyEpisode(selected, source, line, resumeIndex) : undefined)
+  const resumeSelection = $derived(visibleWork && source && line && resumeIndex >= 0
+    ? identifyEpisode(visibleWork, source, line, resumeIndex) : undefined)
   const resumesPlayback = $derived.by(() => {
     void recent
     return resumeSelection ? getPosition(resumeSelection) > 0 : false
@@ -105,7 +113,7 @@
       const index = results.findIndex(work => 'result-' + work.id === focus)
       if (index >= resultLimit) {
         resultLimit = index + 1
-        void tick().then(() => focusAfterNavigation(id))
+        void tick().then(() => { if (pendingFocus === focus) focusAfterNavigation(id) })
         return
       }
     }
@@ -114,43 +122,54 @@
       pendingFocus = undefined
       target.scrollIntoView({ block: 'nearest' })
       if (keyboardMode) target.focus({ preventScroll: true })
-    } else if (allowFallback && keyboardMode) {
-      main?.focus({ preventScroll: true })
+    } else if (allowFallback) {
+      pendingFocus = undefined
+      if (keyboardMode) {
+        const target = main?.querySelector<HTMLElement>('[data-page-focus]') ?? main
+        target?.focus({ preventScroll: true })
+      }
     }
   }
 
   function transition(next: Route, historyMode: 'push' | 'replace' | 'restore' = 'push', resume?: Recent) {
+    const previous = route
+    if (historyMode === 'restore' && previous.page === 'play' && next.page === 'detail' && playback &&
+        previous.detail.id === next.id && playback.selection.line === next.line) {
+      const { line, episode, index } = playback.selection
+      next = { ...next, focus: episodeFocus(line, episode, index) }
+      window.history.replaceState(next, '')
+    }
     if (historyMode !== 'restore') {
       const path = routePath(next)
       if (historyMode === 'push') window.history.pushState(next, '', path)
       else window.history.replaceState(next, '', path)
     }
-    const previous = route
     if (previous.page === 'play' && (next.page !== 'play' || next.id !== previous.id)) {
       playerView?.closeAttempt()
-      playback = undefined
       recent = getRecent()
     }
     route = next
+    if (resourcePickerFor && (next.page !== 'detail' || next.id !== resourcePickerFor)) resourcePickerFor = undefined
     const nextDetail = next.page === 'detail' ? next : next.page === 'play' ? next.detail : undefined
     if (nextDetail?.id !== detailVisitId || !nextDetail) {
       details.leave()
       detailVisitId = undefined
       selected = undefined
       detailState = undefined
+      resumeUnavailable = false
     }
     if (next.page === 'home') {
       category = categories.find(([id]) => id === next.category)?.[0] ?? categories[0][0]
-      searchRequest?.abort()
-      if (searchState?.kind === 'loading') searchState = undefined
+    }
+    const searchParent = next.page === 'search' ? next : nextDetail?.search
+    if (searchVisit && searchParent?.id !== searchVisit.id) {
+      searchSession.leave()
     }
     if (next.page === 'search') startSearch(next)
     if (next.page === 'detail' && !detailVisitId) void restoreDetail(next, resume)
     if (next.page === 'play') {
       if (!configuredSites.length) void refreshCatalog()
-      const saved = playbacks.get(next.id)
-      if (saved) {
-        playback = saved
+      if (playbacks.has(next.id)) {
         warmup.load(() => route.id, next.id)
       } else {
         transition(next.detail, 'replace')
@@ -159,9 +178,15 @@
     }
     if (next.page === 'settings' && !configuredSites.length) void refreshCatalog()
     const focus = historyMode === 'restore' ? next.focus : undefined
+    const interaction = focusInteraction
     pendingFocus = focus
     if (!focus) window.scrollTo({ top: 0 })
-    void tick().then(() => { if (pendingFocus === focus) focusAfterNavigation(next.id, true) })
+    void tick().then(() => {
+      if (pendingFocus !== focus || focusInteraction !== interaction) return
+      const waiting = (next.page === 'search' && searchBusy) || (next.page === 'detail' && detailBusy) ||
+        (next.page === 'home' && pendingFocus?.startsWith('hot-'))
+      focusAfterNavigation(next.id, !waiting)
+    })
   }
 
   function rememberFocus(focus: string) {
@@ -201,7 +226,7 @@
       if (initial === '#search') void tick().then(() => searchPanel?.showPopover())
       else if (initial === '#settings') show('settings')
     }
-    return () => { searchRequest?.abort(); details.leave(); warmup.stop() }
+    return () => { searchSession.leave(); details.leave(); warmup.stop() }
   })
 
   async function refreshCatalog() {
@@ -217,30 +242,33 @@
     const id = category
     const attempt = hotAttempt
     const visit = new AbortController()
-    hotVisible = 20
-    const cached = cachedHot(id)
-    hotItems = cached ?? []
-    if (!cached) {
-      void import('./douban-snapshot.json').then(({ default: data }) => {
-        if (!visit.signal.aborted && !hotItems.length) {
-          hotItems = data.categories[id as keyof typeof data.categories] ?? []
-        }
-      }).catch(() => {})
-    }
-    hotError = false
+    const previous = untrack(() => recommendations)
+    if (previous?.category !== id) hotVisible = 20
+    const current = previous?.category === id ? previous.items : []
+    recommendations = { category: id, kind: 'loading', items: current }
     const publish = (items: HotItem[]) => {
-      if (!visit.signal.aborted && items.length) hotItems = items
+      if (!visit.signal.aborted && items.length && (!current.length || items.length >= current.length)) {
+        recommendations = { category: id, kind: 'loading', items }
+      }
     }
-    void hot(id, visit.signal, publish).then(async items => {
-      publish(items)
-      if (!items.length) return
+    const loading = loadRecommendations(id, visit.signal, publish)
+    const fallback = loading.fallback.catch(() => [])
+    void fallback.then(items => {
+      if (!visit.signal.aborted && recommendations?.kind === 'loading' && !recommendations.items.length) {
+        recommendations = { category: id, kind: 'loading', items }
+      }
+    })
+    void loading.current.then(async items => {
+      if (visit.signal.aborted) return
+      recommendations = { category: id, kind: 'ready', items }
       for (const [other] of categories) {
         if (visit.signal.aborted) break
-        if (other !== id) await hot(other, visit.signal, () => {}, 'low').catch(() => {})
+        if (other !== id) await hot(other, visit.signal, undefined, 'low').catch(() => {})
       }
-    }).catch(error => {
+    }).catch(async error => {
+      const cached = await fallback
       if (!visit.signal.aborted) {
-        hotError = true
+        recommendations = { category: id, kind: 'failed', items: recommendations?.items.length ? recommendations.items : cached }
         console.info('豆瓣推荐读取失败', id, attempt, error)
       }
     })
@@ -248,12 +276,16 @@
   })
 
   $effect(() => {
-    if (page !== 'home' || !hotItems.length || !pendingFocus?.startsWith('hot-')) return
-    const index = hotItems.findIndex(item => 'hot-' + item.id === pendingFocus)
+    if (page !== 'home' || !pendingFocus?.startsWith('hot-')) return
+    const focus = pendingFocus
+    const index = hotItems.findIndex(item => 'hot-' + item.id === focus)
     if (index >= 0) {
       hotVisible = Math.max(untrack(() => hotVisible), index + 1)
       const id = route.id
-      void tick().then(() => focusAfterNavigation(id))
+      void tick().then(() => { if (pendingFocus === focus) focusAfterNavigation(id) })
+    } else if (recommendations && recommendations.kind !== 'loading') {
+      const id = route.id
+      void tick().then(() => { if (pendingFocus === focus) focusAfterNavigation(id, true) })
     }
   })
 
@@ -289,33 +321,27 @@
   }
 
   function startSearch(visit: SearchRoute, retry = false) {
-    if (!retry && searchVisit?.id === visit.id && searchState &&
-        (searchState.kind !== 'loading' || !searchRequest?.signal.aborted)) return
-    searchRequest?.abort()
-    const request = new AbortController()
-    searchRequest = request
-    searchVisit = visit
-    const works: Work[] = []
-    searchState = { kind: 'loading', works }
-    resultLimit = 16
-    void refreshCatalog()
-    void search(visit.query, request.signal, works => {
-      if (request.signal.aborted) return
-      searchState = { kind: 'loading', works }
-      if (route.id === visit.id && pendingFocus) void tick().then(() => focusAfterNavigation(visit.id))
-    }).then(report => {
-      if (request.signal.aborted) return
-      const { works } = searchState!
-      searchState = !works.length && report.failed === report.total
-        ? { kind: 'failed', works, message: '资源暂不可用' }
-        : { kind: 'ready', works }
-    }).catch(error => {
-      if (request.signal.aborted) return
-      console.info('搜索失败', error)
-      const { works } = searchState!
-      searchState = { kind: 'failed', works, message: '搜索失败' }
-    })
+    if (searchVisit?.id !== visit.id) resultLimit = 16
+    if (!configuredSites.length) void refreshCatalog()
+    searchSession.start(visit, retry)
   }
+
+  $effect(() => {
+    if (route.page !== 'search' || searchState?.visit.id !== route.id || !pendingFocus) return
+    const { id } = route
+    const focus = pendingFocus
+    const done = searchState.status !== 'loading'
+    if (done || results.some(work => 'result-' + work.id === focus)) {
+      void tick().then(() => { if (pendingFocus === focus) focusAfterNavigation(id, done) })
+    }
+  })
+
+  $effect(() => {
+    if (route.page !== 'detail' || detailBusy || !pendingFocus) return
+    const { id } = route
+    const focus = pendingFocus
+    void tick().then(() => { if (pendingFocus === focus) focusAfterNavigation(id, true) })
+  })
 
   $effect(() => {
     if (page !== 'detail' || detailBusy || !visibleWork || !details.visit) return
@@ -325,84 +351,87 @@
     void untrack(async () => {
       for (const item of items) {
         if (!active || visit.signal.aborted) break
-        await details.request(item, visit).catch(() => {})
+        if (details.state(sourceKey(item)) !== 'failed') await details.request(item, visit).catch(() => {})
       }
     })
     return () => { active = false }
   })
 
   async function restoreDetail(entry: DetailRoute, resume?: Recent) {
+    const visit = details.enter()
     detailVisitId = entry.id
     const work = detailWorks.get(entry.id) ?? recentById.get(entry.workId)?.work
+    selected = work
     if (entry.search) startSearch(entry.search)
     const expected = work?.sources.find(item => item.site.gateway === entry.source.gateway && item.id === entry.source.id)
-    if (work && expected) {
-      selected = work
+    if (expected) {
       void loadDetail(expected, { line: entry.line, resume, refresh: !!resume })
       return
     }
     detailState = { kind: 'loading' }
     try {
       const catalog = await gatewayConfig()
-      if (detailVisitId !== entry.id) return
+      if (visit.signal.aborted || detailVisitId !== entry.id) return
       const site = catalog.sites.find(item => item.gateway === entry.source.gateway)
       if (!site) {
         detailState = { kind: 'failed' }
+        resumeUnavailable = !!resume
         return
       }
       const resource = { site, id: entry.source.id, title: '', year: '', poster: '', remarks: '' }
       selected = work ?? { id: entry.workId, display: resource, sources: [resource] }
       void loadDetail(resource, { line: entry.line, resume, refresh: !!resume })
     } catch {
-      if (detailVisitId === entry.id) detailState = { kind: 'failed' }
+      if (!visit.signal.aborted && detailVisitId === entry.id) {
+        detailState = { kind: 'failed' }
+        resumeUnavailable = !!resume
+      }
     }
   }
 
   async function loadDetail(nextSource: Source, options: { resume?: Recent; refresh?: boolean; line?: string } = {}) {
     const visit = details.enter()
-    const attempt = ++detailSelection
     const previous = detail
-    detailState = { kind: 'loading', source: nextSource, previous }
+    const pending = { kind: 'loading', source: nextSource, previous } as const
+    detailState = pending
     try {
       const response = await details.request(nextSource, visit, options.refresh)
-      if (visit.signal.aborted || attempt !== detailSelection) return
+      if (visit.signal.aborted || detailState !== pending) return
       const loaded = { ...response, source: { ...response.source,
         title: response.source.title || nextSource.title,
         year: /^(19|20)\d{2}$/.test(response.source.year) ? response.source.year : nextSource.year,
       } }
       if (selected && !selected.display.title) {
-        const id = workId(loaded.source)
-        selected = { id, display: loaded.source, sources: [loaded.source] }
-        if (route.page === 'detail' && route.workId !== id) replaceDetail({ ...route, workId: id })
+        selected = { ...selected, display: loaded.source, sources: [loaded.source] }
       }
-      const bookmark = options.resume ?? (selected && getBookmark(selected.id, nextSource))
-      const rememberedLine = loaded.lines.find(item => item.id === (options.line ?? bookmark?.line))
-      const directLine = loaded.lines.find(item => item.episodes.every(episode => /\.(?:m3u8|mp4)$/i.test(episode.url.split(/[?#]/, 1)[0])))
-      const targetLine = rememberedLine ?? directLine ?? loaded.lines[0]
+      const bookmark = options.resume ?? (activeDetail && getBookmark(activeDetail.workId, nextSource))
+      const targetLine = preferredLine(loaded.lines, options.line ?? bookmark?.line)
       detailState = { kind: 'ready', value: loaded, line: targetLine?.id }
       const index = targetLine && targetLine.id === bookmark?.line ? episodeIndex(targetLine.episodes, bookmark) : -1
+      if (index >= 0) resumeUnavailable = false
       if (options.resume && index >= 0) play(index, undefined, true)
-      if (page === 'detail' && pendingFocus) {
-        const id = route.id
-        void tick().then(() => focusAfterNavigation(id))
-      }
+      else if (options.resume) resumeUnavailable = true
     } catch (error) {
-      if (!visit.signal.aborted && attempt === detailSelection) {
+      if (!visit.signal.aborted && detailState === pending) {
         console.info('详情读取失败', nextSource.site.name, error)
         detailState = { kind: 'failed', source: nextSource, previous }
+        if (options.resume) resumeUnavailable = true
       }
     }
   }
 
   function chooseSource(item: Source) {
     if (route.page !== 'detail' || !item.site.gateway) return
+    selected = visibleWork
     replaceDetail({ ...route, source: { gateway: item.site.gateway, id: item.id }, line: undefined })
+    resumeUnavailable = false
     void loadDetail(item)
   }
 
   function chooseLine(value: string) {
     if (route.page !== 'detail' || detailState?.kind !== 'ready') return
     detailState = { ...detailState, line: value }
+    resumeUnavailable = false
     replaceDetail({ ...route, line: value })
   }
 
@@ -415,11 +444,6 @@
     const episode = line.episodes[index].name
     return { work, source, line: line.id, episode, index }
   }
-  function episodeIndex(items: Episode[], bookmark: Bookmark) {
-    if (items[bookmark.index]?.name === bookmark.episode) return bookmark.index
-    const matches = items.map((item, index) => item.name === bookmark.episode ? index : -1).filter(index => index >= 0)
-    return matches.length === 1 ? matches[0] : -1
-  }
 
   const warmupUrl = $derived(page === 'detail' ? line?.episodes[Math.max(resumeIndex, 0)]?.url : undefined)
   const activePlayUrl = $derived(page === 'play' && playback ? webUrl(playback.episodes[playback.selection.index]?.url ?? '') : '')
@@ -427,30 +451,40 @@
     warmup.sync(warmupUrl, activePlayUrl, settings.filterAds)
   })
 
-  function open(work: Work, trigger: string, resume?: Recent) {
+  async function open(work: Work, trigger: string, resume?: Recent) {
     warmup.preload()
     const previous = resume ?? recentById.get(work.id)
     const available = work.sources.filter(item => {
       const key = sourceKey(item)
       return details.state(key) !== 'failed' && details.cached(key)?.lines.length !== 0
     })
-    const last = recent[0]
-    const choice = resume?.source ??
-      (previous && available.find(item => sameSource(item, previous.source))) ??
-      (last && available.find(item => item.site.gateway === last.source.site.gateway)) ??
-      available[0] ?? work.sources[0]
-    const gateway = choice?.site.gateway ?? configuredSites.find(site => site.name === choice?.site.name && !site.ambiguousName)?.gateway
-    if (!choice || !gateway) return
+    const choice = resume?.source ?? preferredResource(work, available, previous?.source, recent[0]?.source.site.gateway)
+    if (!choice) return
+    let gateway = choice.site.gateway
+    if (!gateway) {
+      const entry = route.id
+      const catalog = await gatewayConfig().catch(() => undefined)
+      if (route.id !== entry) return
+      gateway = catalog?.sites.find(site => site.name === choice.site.name && !site.ambiguousName)?.gateway
+    }
     rememberFocus(trigger)
     const entry: DetailRoute = { page: 'detail', id: newRouteId(), workId: work.id,
-      source: { gateway, id: choice.id }, search: route.page === 'search' ? route : undefined }
+      source: { gateway: gateway ?? choice.site.name, id: choice.id }, search: route.page === 'search' ? route : undefined }
     rememberEntry(detailWorks, entry.id, work)
     transition(entry, 'push', resume)
   }
 
   function choosePlaybackSource() {
-    if (route.page === 'play' && route.fromRecent) transition(route.detail, 'replace')
+    if (route.page !== 'play') return
+    resourcePickerFor = route.detail.id
+    if (route.fromRecent) transition(route.detail, 'replace')
     else back()
+  }
+
+  function rememberPlayback(id: string, value: Playback) {
+    const entries = new Map(playbacks)
+    rememberEntry(entries, id, value)
+    playbacks = entries
   }
 
   function play(index: number, options?: PlaybackOptions, fromRecent = false) {
@@ -458,18 +492,17 @@
       const episode = playback.episodes[index]
       if (!episode) return
       playerView?.closeAttempt()
-      playback = { ...playback, options, selection: { ...playback.selection, episode: episode.name, index } }
-      rememberEntry(playbacks, route.id, playback)
+      rememberPlayback(route.id, { ...playback, options, selection: { ...playback.selection, episode: episode.name, index } })
       return
     }
     const work = visibleWork
     const currentLine = line
     const episode = currentLine?.episodes[index]
     if (route.page !== 'detail' || !work || !currentLine || !episode || !readyDetail) return
-    const detailRoute = { ...route, line: currentLine.id, focus: 'episode-' + index }
+    const detailRoute = { ...route, line: currentLine.id, focus: episodeFocus(currentLine.id, episode.name, index) }
     const entry: PlayRoute = { page: 'play', id: newRouteId(), detail: detailRoute, fromRecent }
     const selection = identifyEpisode({ ...work, display: cardMetadata(work) }, readyDetail.source, currentLine, index)
-    rememberEntry(playbacks, entry.id, { selection, episodes: currentLine.episodes, options })
+    rememberPlayback(entry.id, { selection, episodes: currentLine.episodes, options })
     replaceDetail(detailRoute)
     transition(entry, fromRecent ? 'replace' : 'push')
   }
@@ -490,8 +523,13 @@
 
 <svelte:window onpopstate={restorePage}
   ononline={() => { if (!configuredSites.length) void refreshCatalog() }}
-  onkeydown={event => { pendingFocus = undefined; if (!event.metaKey && !event.ctrlKey && !event.altKey) keyboardMode = true }}
-  onpointerdown={() => { pendingFocus = undefined; keyboardMode = false }} />
+  onkeydown={event => {
+    if (event.metaKey || event.ctrlKey || event.altKey) return
+    focusInteraction++
+    pendingFocus = undefined
+    keyboardMode = true
+  }}
+  onpointerdown={() => { focusInteraction++; pendingFocus = undefined; keyboardMode = false }} />
 <header class="site-header">
   <div class="shell header-inner">
     <a class="brand" href="./" aria-current={page === 'home' ? 'page' : undefined} onclick={event => { event.preventDefault(); show('home') }}>
@@ -512,7 +550,7 @@
     </nav>
   </div>
   <div id="catalog-search" class="search-panel" popover="auto" bind:this={searchPanel}
-    onbeforetoggle={event => { if (event.newState === 'open') query = '' }}>
+    onbeforetoggle={event => { if (event.newState === 'open') query = page === 'search' ? submitted : '' }}>
     <form class="search-form" role="search" onsubmit={event => { event.preventDefault(); if (page !== 'search' || !searchBusy || query.trim() !== submitted) void runSearch() }}>
       <!-- svelte-ignore a11y_autofocus (native popover focuses only when opened) -->
       <input type="search" bind:this={searchInput} bind:value={query} placeholder="搜索电影、剧集或综艺" aria-label="作品名称" enterkeyhint="search" autofocus />
@@ -546,7 +584,7 @@
       {recent}
       {hotItems}
       bind:hotVisible
-      {hotError}
+      hotState={recommendations?.kind ?? 'loading'}
       {category}
       {posterCandidates}
       onRememberPoster={rememberPoster}
@@ -559,7 +597,8 @@
     <SearchView
       {submitted}
       {searchBusy}
-      errorMessage={searchState?.kind === 'failed' ? searchState.message : undefined}
+      errorMessage={searchState?.status === 'failed' ? '资源暂不可用'
+        : searchState?.status === 'partial' ? '部分资源未查全' : undefined}
       {results}
       bind:resultLimit
       {cardMetadata}
@@ -581,13 +620,20 @@
       {sourceGroups}
       {resumeIndex}
       {resumesPlayback}
+      {resumeUnavailable}
+      openResources={resourcePickerFor === route.id}
+      onResourcesOpened={() => { resourcePickerFor = undefined }}
       cachedDetail={details.cached}
       sourceState={details.state}
       onBack={back}
       onPlay={index => play(index)}
       onChooseSource={chooseSource}
       onChooseLine={chooseLine}
-      onRetryDetail={() => { if (source) void loadDetail(source, { refresh: true }) }}
+      onRetryDetail={() => {
+        if (route.page !== 'detail' || detailState?.kind !== 'failed') return
+        if (detailState.source) void loadDetail(detailState.source, { line: route.line, refresh: true })
+        else void restoreDetail(route)
+      }}
       onRetryRestore={() => { if (route.page === 'detail') void restoreDetail(route) }}
     />
   {:else if page === 'play' && playback}
@@ -611,10 +657,12 @@
         />
       </dialog>
     {:else if warmup.loadFailed}
-      <p role="alert">播放器加载失败</p>
-      <div class="error-actions">
-        <button class="primary" onclick={() => location.reload()}>刷新页面</button>
+      <div class="feedback">
+        <p role="alert">播放器加载失败</p>
         <button class="quiet" onclick={back}>← 返回</button>
+        {#if update.available}
+          <button class="quiet" disabled={update.applying} onclick={update.apply}>更新并重新加载</button>
+        {/if}
       </div>
     {:else}<div class="video-surface" aria-busy="true"></div>{/if}
   {:else if page === 'settings'}

@@ -2,6 +2,7 @@ package art.anjing.tigertv.core
 
 import art.anjing.tigertv.domain.HotSearchCategory
 import art.anjing.tigertv.domain.HotSearchItem
+import kotlin.concurrent.Volatile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -15,18 +16,23 @@ class HotSearchStore internal constructor(
 ) {
     private class CategorySlot {
         val lock = Mutex()
-        var cached: HotSearchCache? = null
+        @Volatile var cached: HotSearchCache? = null
     }
 
     private val slots by lazy { HOT_SEARCH_COLLECTIONS.associate { it.id to CategorySlot() } }
 
     fun categories(): List<HotSearchCategory> = HOT_SEARCH_COLLECTIONS.map { HotSearchCategory(it.id, it.name) }
 
-    suspend fun warm(category: String, onReady: suspend (String, List<HotSearchItem>) -> Unit = { _, _ -> }) {
+    fun cachedInMemory(category: String): List<HotSearchItem> =
+        slots[category]?.cached?.titlesWithin(clock(), productDefaults.doubanStaleTtlMs).orEmpty()
+
+    private fun HotSearchCache.titlesWithin(now: Long, ttl: Long): List<HotSearchItem>? =
+        titles.takeIf { now - fetchedAtMillis in 0 until ttl }
+
+    suspend fun warm(category: String) {
         for (collection in HOT_SEARCH_COLLECTIONS) {
             if (collection.id == category) continue
-            val titles = load(collection.id)
-            if (titles.isNotEmpty()) onReady(collection.id, titles)
+            load(collection.id)
         }
     }
 
@@ -39,8 +45,9 @@ class HotSearchStore internal constructor(
             val cached = slot.cached
                 ?: cacheRead { storage.read(path)?.let { text -> wireJson.decodeFromString<HotSearchCache>(text) } }
                     ?.also { slot.cached = it }
-            val age = cached?.let { now - it.fetchedAtMillis }
-            if (cached != null && age != null && age in 0 until productDefaults.doubanFreshTtlMs) return@withLock cached.titles
+            cached?.titlesWithin(now, productDefaults.doubanFreshTtlMs)?.let { return@withLock it }
+            val fallback = cached?.titlesWithin(now, productDefaults.doubanStaleTtlMs).orEmpty()
+            if (fallback.isNotEmpty()) onUpdate?.invoke(fallback)
             try {
                 val pageSize = productDefaults.doubanPageSize
                 val items = linkedMapOf<String, HotSearchItem>()
@@ -76,7 +83,7 @@ class HotSearchStore internal constructor(
                 throw e
             } catch (e: Exception) {
                 log("hotSearches:$category", e)
-                if (cached != null && age != null && age in 0 until productDefaults.doubanStaleTtlMs) cached.titles else emptyList()
+                fallback
             }
         }
     }

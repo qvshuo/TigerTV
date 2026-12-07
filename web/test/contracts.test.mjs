@@ -17,6 +17,36 @@ import { getBookmark, getDanmakuChoice, getPosition, getRecent, getSavedDanmakuE
 const fixture = name => readFileSync(new URL(`../../docs/fixtures/${name}.sample.json`, import.meta.url), 'utf8')
 const json = name => JSON.parse(fixture(name))
 
+test('recent writes in two tabs keep each work', () => {
+  const data = new Map()
+  const makeTab = () => ({
+    get length() { return data.size },
+    key: index => [...data.keys()][index] ?? null,
+    getItem: key => data.get(key) ?? null,
+    setItem: (key, value) => data.set(key, value),
+    removeItem: key => data.delete(key),
+  })
+  const initialStorage = globalThis.localStorage
+  const first = makeTab()
+  const second = makeTab()
+  const source = { site: { name: '来源' }, id: 1 }
+  const selection = id => ({ work: { id, display: source, sources: [source] }, source, line: '0', episode: '第1集', index: 0 })
+  try {
+    globalThis.localStorage = first
+    recordStarted(selection('A'), 1)
+    globalThis.localStorage = second
+    assert.equal(getRecent().length, 1)
+    globalThis.localStorage = first
+    recordStarted(selection('B'), 2)
+    globalThis.localStorage = second
+    savePosition(selection('A'), 60, 25)
+    globalThis.localStorage = makeTab()
+    assert.deepEqual(getRecent().map(record => [record.work.id, record.progress]), [['B', undefined], ['A', 25]])
+  } finally {
+    globalThis.localStorage = initialStorage
+  }
+})
+
 test.each([0.5, 1, 2])('%sx HLS uses the same prefetch window and can restart on the stock loader', async rate => {
   const fragments = Array.from({ length: 10 }, (_, sn) => ({
     sn, level: 0, type: 'main', byteRange: [], url: `https://fixtures.example/${sn}.m4s`,

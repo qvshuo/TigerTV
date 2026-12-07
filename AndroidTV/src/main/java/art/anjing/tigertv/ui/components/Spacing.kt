@@ -5,11 +5,11 @@ import androidx.compose.ui.unit.dp
 object UiSpacing {
     val xs = 4.dp
     val sm = 8.dp
+    val compact = 12.dp
     val md = 16.dp
     val lg = 24.dp
     val xl = 32.dp
-    val choiceColumn = 12.dp
-    val choiceRow = choiceColumn / 2
+    val choiceRow = compact / 2
 }
 
 object UiMetrics {
@@ -19,9 +19,10 @@ object UiMetrics {
     val choiceHeight = 36.dp
     val pageHorizontalPadding = 48.dp
     val pageVerticalPadding = 20.dp
-    val cardGridHorizontalPadding = 12.dp
+    val cardGridHorizontalPadding = UiSpacing.compact
     val cardGridVerticalPadding = UiSpacing.md
     val cardGap = UiSpacing.md
+    val iconSize = 24.dp
     val compactLoadingIndicator = 20.dp
     val loadingIndicator = 32.dp
     val controlHeight = 56.dp
