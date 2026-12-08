@@ -16,8 +16,14 @@
   let server = $state('')
   let savedAt = $state(0)
   let savedNotice = $state('')
-  let serverError = $state('')
   let draft = $state<HTMLInputElement>()
+
+  function isValidServer(address: string) {
+    if (!address) return true
+    const valid = webUrl(address)
+    const parsed = valid ? new URL(valid) : undefined
+    return Boolean(parsed && !parsed.username && !parsed.password && !parsed.search && !parsed.hash)
+  }
 
   $effect(() => { server = savedServer })
   $effect(() => {
@@ -28,12 +34,13 @@
 
   const normalizedSaved = $derived(savedServer.trim().replace(/\/+$/, ''))
   const draftServer = $derived(server.trim().replace(/\/+$/, ''))
-  const canSave = $derived(draftServer !== normalizedSaved)
+  const serverValid = $derived(isValidServer(draftServer))
+  const serverError = $derived(!serverValid ? '请输入有效的弹幕服务地址' : '')
+  const canSave = $derived(serverValid && draftServer !== normalizedSaved)
   const statusText = $derived(serverError || (savedAt ? savedNotice : ''))
 
   export function reset() {
     server = savedServer
-    serverError = ''
     savedAt = 0
     savedNotice = ''
   }
@@ -41,22 +48,15 @@
   function apply(address: string) {
     onSave(address)
     server = address
-    serverError = ''
     savedNotice = !address && defaultDanmaku ? '已恢复默认' : '已保存'
     savedAt = Date.now()
   }
 
   function submit(event: SubmitEvent) {
     event.preventDefault()
-    if (!canSave) return
-    if (draftServer) {
-      const valid = webUrl(draftServer)
-      const parsed = valid ? new URL(valid) : undefined
-      if (!parsed || parsed.username || parsed.password || parsed.search || parsed.hash) {
-        serverError = '请输入有效的弹幕服务地址'
-        draft?.focus()
-        return
-      }
+    if (!canSave) {
+      if (!serverValid) draft?.focus()
+      return
     }
     apply(draftServer)
   }
@@ -74,7 +74,7 @@
       placeholder="https://danmu.example.com"
       aria-invalid={!!serverError}
       aria-describedby={statusText ? (inPlayer ? 'player-server-status' : 'server-status') : undefined}
-      oninput={() => { savedAt = 0; serverError = '' }}
+      oninput={() => { savedAt = 0 }}
     />
     <button class="primary" disabled={!canSave}>保存</button>
     {#if defaultDanmaku && normalizedSaved}

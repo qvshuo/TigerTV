@@ -233,7 +233,12 @@ internal fun SearchScreen(viewModel: TigerTVViewModel, onResults: () -> Unit) {
     val focus = remember { FocusRequester() }
     val scope = rememberCoroutineScope()
     val searchHistory by viewModel.searchHistory.collectAsState()
-    fun search() { if (viewModel.search()) onResults() }
+    val filter = viewModel.keyword.trim()
+    val visibleHistory = remember(searchHistory, filter) {
+        if (filter.isEmpty()) searchHistory else searchHistory.filter { it.contains(filter) }
+    }
+    fun isDuplicateSearch() = viewModel.isSearching && viewModel.keyword.trim() == viewModel.submittedKeyword
+    fun search() { if (!isDuplicateSearch() && viewModel.search()) onResults() }
     LaunchedEffect(Unit) { requestFocusSafely(focus) }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())
@@ -246,10 +251,10 @@ internal fun SearchScreen(viewModel: TigerTVViewModel, onResults: () -> Unit) {
                 hint = stringResource(R.string.search_hint), focusedScale = 1f)
             ActionButton(
                 onClick = ::search,
-                enabled = !viewModel.isSearching,
+                enabled = !isDuplicateSearch(),
                 colors = primaryActionColors(),
                 border = primaryActionBorder(),
-                modifier = Modifier.semantics { stateDescription = if (viewModel.isSearching) "正在搜索…" else "" },
+                modifier = Modifier.semantics { stateDescription = if (isDuplicateSearch()) "正在搜索…" else "" },
                 contentPadding = PaddingValues(horizontal = UiSpacing.md, vertical = 0.dp),
             ) {
                 Text(stringResource(R.string.search_button), style = MaterialTheme.typography.titleMedium)
@@ -258,12 +263,12 @@ internal fun SearchScreen(viewModel: TigerTVViewModel, onResults: () -> Unit) {
         viewModel.configErrorMessage?.let { error ->
             ErrorMessage(error, onRetry = viewModel::retryLoadConfig, compact = true, focusRetry = false)
         }
-        if (searchHistory.isNotEmpty()) {
-            SearchHistoryRow(searchHistory,
+        if (visibleHistory.isNotEmpty()) {
+            SearchHistoryRow(visibleHistory,
                 onSelect = { viewModel.onKeywordChange(it); search() },
                 onRemove = {
                     viewModel.removeHistory(it)
-                    if (searchHistory.size == 1) scope.launch { requestFocusSafely(focus) }
+                    if (visibleHistory.size == 1) scope.launch { requestFocusSafely(focus) }
                 },
                 onClear = {
                     viewModel.clearHistory()

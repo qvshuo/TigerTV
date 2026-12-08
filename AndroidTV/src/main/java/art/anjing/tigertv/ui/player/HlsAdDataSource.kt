@@ -18,6 +18,8 @@ import art.anjing.tigertv.core.filterSmartHlsAds
 import art.anjing.tigertv.core.hlsPrefetchDefaults
 import art.anjing.tigertv.core.hlsVideoVariants
 import art.anjing.tigertv.core.productDefaults
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
 import okhttp3.Callback
@@ -47,6 +49,7 @@ internal object HlsPlaylistCache {
         .callTimeout(hlsPrefetchDefaults.prefetchTimeoutMs, TimeUnit.MILLISECONDS)
         .build()
     private val entries = LinkedHashMap<Pair<Uri, Boolean>, CachedHlsPlaylist>()
+    private val inFlight = mutableMapOf<Pair<Uri, Boolean>, CompletableDeferred<CachedHlsPlaylist?>>()
 
     @Synchronized
     fun get(uri: Uri, filterAds: Boolean): CachedHlsPlaylist? {
@@ -84,42 +87,67 @@ internal object HlsPlaylistCache {
 
     suspend fun prefetch(uri: Uri, filterAds: Boolean): CachedHlsPlaylist? {
         get(uri, filterAds)?.let { return it }
-        val url = uri.toString().toHttpUrlOrNull() ?: return null
+        val key = uri to filterAds
+        val existing: CompletableDeferred<CachedHlsPlaylist?>?
+        val created: CompletableDeferred<CachedHlsPlaylist?>?
+        synchronized(this) {
+            entries[key]?.takeIf { it.expiresAt > SystemClock.elapsedRealtime() }?.let { return it }
+            existing = inFlight[key]
+            created = if (existing == null) CompletableDeferred<CachedHlsPlaylist?>().also { inFlight[key] = it } else null
+        }
+        if (existing != null) return existing.await()
+        val deferred = created!!
+        val url = uri.toString().toHttpUrlOrNull()
+        if (url == null) {
+            synchronized(this) { if (inFlight[key] === deferred) inFlight.remove(key) }
+            deferred.complete(null)
+            return null
+        }
         val request = Request.Builder().url(url).header("User-Agent", USER_AGENT).build()
-        return client.newCall(request).read { response ->
-            val body = response.body ?: return@read null
-            if (!response.isSuccessful) return@read null
-            val limit = productDefaults.maxResponseBytes
-            if (body.contentLength() > limit) return@read null
-            val buffer = ByteArray(8192)
-            val out = ByteArrayOutputStream()
-            body.byteStream().use { input ->
-                while (true) {
-                    val count = input.read(buffer)
-                    if (count < 0) break
-                    if (out.size() + count > limit) return@read null
-                    out.write(buffer, 0, count)
+        return try {
+            client.newCall(request).read { response ->
+                val body = response.body ?: return@read null
+                if (!response.isSuccessful) return@read null
+                val limit = productDefaults.maxResponseBytes
+                if (body.contentLength() > limit) return@read null
+                val buffer = ByteArray(8192)
+                val out = ByteArrayOutputStream()
+                body.byteStream().use { input ->
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        if (out.size() + count > limit) return@read null
+                        out.write(buffer, 0, count)
+                    }
                 }
-            }
-            val original = out.toByteArray()
-            val text = original.toString(Charsets.UTF_8).trimStart('\uFEFF', ' ', '\t', '\r', '\n')
-            if (!text.startsWith("#EXTM3U")) return@read null
-            val resolved = response.request.url.toString().toUri()
-            val isMaster = text.lineSequence().any { it.startsWith("#EXT-X-STREAM-INF:") }
-            if (!isMaster && text.lineSequence().none { it == "#EXT-X-ENDLIST" }) return@read null
-            val variants = if (isMaster) hlsVideoVariants(text, resolved.toString()).mapKeys { it.key.toUri() } else emptyMap()
-            val filtered = if (isMaster || !filterAds) null else runCatching { filterSmartHlsAds(text, resolved.toString()) }.getOrNull()
-            val finalText = filtered?.playlist ?: text
-            CachedHlsPlaylist(
-                uri = resolved,
-                bytes = filtered?.playlist?.toByteArray(Charsets.UTF_8) ?: original,
-                isMaster = isMaster,
-                videoVariants = variants,
-                removed = filtered?.removed.orEmpty(),
-                firstSegmentUri = if (isMaster) null else firstWholeSegment(finalText, resolved),
-                expiresAt = SystemClock.elapsedRealtime() + hlsPrefetchDefaults.playlistTtlMs,
-            )
-        }?.also { put(uri, filterAds, it) }
+                val original = out.toByteArray()
+                val text = original.toString(Charsets.UTF_8).trimStart('\uFEFF', ' ', '\t', '\r', '\n')
+                if (!text.startsWith("#EXTM3U")) return@read null
+                val resolved = response.request.url.toString().toUri()
+                val isMaster = text.lineSequence().any { it.startsWith("#EXT-X-STREAM-INF:") }
+                if (!isMaster && text.lineSequence().none { it == "#EXT-X-ENDLIST" }) return@read null
+                val variants = if (isMaster) hlsVideoVariants(text, resolved.toString()).mapKeys { it.key.toUri() } else emptyMap()
+                val filtered = if (isMaster || !filterAds) null else runCatching { filterSmartHlsAds(text, resolved.toString()) }.getOrNull()
+                val finalText = filtered?.playlist ?: text
+                CachedHlsPlaylist(
+                    uri = resolved,
+                    bytes = filtered?.playlist?.toByteArray(Charsets.UTF_8) ?: original,
+                    isMaster = isMaster,
+                    videoVariants = variants,
+                    removed = filtered?.removed.orEmpty(),
+                    firstSegmentUri = if (isMaster) null else firstWholeSegment(finalText, resolved),
+                    expiresAt = SystemClock.elapsedRealtime() + hlsPrefetchDefaults.playlistTtlMs,
+                )
+            }?.also { put(uri, filterAds, it) }.also { deferred.complete(it) }
+        } catch (e: CancellationException) {
+            deferred.complete(null)
+            throw e
+        } catch (_: Throwable) {
+            deferred.complete(null)
+            null
+        } finally {
+            synchronized(this) { if (inFlight[key] === deferred) inFlight.remove(key) }
+        }
     }
 
     private suspend fun Call.read(parse: (Response) -> CachedHlsPlaylist?): CachedHlsPlaylist? =

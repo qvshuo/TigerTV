@@ -76,6 +76,7 @@ suspend fun DanmakuClient.autoMatch(
                 true
             }
             suspend fun canContinue(): Boolean = stateLock.withLock { budget > 0 && !blocked }
+            suspend fun isBlocked(): Boolean = stateLock.withLock { blocked }
             suspend fun recordError(error: Exception) {
                 val kind = classifyDanmakuError(error)
                 stateLock.withLock {
@@ -179,7 +180,7 @@ suspend fun DanmakuClient.autoMatch(
                     val rank = candidates[index].first
                     var downloads = 0
                     val trackTasks = mutableListOf<Deferred<Unit>>()
-                    while (downloads < 2 && canContinue() && candidates.getOrNull(index)?.first == rank) {
+                    while (downloads < 2 && !isBlocked() && candidates.getOrNull(index)?.first == rank) {
                         val cachedResolved = mutableListOf<EpisodeMatch?>()
                         val networkWave = mutableListOf<DanmakuTitle>()
                         while (cachedResolved.size + networkWave.size < 2 - downloads && candidates.getOrNull(index)?.first == rank) {

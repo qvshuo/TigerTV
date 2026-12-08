@@ -28,7 +28,23 @@ internal fun danmakuPreferenceKey(server: String, workId: String, site: String, 
 internal class DanmakuPreferences(context: Context) {
     private val store = context.applicationContext.getSharedPreferences("danmaku", Context.MODE_PRIVATE)
     private val autoMatchesLock = Any()
+    private val orderLock = Any()
     private var autoMatchesCache: LinkedHashMap<String, DanmakuChoice>? = null
+
+    private fun trackBoundedKey(orderKey: String, key: String, editor: SharedPreferences.Editor) {
+        synchronized(orderLock) {
+            val raw = store.getString(orderKey, null)
+            val list = if (raw == null) mutableListOf() else runCatching {
+                danmakuPrefsJson.decodeFromString<MutableList<String>>(raw)
+            }.getOrElse { mutableListOf() }
+            list.remove(key)
+            list.add(key)
+            while (list.size > productDefaults.maxDanmakuEntries) {
+                editor.remove(list.removeAt(0))
+            }
+            editor.putString(orderKey, danmakuPrefsJson.encodeToString(list))
+        }
+    }
 
     val hasDefaultServer: Boolean
         get() = DEFAULT_DANMAKU_SERVER.isNotEmpty()
@@ -83,20 +99,33 @@ internal class DanmakuPreferences(context: Context) {
 
         var enabled: Boolean
             get() = store.getBoolean(enabledKey, productDefaults.danmakuEnabled)
-            set(value) { store.edit { putBoolean(enabledKey, value) } }
+            set(value) {
+                val editor = store.edit()
+                editor.putBoolean(enabledKey, value)
+                owner.trackBoundedKey("enabled-order", enabledKey, editor)
+                editor.apply()
+            }
 
         private fun titleKey(server: String) = danmakuPreferenceKey(server, workId, sourceKey)
         private fun episodeKey(server: String) = danmakuPreferenceKey(server, workId, sourceKey, line, name, index)
 
         fun rememberTitle(server: String, id: Long) {
-            store.edit { putLong(titleKey(server), id) }
+            val key = titleKey(server)
+            val editor = store.edit()
+            editor.putLong(key, id)
+            owner.trackBoundedKey("manual-title-order", key, editor)
+            editor.apply()
         }
 
         fun preferredTitle(server: String): Long? =
             store.getLong(titleKey(server), -1).takeIf { it > 0 }
 
         fun rememberEpisode(server: String, choice: DanmakuChoice) {
-            store.edit { putString(episodeKey(server), danmakuPrefsJson.encodeToString(choice)) }
+            val key = episodeKey(server)
+            val editor = store.edit()
+            editor.putString(key, danmakuPrefsJson.encodeToString(choice))
+            owner.trackBoundedKey("manual-episode-order", key, editor)
+            editor.apply()
         }
 
         fun preferredEpisode(server: String): DanmakuChoice? {

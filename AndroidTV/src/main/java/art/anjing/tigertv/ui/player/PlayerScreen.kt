@@ -107,7 +107,7 @@ fun PlayerScreen(
     LaunchedEffect(danmakuState, danmakuState.enabled, configuredServer) {
         danmakuState.configure(configuredServer)
         if (danmakuState.enabled && !danmakuState.hasComments && !danmakuState.busy &&
-            configuredServer.isNotBlank() && workTitle.isNotBlank()) {
+            configuredServer.isNotBlank()) {
             danmakuState.search(workTitle)
         }
     }
@@ -229,8 +229,8 @@ fun PlayerScreen(
         }
     }
     val endAction by rememberUpdatedState({
-        if (session != null) {
-            val advance = playbackSettings.autoNext && !exiting && controls.seek == null
+        if (session != null && controls.seek == null) {
+            val advance = playbackSettings.autoNext && !exiting
             viewModel.playbackDidEnd(session, advance, danmakuState.enabled)
             if (!exiting && viewModel.playbackSession === session) showControls(PlayerFocusArea.Actions)
         }
@@ -386,7 +386,7 @@ fun PlayerScreen(
             }
         }, onRelease = { it.player = null }, modifier = Modifier.fillMaxSize())
 
-        key(url, session?.attempt) {
+        key(danmakuState) {
             if (!blocked) DanmakuPlayback(controller, danmakuState, workTitle, controls.danmakuPickerOpen,
                 onClose = {
                     if (controls.danmakuPickerOpen) {

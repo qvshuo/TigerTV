@@ -204,13 +204,13 @@ private fun endsWithBracket(text: String): Boolean =
     text.isNotEmpty() && text[text.lastIndex].let { it == ')' || it == '）' || it == '】' }
 
 fun workId(source: SearchResult): String {
-    val title = foldWidth(source.vodName).trim()
-    val withoutAlias = if (endsWithBracket(title)) taggedAlias.replace(title, "").trimEnd().ifBlank { title } else title
-    val rawYear = foldWidth(source.vodYear).trim()
+    val title = foldWidth(source.vodName).trim(::isIdentityWhitespace)
+    val withoutAlias = if (endsWithBracket(title)) taggedAlias.replace(title, "").trimEnd(::isIdentityWhitespace).ifBlank { title } else title
+    val rawYear = foldWidth(source.vodYear).trim(::isIdentityWhitespace)
     val year = yearWithUnit.matchEntire(rawYear)?.groupValues?.get(1).orEmpty()
     val tagged = if (endsWithBracket(withoutAlias)) taggedYear.find(withoutAlias) else null
     if (tagged != null && (year.isEmpty() || year == tagged.groupValues[1])) {
-        val main = withoutAlias.substring(0, tagged.range.first).trimEnd()
+        val main = withoutAlias.substring(0, tagged.range.first).trimEnd(::isIdentityWhitespace)
         if (main.isNotEmpty()) return workIdentity(main, tagged.groupValues[1], source.coverKey)
     }
     return workIdentity(withoutAlias, year, source.coverKey)

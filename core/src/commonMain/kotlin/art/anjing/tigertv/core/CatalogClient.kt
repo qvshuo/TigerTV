@@ -155,7 +155,8 @@ class CatalogClient internal constructor(
 
     private suspend fun resourceRow(site: SourceSite, vodId: Int): JsonObject? {
         check(vodId > 0) { "vod_id 必须大于 0" }
-        return list(site, mapOf("ac" to "detail", "ids" to vodId.toString())).firstOrNull { it.vodId() == vodId }
+        return list(site, mapOf("ac" to "detail", "ids" to vodId.toString()))
+            .firstOrNull { runCatching { it.vodId() }.getOrNull() == vodId }
     }
 
     private suspend fun fetch(site: SourceSite, vodId: Int): FetchResponse {

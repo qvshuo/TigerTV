@@ -295,7 +295,7 @@ class Media3Controller(context: Context) {
     }
 
     private fun shouldPreheatNextEpisode(): Boolean {
-        if (closed || ended) return false
+        if (closed || ended || !didStart || restoring || !player.isPlaying) return false
         val duration = player.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: return false
         val position = player.currentPosition.coerceAtLeast(0)
         val buffered = player.bufferedPosition.coerceAtLeast(0)

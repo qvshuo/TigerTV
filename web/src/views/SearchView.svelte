@@ -53,6 +53,7 @@
   <ul class="poster-grid">
     {#each results.slice(0, resultLimit) as work, index (work.id)}
       {@const display = cardMetadata(work)}
+      {@const meta = [display.year === '0' ? '' : display.year, `${work.sources.length} 个资源`, display.remarks].filter(Boolean).join(' · ')}
       <li>
         <button class="poster-card" id={'result-' + work.id} onclick={() => onOpen(work)}>
           <Poster
@@ -63,7 +64,7 @@
             onShown={url => onRememberPoster(work, url)}
           />
           <strong>{display.title || '未命名作品'}</strong>
-          <small>{display.year === '0' ? '' : display.year} {display.remarks}</small>
+          <small>{meta}</small>
         </button>
       </li>
     {/each}

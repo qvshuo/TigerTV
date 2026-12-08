@@ -1,6 +1,7 @@
 import { untrack } from 'svelte'
 import danmakuRules from '../../../shared/danmaku-selection.json' with { type: 'json' }
 import productDefaults from '../../../shared/product-defaults.json' with { type: 'json' }
+import { sourceKey } from '../api.ts'
 import { getDanmakuChoice, getSavedDanmakuEnabled, saveAutoDanmakuChoice, saveDanmakuChoice, saveDanmakuEnabled, type Selection } from '../storage.ts'
 import { classifyDanmakuError, DanmakuClient, danmakuErrorMessage, danmakuLoading, type DanmakuEpisode, type Title, type Track } from './client.ts'
 import { matchingEpisode, season } from './matching.ts'
@@ -42,7 +43,7 @@ export function danmakuSession(
     setDanmakuStatus(message, true)
   }
 
-  const title = $derived(selection.source.title || selection.work.display.title)
+  const title = $derived((selection.source.title || selection.work.display.title).trim())
   $effect(() => {
     const session = selection
     const showDanmaku = getSavedDanmakuEnabled(session) ?? inheritedEnabled() ?? productDefaults.danmakuEnabled
@@ -207,9 +208,9 @@ export function danmakuSession(
     const address = server
     const from = selection
     const previous = prefetchState?.from
-    const canKeep = previous && previous.work.id === from.work.id && previous.source === from.source &&
+    const canKeep = previous && previous.work.id === from.work.id && sourceKey(previous.source) === sourceKey(from.source) &&
       previous.line === from.line && (previous.index === from.index || previous.index + 1 === from.index)
-    if (prefetchState && (!enabled || prefetchState.server !== address || !canKeep)) {
+    if (prefetchState && (!enabled || !nextName || prefetchState.server !== address || !canKeep)) {
       prefetchState.controller.abort()
       prefetchState = undefined
     }

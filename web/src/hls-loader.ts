@@ -3,7 +3,7 @@ import productDefaults from '../../shared/product-defaults.json' with { type: 'j
 import { filterPlaylist, type Interval } from './hls.ts'
 import {
   getCachedPlaylist, hlsVideoVariants, joinPlaylistPrefetch,
-  playlistCache, playlistCacheKey, prefetchTimeoutMs, type PrefetchedPlaylist,
+  playlistCacheKey, prefetchTimeoutMs, trimPlaylistStart, type PrefetchedPlaylist,
 } from './hls-prefetch-playlist.ts'
 
 export function rateAwareAbr(playbackRate: number) {
@@ -17,10 +17,12 @@ export function rateAwareAbr(playbackRate: number) {
 export function playlistLoader(publish: (intervals: Interval[]) => void, filterAds = productDefaults.filterAds) {
   let variants = new Map<string, boolean>()
   const timelines = new Map<string, Interval[]>()
+  const aliases = new Map<string, string>()
   let activeVariant: string | undefined
   function newManifest(next: Map<string, boolean>, intervals: Interval[]) {
     variants = next
     timelines.clear()
+    aliases.clear()
     activeVariant = undefined
     publish(intervals)
   }
@@ -42,14 +44,20 @@ export function playlistLoader(publish: (intervals: Interval[]) => void, filterA
     load(context: PlaylistLoaderContext, config: LoaderConfiguration, callbacks: LoaderCallbacks<PlaylistLoaderContext>) {
       const type = context.type
       this.manifest?.abort()
-      if (type !== 'manifest') return this.loadUncached(context, config, callbacks)
+      const canonical = aliases.get(context.url) ?? context.url
+      const canUseCache = type === 'manifest' || (type === 'level' && variants.get(canonical) === true)
+      if (!canUseCache) return this.loadUncached(context, config, callbacks)
       const { signal } = this.manifest = new AbortController()
       const key = playlistCacheKey(context.url, filterAds)
       const deliver = (cached?: PrefetchedPlaylist) => {
         if (signal.aborted) return
         if (!cached) return this.loadUncached(context, config, callbacks)
-        if (playlistCache.get(key) === cached) playlistCache.delete(key)
-        newManifest(cached.variants ?? new Map(), cached.removed)
+        if (type === 'manifest') newManifest(cached.variants ?? new Map(), cached.removed)
+        else {
+          timelines.set(canonical, cached.removed)
+          activeVariant ??= canonical
+          if (activeVariant === canonical) publish(cached.removed)
+        }
         const now = performance.now()
         this.stats.loading.start = this.stats.loading.first = this.stats.loading.end = now
         this.stats.loaded = this.stats.total = cached.text.length
@@ -57,7 +65,6 @@ export function playlistLoader(publish: (intervals: Interval[]) => void, filterA
       }
       const hit = getCachedPlaylist(context.url, filterAds)
       if (hit) {
-        playlistCache.delete(key)
         queueMicrotask(() => deliver(hit))
         return
       }
@@ -78,18 +85,20 @@ export function playlistLoader(publish: (intervals: Interval[]) => void, filterA
         ...callbacks,
         onSuccess(response, stats, ctx, networkDetails) {
           const raw = response.data
-          const playlist = typeof raw === 'string' && raw.length <= productDefaults.maxResponseBytes ? raw : undefined
+          const playlist = typeof raw === 'string' && raw.length <= productDefaults.maxResponseBytes ? trimPlaylistStart(raw) : undefined
           const url = response.url || ctx.url
-          const variant = type === 'level' ? variants.get(ctx.url) : undefined
+          if (url !== ctx.url) aliases.set(url, ctx.url)
+          const canonical = aliases.get(ctx.url) ?? ctx.url
+          const variant = type === 'level' ? variants.get(canonical) : undefined
           if (type === 'manifest' || variant !== undefined) {
             const filtered = filterAds && playlist && variant !== false ? filterPlaylist(playlist, url) : undefined
             const intervals = filtered?.removed ?? []
             if (variant !== undefined) {
-              timelines.set(ctx.url, intervals)
-              activeVariant ??= ctx.url
+              timelines.set(canonical, intervals)
+              activeVariant ??= canonical
             }
             if (type === 'manifest') newManifest(playlist ? hlsVideoVariants(playlist, url) : new Map(), intervals)
-            else if (activeVariant === ctx.url) publish(intervals)
+            else if (activeVariant === canonical) publish(intervals)
             if (filtered) response = { ...response, data: filtered.text }
           }
           callbacks.onSuccess(response, stats, ctx, networkDetails)
@@ -98,9 +107,10 @@ export function playlistLoader(publish: (intervals: Interval[]) => void, filterA
     }
   }
   function selectVideoVariant(url: string) {
-    if (!variants.has(url)) return
-    activeVariant = url
-    publish(timelines.get(url) ?? [])
+    const canonical = aliases.get(url) ?? url
+    if (!variants.has(canonical)) return
+    activeVariant = canonical
+    publish(timelines.get(canonical) ?? [])
   }
   function bind(engine: Hls) {
     const switched = (_: typeof Hls.Events.LEVEL_SWITCHED, { level }: { level: number }) => {

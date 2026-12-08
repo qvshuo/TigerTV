@@ -85,7 +85,7 @@ async function trackKey(url: string): Promise<string> {
   return hashText(url)
 }
 
-type StoredTrack = { key: string; storedAt: number; track: Track }
+type StoredTrack = { key: string; storedAt: number; createdAt?: number; track: Track }
 
 export async function readStoredTrack(url: string): Promise<Track | undefined> {
   try {
@@ -100,9 +100,15 @@ export async function readStoredTrack(url: string): Promise<Track | undefined> {
       tx.onabort = () => resolve(undefined)
     }), undefined, 'read')
     if (!row) return undefined
-    const age = Date.now() - row.storedAt
+    const createdAt = row.createdAt ?? row.storedAt
+    const now = Date.now()
+    const age = now - createdAt
     if (age < 0 || age >= trackTtlMs) return undefined
     trackCache.set(url, row.track)
+    try {
+      const tx = db.transaction(storeName, 'readwrite')
+      tx.objectStore(storeName).put({ ...row, createdAt, storedAt: now } satisfies StoredTrack)
+    } catch { }
     return row.track
   } catch (error) {
     console.warn('[danmaku:cache]', 'read', error instanceof Error ? error.name : 'error')
@@ -116,10 +122,11 @@ export async function writeStoredTrack(url: string, track: Track): Promise<void>
     const db = await openDb()
     if (!db) return
     const key = await trackKey(url)
+    const now = Date.now()
     await withIdbTimeout(new Promise<void>(resolve => {
       const tx = db.transaction(storeName, 'readwrite')
       const store = tx.objectStore(storeName)
-      store.put({ key, storedAt: Date.now(), track } satisfies StoredTrack)
+      store.put({ key, storedAt: now, createdAt: now, track } satisfies StoredTrack)
       const countReq = store.count()
       countReq.onsuccess = () => {
         let excess = countReq.result - diskCacheEntries

@@ -5,7 +5,7 @@
   import type { TigerVideoPlayer, TigerVideoSkin } from './player-skin.ts'
   import '@videojs/html/i18n'
   import '@videojs/html/i18n/locales/zh-CN/register'
-  import { displaySourceName, type Episode } from './api.ts'
+  import { displaySourceName, webUrl, type Episode } from './api.ts'
   import type { PlaybackOptions, Selection, Settings } from './storage.ts'
   import { drawComments } from './danmaku/canvas.ts'
   import { danmakuSession } from './danmaku/session.svelte.ts'
@@ -39,6 +39,7 @@
   let buffering = true
   let danmakuFontSize = 0
   let activeAttempt: ReturnType<typeof startPlaybackController> | undefined
+  let nextPreheat: { url: string; filterAds: boolean; controller: AbortController } | undefined
   let wakeDanmaku: (reset?: boolean) => void = () => {}
   let fullscreenExitedAt = -Infinity
 
@@ -58,6 +59,10 @@
   $effect(() => {
     if (playbackNotice === 'failed') retryButton?.focus({ preventScroll: true })
   })
+  $effect(() => {
+    if (!settings.autoNext) cancelNextPreheat()
+  })
+  $effect(() => () => cancelNextPreheat())
 
   function fullscreenChanged() {
     if (!document.fullscreenElement) fullscreenExitedAt = performance.now()
@@ -68,7 +73,7 @@
     else media.pause()
   }
   function seek(time: number) {
-    if (media && duration > 0) media.currentTime = Math.max(0, Math.min(Math.max(0, duration - 0.1), time))
+    if (media && duration > 0) media.currentTime = Math.max(0, Math.min(Math.max(0, duration - 1), time))
   }
   function changeVolume(value: number, mute = value === 0) {
     if (!media) return
@@ -77,10 +82,31 @@
     volume = media.volume
     muted = media.muted
   }
+  function cancelNextPreheat() {
+    if (!nextPreheat) return
+    nextPreheat.controller.abort()
+    nextPreheat = undefined
+    void import('./hls-prefetch.ts').then(mod => mod.clearWarmedSegment()).catch(() => {})
+  }
+  function preheatNext(nextUrl: string) {
+    if (nextPreheat && nextPreheat.url === nextUrl && nextPreheat.filterAds === settings.filterAds && !nextPreheat.controller.signal.aborted) {
+      return
+    }
+    cancelNextPreheat()
+    const controller = new AbortController()
+    nextPreheat = { url: nextUrl, filterAds: settings.filterAds, controller }
+    void Promise.all([import('./hls-prefetch-playlist.ts'), import('./hls-prefetch.ts')]).then(([playlistMod, fragMod]) => {
+      if (controller.signal.aborted) return
+      return playlistMod.prefetchPlaylist(nextUrl, settings.filterAds, controller.signal).then(entry => {
+        if (!controller.signal.aborted && entry?.firstSegmentUrl) fragMod.warmSegment(entry.firstSegmentUrl, controller.signal)
+      })
+    }).catch(() => {})
+  }
   function exit(action: () => void) {
     if (player?.store?.isFullscreen && !document.fullscreenElement) {
       void player.store.exitFullscreen().catch(() => {})
     }
+    cancelNextPreheat()
     closeAttempt()
     action()
   }
@@ -138,6 +164,10 @@
     const overlay = danmakuLayer
     const priorOptions = inherited
     if (!mount || !overlay) return
+    const activeUrl = webUrl(ep.url)
+    if (nextPreheat && (nextPreheat.url !== activeUrl || nextPreheat.filterAds !== settings.filterAds)) {
+      cancelNextPreheat()
+    }
     playbackNotice = undefined
     const controller = startPlaybackController({
       mount,
@@ -162,6 +192,8 @@
         if (selection === session && restart === requested) playbackNotice = blocked ? 'autoplay-blocked' : undefined
       },
       onReplay: () => restartPlayback(0),
+      onPreheatNext: preheatNext,
+      onCancelNextPreheat: cancelNextPreheat,
       onSelectEpisode,
     })
     activeAttempt = controller
@@ -297,7 +329,7 @@
     {/if}
     {#if danmaku.episodes.length}
       <ChoicePicker label="剧集" value={danmaku.manualEpisode}
-        items={danmaku.episodes.map(item => ({ id: item.id, label: item.title || item.number || '未命名剧集' }))}
+        items={danmaku.episodes.map(item => ({ id: item.id, label: item.title.trim() || (item.number.trim() ? `第 ${item.number.trim()} 集` : '未命名剧集') }))}
         onSelect={danmaku.chooseEpisode} />
     {/if}
     <p class="muted picker-status" role="status">{danmaku.manualStatus}</p>

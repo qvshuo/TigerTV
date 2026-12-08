@@ -90,20 +90,20 @@ class DanmakuServiceError extends Error {
 function classifyDanmakuUpstream(error: unknown) {
   if (error instanceof HttpStatusError) {
     if (error.status === 401 || error.status === 403 || error.status === 429) {
-      return { status: error.status, kind: 'restricted', message: 'Danmaku upstream restricted', reason: `HTTP ${error.status}` }
+      return { status: error.status, kind: 'restricted', message: 'Danmaku upstream restricted', reason: `HTTP ${error.status}`, retryable: false }
     }
     if (error.status === 408 || error.status === 504) {
-      return { status: 504, kind: 'timeout', message: 'Danmaku upstream timeout', reason: `HTTP ${error.status}` }
+      return { status: 504, kind: 'timeout', message: 'Danmaku upstream timeout', reason: `HTTP ${error.status}`, retryable: true }
     }
-    return { status: 502, kind: 'service', message: 'Danmaku upstream error', reason: `HTTP ${error.status}` }
+    return { status: 502, kind: 'service', message: 'Danmaku upstream error', reason: `HTTP ${error.status}`, retryable: error.status >= 500 }
   }
   if (error instanceof DOMException && (error.name === 'TimeoutError' || error.name === 'AbortError')) {
-    return { status: 504, kind: 'timeout', message: 'Danmaku upstream timeout', reason: error.name }
+    return { status: 504, kind: 'timeout', message: 'Danmaku upstream timeout', reason: error.name, retryable: true }
   }
   if (error instanceof SyntaxError || (error instanceof Error && (error.name === 'DanmakuServiceError' || error.message === '响应过大' || error.message === '响应为空'))) {
-    return { status: 502, kind: 'service', message: 'Danmaku upstream error', reason: error instanceof Error ? error.name : 'SyntaxError' }
+    return { status: 502, kind: 'service', message: 'Danmaku upstream error', reason: error instanceof Error ? error.name : 'SyntaxError', retryable: false }
   }
-  return { status: 502, kind: 'unreachable', message: 'Upstream metadata unavailable', reason: error instanceof Error ? error.name : 'Error' }
+  return { status: 502, kind: 'unreachable', message: 'Upstream metadata unavailable', reason: error instanceof Error ? error.name : 'Error', retryable: true }
 }
 
 type DanmakuCacheEntry = {
@@ -183,7 +183,7 @@ export function createMetadata(sites: Map<string, Site>, origin = '', requestUps
       headers.set('Vary', 'Origin')
       if (request.headers.get('Origin') === origin) {
         headers.set('Access-Control-Allow-Origin', origin)
-        headers.set('Access-Control-Expose-Headers', 'X-TigerTV-Error')
+        headers.set('Access-Control-Expose-Headers', 'X-TigerTV-Error, X-TigerTV-Retryable')
       }
     }
     const json = (value: unknown, status = 200) => Response.json(value, { status, headers })
@@ -217,12 +217,12 @@ export function createMetadata(sites: Map<string, Site>, origin = '', requestUps
         target = new URL(danmakuBase + '/api/v2/search/anime')
         target.searchParams.set('keyword', keyword)
         upstreamTimeout = danmakuSelection.searchTimeoutMs
-        danmakuTtl = 600_000
+        danmakuTtl = danmakuSelection.directoryTtlMs
       } else if (bangumi) {
         if (inbound.search) return fail(400, 'Invalid danmaku request')
         target = new URL(`${danmakuBase}/api/v2/bangumi/${bangumi[1]}`)
         upstreamTimeout = danmakuSelection.episodesTimeoutMs
-        danmakuTtl = 1_800_000
+        danmakuTtl = danmakuSelection.directoryTtlMs
       } else if (comment) {
         if (badQuery(inbound.search) || duplicateParam(params) || params.size !== 2 ||
           params.get('format') !== 'json' || params.get('duration') !== 'true') {
@@ -230,12 +230,14 @@ export function createMetadata(sites: Map<string, Site>, origin = '', requestUps
         }
         target = new URL(`${danmakuBase}/api/v2/comment/${comment[1]}?format=json&duration=true`)
         upstreamTimeout = danmakuSelection.manualTrackTimeoutMs
-        danmakuTtl = 21_600_000
+        danmakuTtl = danmakuSelection.trackTtlMs
         danmakuTrack = true
       } else return fail(404, 'Unknown metadata route')
 
       const cacheKey = target.href
-      const cached = danmakuCache.get(cacheKey)
+      const bypassCache = danmakuRoute === 'api/v2/search/anime' &&
+        request.headers.get('Cache-Control')?.includes('no-cache') === true
+      const cached = bypassCache ? undefined : danmakuCache.get(cacheKey)
       if (cached) {
         danmakuCache.delete(cacheKey)
         if (cached.expiresAt > Date.now()) {
@@ -246,13 +248,13 @@ export function createMetadata(sites: Map<string, Site>, origin = '', requestUps
       }
 
       if (request.signal.aborted) return fail(502, 'Upstream metadata unavailable')
-      let flight = danmakuFlights.join(cacheKey, request.signal)
+      let flight = bypassCache ? undefined : danmakuFlights.join(cacheKey, request.signal)
       if (!flight) {
         if (pending >= upstreamLimit) return fail(503, 'Metadata busy')
         const ttl = danmakuTtl
         const isTrack = danmakuTrack
         const requestTimeout = timeout ?? upstreamTimeout
-        flight = danmakuFlights.dedupe(cacheKey, request.signal, async sharedSignal => {
+        const work = async (sharedSignal: AbortSignal) => {
           pending++
           try {
             const response = await requestUpstream(target, {
@@ -265,7 +267,13 @@ export function createMetadata(sites: Map<string, Site>, origin = '', requestUps
             const record = parsed as Record<string, unknown>
             const eligible = isTrack
               ? Array.isArray(record.comments) && record.comments.length > 0
-              : record.success === true
+              : record.success === true && (
+                danmakuRoute === 'api/v2/search/anime'
+                  ? Array.isArray(record.animes) && record.animes.length > 0
+                  : Boolean(record.bangumi && typeof record.bangumi === 'object' && !Array.isArray(record.bangumi) &&
+                    Array.isArray((record.bangumi as Record<string, unknown>).episodes) &&
+                    ((record.bangumi as Record<string, unknown>).episodes as unknown[]).length > 0)
+              )
             if (eligible) {
               cacheDanmaku(cacheKey, { raw, expiresAt: Date.now() + ttl, size: raw.byteLength })
             }
@@ -273,7 +281,10 @@ export function createMetadata(sites: Map<string, Site>, origin = '', requestUps
           } finally {
             pending--
           }
-        })
+        }
+        flight = bypassCache
+          ? work(request.signal)
+          : danmakuFlights.dedupe(cacheKey, request.signal, work)
       }
       try {
         const raw = await flight
@@ -284,6 +295,7 @@ export function createMetadata(sites: Map<string, Site>, origin = '', requestUps
         const classified = classifyDanmakuUpstream(error)
         console.warn('[metadata:danmaku]', danmakuRoute, classified.reason)
         headers.set('X-TigerTV-Error', classified.kind)
+        if (classified.retryable) headers.set('X-TigerTV-Retryable', '1')
         return fail(classified.status, classified.message)
       }
     } else if (poster) {
@@ -382,16 +394,19 @@ export function createMetadata(sites: Map<string, Site>, origin = '', requestUps
           throw new Error('Invalid catalog list')
         }
         const list = rows.map(row => pick(object(row), fields!))
-        return json({ code: data.code, pagecount: data.pagecount, list })
+        return json(operation === 'search' ? { code: data.code, pagecount: data.pagecount, list } : { code: data.code, list })
       }
       const { subject_collection_items: rows, total } = object(JSON.parse(text))
       if (!Array.isArray(rows)) throw new Error('Invalid recommendation response')
-      const body = JSON.stringify({ total, subject_collection_items: rows.slice(0, hotLimit).map(value => {
+      const projected = rows.slice(0, hotLimit).map(value => {
         const row = object(value)
         return { id: row.id, title: row.title, year: row.year, pic: { large: object(row.pic).large }, rating: { value: object(row.rating).value } }
-      }) })
-      hotCache.set(target.href, { body, expiresAt: Date.now() + hotCacheTtlMs })
-      if (hotCache.size > 32) hotCache.delete(hotCache.keys().next().value!)
+      })
+      const body = JSON.stringify({ total, subject_collection_items: projected })
+      if (projected.length) {
+        hotCache.set(target.href, { body, expiresAt: Date.now() + hotCacheTtlMs })
+        if (hotCache.size > 32) hotCache.delete(hotCache.keys().next().value!)
+      }
       headers.set('Content-Type', 'application/json; charset=utf-8')
       return new Response(body, { headers })
     } catch {

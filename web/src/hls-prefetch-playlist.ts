@@ -12,6 +12,8 @@ export type PrefetchedPlaylist = {
   firstSegmentUrl?: string
 }
 
+export const trimPlaylistStart = (raw: string) => raw.replace(/^[\uFEFF \t\r\n]+/, '')
+
 export const prefetchTimeoutMs = heuristics.prefetchTimeoutMs
 export const playlistCache = new LruCache<PrefetchedPlaylist>(heuristics.playlistCacheEntries, heuristics.playlistTtlMs)
 
@@ -44,7 +46,8 @@ function firstWholeSegment(text: string, base: string): string | undefined {
 }
 
 export function cachedRemovedIntervals(url: string, filterAds: boolean): Interval[] | undefined {
-  return getCachedPlaylist(url, filterAds)?.removed
+  const entry = getCachedPlaylist(url, filterAds)
+  return entry && !entry.variants ? entry.removed : undefined
 }
 
 function attributes(line: string) {
@@ -54,7 +57,7 @@ function attributes(line: string) {
 const audioCodecs = new Set(heuristics.audioCodecs)
 
 export function hlsVideoVariants(text: string, base: string) {
-  const lines = text.split(/\r?\n/).filter(Boolean)
+  const lines = trimPlaylistStart(text).split(/\r?\n/).filter(Boolean)
   const variants = new Map<string, boolean>()
   if (lines[0] !== '#EXTM3U' || lines.some(line => /^#(?:EXTINF:|EXT-X-(?:DEFINE|SESSION-KEY):)/.test(line))) return variants
   const resolve = (uri: string | undefined) => {
@@ -91,7 +94,7 @@ export async function prefetchPlaylist(url: string, filterAds: boolean, signal: 
         priority: 'low',
         signal: AbortSignal.any([shared, AbortSignal.timeout(prefetchTimeoutMs)]),
       })
-      const raw = await readText(response)
+      const raw = trimPlaylistStart(await readText(response))
       shared.throwIfAborted()
       const resolvedUrl = response.url || url
       if (!raw.startsWith('#EXTM3U')) return

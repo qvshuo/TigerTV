@@ -21,7 +21,7 @@ function attributes(text: string) {
 }
 
 function vod(text: string) {
-  const lines = text.split(/\r?\n/).filter(Boolean)
+  const lines = text.replace(/^[\uFEFF \t\r\n]+/, '').split(/\r?\n/).filter(Boolean)
   if (lines[0] !== '#EXTM3U' || lines.at(-1) !== '#EXT-X-ENDLIST') return
   const end = lines.indexOf('#EXT-X-ENDLIST')
   // Some responses append a partial URI and an exact copy of the final discontinuity and segment.
@@ -155,7 +155,7 @@ function smartAdIndices(segments: Segment[], playlistUrl: string) {
     const seenDurations = new Set<number>()
     const innerOffsets = strategy.innerDiscontinuityOffsets
     const boundaryStep = innerOffsets?.length ? 2 : 1
-    const grouped = strategy.repeated || boundaryStep > 1 ? new Map<string, [number, number][]>() : undefined
+    const grouped = strategy.repeated ? new Map<string, [number, number][]>() : undefined
     const runs: [number, number][] = []
     for (let index = 0; index + boundaryStep < spliceBoundaries.length; index++) {
       const start = spliceBoundaries[index]

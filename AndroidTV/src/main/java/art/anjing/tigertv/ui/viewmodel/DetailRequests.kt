@@ -20,7 +20,7 @@ internal class DetailRequests(
 ) {
     private sealed interface Entry {
         class Loading(val result: Deferred<Result<FetchResponse>>) : Entry
-        class Ready(val at: TimeMark, val detail: FetchResponse) : Entry
+        class Ready(val at: TimeMark, var usedAt: TimeMark, val detail: FetchResponse) : Entry
         data object Failed : Entry
     }
 
@@ -28,7 +28,9 @@ internal class DetailRequests(
 
     fun cachedDetail(source: SearchResult): FetchResponse? {
         val entry = entries[source.resourceId] as? Entry.Ready ?: return null
-        return entry.detail.takeIf { entry.at.elapsedNow() < productDefaults.detailCacheTtlMs.milliseconds }
+        if (entry.at.elapsedNow() >= productDefaults.detailCacheTtlMs.milliseconds) return null
+        entry.usedAt = TimeSource.Monotonic.markNow()
+        return entry.detail
     }
 
     fun isDetailLoading(source: SearchResult): Boolean = entries[source.resourceId] is Entry.Loading
@@ -63,10 +65,11 @@ internal class DetailRequests(
                 }
                 while (entries.values.count { it is Entry.Ready } >= productDefaults.detailCacheMaxEntries) {
                     entries.entries.filter { it.value is Entry.Ready }
-                        .maxByOrNull { (it.value as Entry.Ready).at.elapsedNow() }
+                        .maxByOrNull { (it.value as Entry.Ready).usedAt.elapsedNow() }
                         ?.let { entries.remove(it.key) } ?: break
                 }
-                entries[key] = Entry.Ready(TimeSource.Monotonic.markNow(), detail)
+                val now = TimeSource.Monotonic.markNow()
+                entries[key] = Entry.Ready(now, now, detail)
             } else {
                 entries[key] = Entry.Failed
             }
@@ -86,6 +89,14 @@ internal class DetailRequests(
         pending.forEach { (key, value) ->
             entries.remove(key)
             (value as Entry.Loading).result.cancel()
+        }
+    }
+
+    fun clearFailedAndPending() {
+        val toRemove = entries.entries.filter { it.value is Entry.Loading || it.value is Entry.Failed }
+        toRemove.forEach { (key, value) ->
+            entries.remove(key)
+            (value as? Entry.Loading)?.result?.cancel()
         }
     }
 

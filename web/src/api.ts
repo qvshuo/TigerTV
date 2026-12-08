@@ -33,13 +33,14 @@ export function webUrl(value: string): string {
   return ''
 }
 
-export async function getJson(url: string, signal?: AbortSignal, timeout = 10_000, parse: (text: string) => unknown = parseJson, priority?: RequestPriority): Promise<unknown> {
+export async function getJson(url: string, signal?: AbortSignal, timeout = 10_000, parse: (text: string) => unknown = parseJson, priority?: RequestPriority, headers?: HeadersInit): Promise<unknown> {
   const allowed = webUrl(url)
   if (!allowed) throw new Error('来源需要 HTTPS')
   const deadline = AbortSignal.timeout(timeout)
   const response = await fetch(allowed, {
     signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
     credentials: 'omit',
+    headers,
     priority,
     referrerPolicy: 'no-referrer',
   })
@@ -85,13 +86,28 @@ export function parseConfig(raw: unknown): GatewaySite[] {
 export type GatewayConfig = { sites: GatewaySite[]; defaultDanmaku: boolean }
 
 let config: Promise<GatewayConfig> | undefined
+let lastConfig: GatewayConfig | undefined
 let configExpires = 0
 export function gatewayConfig(): Promise<GatewayConfig> {
   if (config && Date.now() >= configExpires) config = undefined
-  if (!config) configExpires = Date.now() + 24 * 3600_000
-  return config ??= getJson(gatewayUrl('config'), undefined, networkTimeouts.configRequestMs, JSON.parse)
-    .then(raw => ({ sites: parseConfig(raw), defaultDanmaku: object(raw).defaultDanmaku === true }))
-    .catch(error => { config = undefined; throw error })
+  if (config) return config
+  const loading = getJson(gatewayUrl('config'), undefined, networkTimeouts.configRequestMs, JSON.parse)
+    .then(raw => {
+      const parsed = { sites: parseConfig(raw), defaultDanmaku: object(raw).defaultDanmaku === true }
+      lastConfig = parsed
+      configExpires = Date.now() + 24 * 3600_000
+      return parsed
+    })
+    .catch(error => {
+      if (lastConfig) {
+        configExpires = Date.now() + 60_000
+        return lastConfig
+      }
+      if (config === loading) config = undefined
+      throw error
+    })
+  config = loading
+  return loading
 }
 
 export function catalogSites(): Promise<GatewaySite[]> {
@@ -131,11 +147,15 @@ export function workId(source: Source) {
   }
   return workIdentity(primary, year, source)
 }
-function vodPage(value: unknown) {
+function vodList(value: unknown) {
   const page = object(value)
   if (integer(page.code) !== 1) throw new Error('来源返回搜索错误')
   if (page.list != null && !Array.isArray(page.list)) throw new Error('来源返回无效列表')
-  return { rows: (page.list ?? []) as unknown[], pages: 'pagecount' in page ? integer(page.pagecount) : 1 }
+  return { page, rows: (page.list ?? []) as unknown[] }
+}
+function vodPage(value: unknown) {
+  const { page, rows } = vodList(value)
+  return { rows, pages: 'pagecount' in page ? Math.max(1, integer(page.pagecount)) : 1 }
 }
 
 const searchCache = new Map<string, { expires: number; works: Work[]; siteCount: number; sourceCount: number }>()
@@ -202,9 +222,9 @@ export async function search(query: string, signal: AbortSignal, publish: (works
         const url = gatewayUrl(`search/${encodeURIComponent(site.gateway)}`, { q: query, page: String(page) })
         const { rows, pages } = vodPage(await getJson(url, budget, networkTimeouts.catalogRequestMs))
         signal.throwIfAborted()
+        const batch = rows.map(row => sourceFrom(site, row))
         const inserts = new Map<string, { sources: Source[]; index: number }>()
-        for (const row of rows) {
-          const source = sourceFrom(site, row)
+        for (const source of batch) {
           if (resourceIds.has(source.id)) continue
           resourceIds.add(source.id)
           sourceCount++
@@ -271,8 +291,10 @@ export async function getDetail(source: Source, signal: AbortSignal): Promise<De
   const site = (await catalogSites()).find(item => item.gateway === source.site.gateway)
   if (!site) throw new Error('来源未启用')
   const url = gatewayUrl(`detail/${encodeURIComponent(site.gateway)}`, { id: String(source.id) })
-  const { rows } = vodPage(await getJson(url, signal, networkTimeouts.catalogRequestMs))
-  const value = rows.find(row => integer(object(row).vod_id) === source.id)
+  const { rows } = vodList(await getJson(url, signal, networkTimeouts.catalogRequestMs))
+  const value = rows.find(row => {
+    try { return integer(object(row).vod_id) === source.id } catch { return false }
+  })
   if (!value) throw new Error('来源未返回指定作品')
   const row = object(value)
   const overview = scalar(row.vod_content).replace(/<br\s*\/?\s*>|<\/p>/gi, '\n').replace(/<[^>]*>/g, '')
@@ -323,11 +345,14 @@ export async function hot(category: string, signal: AbortSignal, onUpdate?: (ite
     const previousSize = items.size
     for (const value of page) {
       const entry = object(value)
-      const id = scalar(entry.id)
-      const title = scalar(entry.title)
-      if (id && title && !items.has(id)) items.set(id, {
-        id, title, year: scalar(entry.year), poster: webUrl(scalar(object(entry.pic).large)),
-        rating: Number(object(entry.rating).value) || 0,
+      const id = scalar(entry.id).trim()
+      const title = scalar(entry.title).trim()
+      if (!id || !title || items.has(id)) continue
+      const rawRating = Number(object(entry.rating).value)
+      const rating = Number.isFinite(rawRating) && rawRating > 0 && rawRating <= 10 ? rawRating : 0
+      items.set(id, {
+        id, title, year: scalar(entry.year).trim(), poster: webUrl(scalar(object(entry.pic).large).trim()),
+        rating,
       })
     }
     start += page.length
@@ -336,8 +361,7 @@ export async function hot(category: string, signal: AbortSignal, onUpdate?: (ite
   }
   signal.throwIfAborted()
   const complete = [...items.values()]
-  if (complete.length) {
-    try { localStorage.setItem(`tigertv:hot:all:${category}`, JSON.stringify({ at: Date.now(), items: complete })) } catch { }
-  }
+  if (!complete.length) throw new Error('热门剧集为空')
+  try { localStorage.setItem(`tigertv:hot:all:${category}`, JSON.stringify({ at: Date.now(), items: complete })) } catch { }
   return complete
 }

@@ -53,6 +53,8 @@ button:not(:disabled), select, input[type="checkbox"], input[type="range"] { cur
 button:disabled { cursor: default; opacity: .5; }
 :where(a, button, input, select, textarea, summary):focus-visible { outline: 1.5px solid var(--focus-ring); outline-offset: 2px; }
 [tabindex="-1"]:focus, [tabindex="-1"]:focus-visible { outline: none; }
+:where(input:not([type="checkbox"], [type="range"])):focus,
+:where(input:not([type="checkbox"], [type="range"]), select):focus-visible { outline: none; }
 h1, h2, p, ul { margin: 0; }
 h1 { font-size: clamp(1.5rem, 3vw, 2.3rem); line-height: 1.2; font-weight: var(--heading-weight); }
 h2, .search-results-title { font-size: clamp(1.0625rem, 2vw, 1.25rem); line-height: 1.35; font-weight: var(--heading-weight); }
@@ -86,9 +88,14 @@ h2, .search-results-title { font-size: clamp(1.0625rem, 2vw, 1.25rem); line-heig
 .history-clear { min-height: var(--compact-control-height); padding-inline: .55rem; border-radius: var(--radius-control); color: var(--muted); font-size: var(--control-font); transition: color 120ms, opacity 120ms; }
 .history-clear:not(:disabled):active { opacity: .7; }
 .search-history { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: .2rem; list-style: none; }
-.search-history button {
-  width: 100%; min-height: var(--compact-control-height); padding: .35rem .55rem; border-radius: var(--radius-control);
+.search-history li { display: flex; align-items: center; gap: var(--space-1); }
+.history-item {
+  flex: 1; min-width: 0; min-height: var(--compact-control-height); padding: .35rem .55rem; border-radius: var(--radius-control);
   text-align: start; font-size: var(--control-font); overflow-wrap: anywhere; transition: background-color 120ms;
+}
+.history-remove {
+  flex: none; display: inline-grid; place-items: center; inline-size: var(--compact-control-height); block-size: var(--compact-control-height);
+  border-radius: var(--radius-control); color: var(--muted); transition: background-color 120ms, color 120ms;
 }
 .search-history button:focus-visible { outline-offset: -2px; }
 .source-grid {
@@ -111,7 +118,7 @@ input:not([type="checkbox"], [type="range"]), select {
   min-height: var(--control-height); border: 1px solid var(--control-line); border-radius: var(--radius-control); padding: var(--space-2) var(--space-3);
   background: var(--surface); font-size: var(--control-font);
 }
-input:not([type="checkbox"], [type="range"]):focus, select:focus { border-color: var(--focus-ring); }
+input:not([type="checkbox"], [type="range"]):focus, select:focus-visible { border-color: var(--focus-ring); }
 input::placeholder { color: #a9a9a9; }
 .primary, .quiet, .choice {
   min-height: var(--control-height); display: inline-flex; align-items: center; justify-content: center;
@@ -131,7 +138,7 @@ input::placeholder { color: #a9a9a9; }
 :is(.poster-card, .recent-card):active .poster { opacity: .8; }
 @media (hover: hover) and (pointer: fine) {
   .primary:hover:not(:disabled, :active) { background: #dcdce2; }
-  :where(.nav-link, .history-clear):not(:disabled):hover { color: var(--accent); }
+  :where(.nav-link, .history-clear, .history-remove):not(:disabled):hover { color: var(--accent); }
   :where(.quiet, .choice, .search-history button, .picker-trigger, .picker-field li button):not(:disabled, :active):hover {
     background: var(--hover);
   }
@@ -176,10 +183,9 @@ input::placeholder { color: #a9a9a9; }
 .work-overview { display: grid; grid-template-columns: clamp(5.5rem, 17vw, 10rem) minmax(0, 1fr); align-items: start; gap: clamp(var(--space-3), 2.5vw, var(--space-5)); padding-block-end: var(--space-3); }
 .work-overview h1, .player-meta h1 { overflow-wrap: anywhere; }
 .work-overview h1 { inline-size: fit-content; }
-.detail-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); margin-block-start: var(--space-4); }
 .hero-play {
   min-block-size: 3rem; max-inline-size: 100%; border-radius: 999px;
-  padding-inline: var(--space-5); font-size: 1rem; text-align: center; overflow-wrap: anywhere;
+  padding-inline: var(--space-5); margin-block-start: var(--space-4); font-size: 1rem; text-align: center; overflow-wrap: anywhere;
 }
 .synopsis { margin-top: .65rem; max-width: 68ch; white-space: pre-line; line-height: 1.7; color: #dddddd; overflow-wrap: anywhere; }
 .detail-section { padding-block-start: var(--space-4); margin-block-start: var(--section-gap); border-top: 1px solid var(--line); }

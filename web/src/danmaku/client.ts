@@ -51,6 +51,7 @@ export function classifyDanmakuError(error: unknown, callerSignal?: AbortSignal)
 export function isTransientDanmakuError(error: unknown, callerSignal?: AbortSignal): boolean {
   if (callerSignal?.aborted) return false
   if (error instanceof HttpStatusError) {
+    if (error.retryable) return true
     if (error.errorKind) return error.errorKind === 'timeout' || error.errorKind === 'unreachable'
     return error.status === 408 || error.status >= 500
   }
@@ -134,9 +135,11 @@ export class DanmakuClient {
     this.onPhase?.('search')
     this.signal.throwIfAborted()
     const url = this.searchUrl(keyword)
-    const fetchSearch = async (shared: AbortSignal, generation: number) => {
+    const fetchSearch = async (shared: AbortSignal, generation: number, noCache = false) => {
+      const sameOrigin = typeof location !== 'undefined' && new URL(url, location.href).origin === location.origin
+      const headers = noCache && sameOrigin ? { 'Cache-Control': 'no-cache' } : undefined
       const raw = object(await withRetry('search', shared, () =>
-        getJson(url, shared, selectionRules.searchTimeoutMs)))
+        getJson(url, shared, selectionRules.searchTimeoutMs, undefined, undefined, headers)))
       if (raw.success !== true) throw new DanmakuServiceError('弹幕搜索失败')
       const items = rows(raw.animes).map(item => ({ id: id(item.animeId), title: scalar(item.animeTitle), source: scalar(item.source) })).filter(item => item.id)
       if ((searchGenerations.get(url) ?? 0) === generation) putSearch(url, items)
@@ -144,7 +147,7 @@ export class DanmakuClient {
     }
     if (fresh) {
       const generation = nextSearchGeneration(url)
-      return fetchSearch(this.signal, generation)
+      return fetchSearch(this.signal, generation, true)
     }
     const cached = cachedSearch(url)
     if (cached) return cached

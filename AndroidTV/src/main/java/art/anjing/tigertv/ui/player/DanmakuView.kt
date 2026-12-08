@@ -24,7 +24,8 @@ internal class DanmakuView(context: Context) : View(context) {
         typeface = android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.NORMAL)
         style = Paint.Style.STROKE
         color = Color.BLACK
-        strokeWidth = render.stroke * resources.displayMetrics.density
+        strokeWidth = 2f * render.stroke * resources.displayMetrics.density
+        strokeJoin = Paint.Join.ROUND
     }
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textSize = strokePaint.textSize
@@ -191,7 +192,7 @@ internal class DanmakuView(context: Context) : View(context) {
         lastClockMs = now
         if (now < lastTime || lastTime == Long.MIN_VALUE || now - lastTime > 1_500) {
             clearActive()
-            cursor = lowerBound((now - lifetime).coerceAtLeast(0))
+            cursor = lowerBound((now - 2 * lifetime).coerceAtLeast(0))
         }
         val size = render.fontSizeTv * resources.displayMetrics.density
         if (size <= 0f) return
@@ -236,7 +237,7 @@ internal class DanmakuView(context: Context) : View(context) {
             contentWidthForLanes = contentWidth
             laneCount = lanes
             clearActive()
-            cursor = lowerBound((now - lifetime).coerceAtLeast(0))
+            cursor = lowerBound((now - 2 * lifetime).coerceAtLeast(0))
         }
         loadingLabel?.let { label ->
             val x = (width - loadingLabelWidth) / 2
@@ -249,10 +250,8 @@ internal class DanmakuView(context: Context) : View(context) {
         val gap = fillPaint.textSize * render.gapEm
         while (cursor < comments.size && comments[cursor].timeMs <= now) {
             val comment = comments[cursor++]
-            if (spare.isEmpty()) {
-                expire(now)
-                if (spare.isEmpty()) continue
-            }
+            expire(comment.timeMs)
+            if (spare.isEmpty()) continue
             val text = comment.text.take(100)
             val textWidth = widths.get(text) ?: fillPaint.measureText(text).also { widths.put(text, it) }
             var lane = -1

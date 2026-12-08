@@ -76,20 +76,20 @@ export async function autoMatch(
       failed(error)
     }
   }
-  async function loadTrack(episodeId: number, manual = false) {
+  async function loadTrack(episodeId: number) {
     try {
       const cached = await client.cachedTrack(episodeId)
       if (cached && scrollingCount(cached)) return cached
       if (!budget || blocked) return undefined
       budget--
-      const track = await client.track(episodeId, undefined, manual, true)
+      const track = await client.track(episodeId, undefined, false, true)
       if (scrollingCount(track)) return track
     } catch (error) {
       failed(error)
     }
   }
-  async function publishSaved(saved: SavedDanmakuEpisode, manual: boolean) {
-    const track = await loadTrack(saved.id, manual)
+  async function publishSaved(saved: SavedDanmakuEpisode) {
+    const track = await loadTrack(saved.id)
     if (!track) return false
     const titleItem = saved.titleItem ?? { id: saved.title, title: query, source: '' }
     const episodeItem = saved.episodeItem ?? { id: saved.id, title: episodeName, number: '' }
@@ -98,11 +98,11 @@ export async function autoMatch(
     publish(track, { title: titleItem, episode: episodeItem, episodes, episodesIncomplete: !cachedEps?.length })
     return true
   }
-  if (memory.episode && await publishSaved(memory.episode, true)) return
+  if (memory.episode && await publishSaved(memory.episode)) return
   if (memory.autoEpisode && !blocked &&
     memory.autoEpisode.id !== memory.episode?.id &&
     (memory.title === undefined || memory.autoEpisode.title === memory.title) &&
-    await publishSaved(memory.autoEpisode, false)) return
+    await publishSaved(memory.autoEpisode)) return
   if (memory.title && !blocked) {
     const match = await resolveEpisode({ id: memory.title, title: query, source: '' })
     const track = match && await loadTrack(match.episode.id)
@@ -116,6 +116,7 @@ export async function autoMatch(
   const normalized = danmakuSearchKeyword(query)
   for (const keyword of new Set([query, normalized].filter(Boolean))) {
     signal.throwIfAborted()
+    if (blocked) break
     let titles: Title[]
     const cachedTitles = client.cachedSearch(keyword)
     if (cachedTitles) {

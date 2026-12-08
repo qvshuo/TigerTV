@@ -126,7 +126,8 @@ internal fun isTransientDanmakuError(error: Throwable): Boolean {
         if (name.contains("Serialization", ignoreCase = true) || name.contains("Json", ignoreCase = true)) return false
         current = item.cause
     }
-    return classifyDanmakuError(error) == DanmakuErrorKind.Unreachable
+    val kind = classifyDanmakuError(error)
+    return kind == DanmakuErrorKind.Timeout || kind == DanmakuErrorKind.Unreachable
 }
 @Serializable
 internal data class DanmakuTextPatterns(

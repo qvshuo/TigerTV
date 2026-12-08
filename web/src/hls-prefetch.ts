@@ -6,7 +6,7 @@ const maxBytes = heuristics.maxSegmentBytes
 
 type Progress = { start: number; first: number; loaded: number; total: number; update?: () => void }
 
-async function download(url: string, controller: AbortController, progress: Progress) {
+async function download(url: string, controller: AbortController, progress: Progress, onHeaders?: () => void) {
   const timeout = setTimeout(() => controller.abort(), heuristics.segmentPrefetchTimeoutMs)
   try {
     const response = await fetch(url, {
@@ -20,6 +20,7 @@ async function download(url: string, controller: AbortController, progress: Prog
       controller.abort()
       return
     }
+    onHeaders?.()
     const reader = response.body.getReader()
     const chunks: Uint8Array[] = []
     progress.total = length
@@ -58,14 +59,24 @@ function wholeFragment(frag: Fragment | undefined): frag is Fragment & { sn: num
 type SegmentDownload = {
   controller: AbortController
   progress: Progress
+  expiresAt: number
+  headersReady: boolean
+  onHeadersReady?: () => void
   result: ReturnType<typeof download>
 }
 type WarmedSegment = SegmentDownload & {
   url: string
-  expiresAt: number
   detach: () => void
 }
 let warmedSegment: WarmedSegment | undefined
+
+export function clearWarmedSegment() {
+  const existing = warmedSegment
+  if (!existing) return
+  warmedSegment = undefined
+  existing.detach()
+  existing.controller.abort()
+}
 
 export function warmSegment(url: string, signal: AbortSignal) {
   if (signal.aborted || !/^https?:\/\//i.test(url)) return
@@ -82,15 +93,21 @@ export function warmSegment(url: string, signal: AbortSignal) {
   const detach = () => signal.removeEventListener('abort', onAbort)
   const progress: Progress = { start: performance.now(), first: 0, loaded: 0, total: 0 }
   const entry: WarmedSegment = {
-    url, controller, progress, expiresAt: Date.now() + heuristics.warmSegmentTtlMs, detach,
-    result: download(url, controller, progress).then(result => {
-      if (!result) {
-        detach()
-        if (warmedSegment === entry) warmedSegment = undefined
-      }
-      return result
-    }),
+    url, controller, progress, expiresAt: Date.now() + heuristics.warmSegmentTtlMs,
+    headersReady: false, detach,
+    result: undefined as unknown as ReturnType<typeof download>,
   }
+  entry.result = download(url, controller, progress, () => {
+    entry.headersReady = true
+    entry.onHeadersReady?.()
+    entry.onHeadersReady = undefined
+  }).then(result => {
+    if (!result) {
+      detach()
+      if (warmedSegment === entry) warmedSegment = undefined
+    }
+    return result
+  })
   warmedSegment = entry
 }
 
@@ -114,18 +131,22 @@ export function fragmentLoader(engine: () => Hls | null, media: EventTarget, sig
 
     override load(context: FragmentLoaderContext, config: LoaderConfiguration, callbacks: LoaderCallbacks<FragmentLoaderContext>) {
       const frag = context.frag
-      if (signal.aborted || frag.type !== 'main') return super.load(context, config, callbacks)
+      if (signal.aborted || frag.type !== 'main' || frag.sn === 'initSegment') return super.load(context, config, callbacks)
       const details = engine()?.levels[frag.level]?.details
       if (!details || details.live || context.part || context.rangeEnd || !wholeFragment(frag)) {
         cancelPending()
         return super.load(context, config, callbacks)
       }
       const key = keyOf(frag.level, frag.sn, context.url)
-      const queued = pending.get(key)
-      let cached = queued
-      if (queued) {
+      const rawQueued = pending.get(key)
+      let queued: SegmentDownload | undefined
+      if (rawQueued) {
         pending.delete(key)
-      } else {
+        if (rawQueued.expiresAt > Date.now() && !rawQueued.controller.signal.aborted) queued = rawQueued
+        else rawQueued.controller.abort()
+      }
+      let cached = queued
+      if (!queued) {
         cancelPending()
         const warmed = warmedSegment
         if (warmed?.url === context.url) {
@@ -155,8 +176,18 @@ export function fragmentLoader(engine: () => Hls | null, media: EventTarget, sig
         const controller = new AbortController()
         const progress: Progress = { start: performance.now(), first: 0, loaded: 0, total: 0 }
         inFlight.add(controller)
-        const result = download(next.url, controller, progress).finally(() => inFlight.delete(controller))
-        pending.set(nextKey, { controller, progress, result })
+        const item: SegmentDownload = {
+          controller, progress,
+          expiresAt: Date.now() + Math.max(60_000, heuristics.warmSegmentTtlMs),
+          headersReady: false,
+          result: undefined as unknown as ReturnType<typeof download>,
+        }
+        item.result = download(next.url, controller, progress, () => {
+          item.headersReady = true
+          item.onHeadersReady?.()
+          item.onHeadersReady = undefined
+        }).finally(() => inFlight.delete(controller))
+        pending.set(nextKey, item)
       }
       if (!cached) return
 
@@ -170,13 +201,27 @@ export function fragmentLoader(engine: () => Hls | null, media: EventTarget, sig
       }
       stats.loading.start = progress.start
       progress.update()
+      let headerTimer: ReturnType<typeof setTimeout> | undefined
+      if (!cached.headersReady) {
+        headerTimer = setTimeout(() => { cached.controller.abort() }, 4_000)
+        cached.onHeadersReady = () => {
+          clearTimeout(headerTimer)
+          headerTimer = undefined
+        }
+      }
       const cancel = () => {
+        clearTimeout(headerTimer)
+        headerTimer = undefined
+        cached.onHeadersReady = undefined
         progress.update = undefined
         cached.controller.abort()
       }
       this.waiting = { cancel, onAbort: () => callbacks.onAbort?.(this.stats, context, null) }
       signal.addEventListener('abort', cancel, { once: true })
       void cached.result.then(result => {
+        clearTimeout(headerTimer)
+        headerTimer = undefined
+        cached.onHeadersReady = undefined
         signal.removeEventListener('abort', cancel)
         if (this.waiting?.cancel !== cancel || signal.aborted) return
         this.waiting = undefined

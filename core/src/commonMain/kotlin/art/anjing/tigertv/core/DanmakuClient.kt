@@ -148,7 +148,7 @@ class DanmakuClient internal constructor(
                 val response = danmakuJson.decodeFromString<DanmakuSearchResponse>(raw)
                 if (!response.success) throw DanmakuServiceException("Danmaku search failed")
                 response.animes.mapNotNull { item ->
-                    val id = item.animeId ?: return@mapNotNull null
+                    val id = item.animeId?.takeIf { it > 0 } ?: return@mapNotNull null
                     DanmakuTitle(id, item.animeTitle, item.source)
                 }
             }
@@ -169,7 +169,7 @@ class DanmakuClient internal constructor(
                     item.id to (if (bangumi.seasons.size == 1 && n == 1) workSeason ?: n else n)
                 }
                 bangumi.episodes.mapNotNull { item ->
-                    val id = item.episodeId ?: return@mapNotNull null
+                    val id = item.episodeId?.takeIf { it > 0 } ?: return@mapNotNull null
                     DanmakuEpisode(
                         id, item.episodeTitle, item.episodeNumber,
                         item.seasonId.takeIf { it.isNotEmpty() }?.let(seasonById::get), item.seasonId,

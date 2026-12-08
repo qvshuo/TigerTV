@@ -1,17 +1,20 @@
 package art.anjing.tigertv.ui.viewmodel
 
+import android.net.Uri
 import android.util.Log
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.net.toUri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import art.anjing.tigertv.TigerTVApplication
 import art.anjing.tigertv.core.CoreService
 import art.anjing.tigertv.core.PlaybackHistory
+import art.anjing.tigertv.core.normalizeUrl
 import art.anjing.tigertv.data.PersistenceQueue
 import art.anjing.tigertv.data.normalizeCoverUrl
 import art.anjing.tigertv.domain.EpisodeLink
@@ -27,6 +30,8 @@ import art.anjing.tigertv.domain.VideoWork
 import art.anjing.tigertv.domain.episodePositionKey
 import art.anjing.tigertv.domain.preferredLineIndex
 import art.anjing.tigertv.domain.workId
+import art.anjing.tigertv.ui.player.HlsPlaylistCache
+import art.anjing.tigertv.ui.player.mayFilterHls
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -212,9 +217,32 @@ class TigerTVViewModel(
         }
     }
 
+    private data class HlsWarmup(val uri: Uri, val filterAds: Boolean, val job: Job)
+    private var hlsWarmup: HlsWarmup? = null
+
+    fun syncDetailWarmup(episodeUrl: String?, filterAds: Boolean) {
+        val uri = episodeUrl?.takeIf { it.isNotBlank() }?.let { normalizeUrl(it).toUri() }?.takeIf(::mayFilterHls)
+        if (uri == null) {
+            val activePlay = playbackSession?.url?.let { normalizeUrl(it).toUri() }
+            if (activePlay == null || hlsWarmup?.uri != activePlay || hlsWarmup?.filterAds != filterAds) {
+                cancelDetailWarmup()
+            }
+            return
+        }
+        if (hlsWarmup?.let { it.uri == uri && it.filterAds == filterAds && it.job.isActive } == true) return
+        cancelDetailWarmup()
+        val job = viewModelScope.launch { HlsPlaylistCache.prefetch(uri, filterAds) }
+        hlsWarmup = HlsWarmup(uri, filterAds, job)
+    }
+
+    private fun cancelDetailWarmup() {
+        hlsWarmup?.job?.cancel()
+        hlsWarmup = null
+    }
+
     private fun cancelDetailRequests(clearAll: Boolean = false) {
         fetchJob?.cancel()
-        if (clearAll) detailRequests.clearAll() else detailRequests.cancelPending()
+        if (clearAll) detailRequests.clearFailedAndPending() else detailRequests.cancelPending()
     }
 
     var configErrorMessage by mutableStateOf<String?>(null)
@@ -539,6 +567,7 @@ class TigerTVViewModel(
     fun clearResults() {
         cancelSearch()
         cancelDetailRequests(clearAll = true)
+        cancelDetailWarmup()
         clearPlayback()
         searchState = null
         detailVisit = null
@@ -614,6 +643,7 @@ class TigerTVViewModel(
         resourceDetail = null
         detailReturn = null
         cancelDetailRequests()
+        cancelDetailWarmup()
         clearPlayback()
     }
 

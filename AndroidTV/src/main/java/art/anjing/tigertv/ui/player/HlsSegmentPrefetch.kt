@@ -346,9 +346,9 @@ internal class HlsSegmentPrefetch(
                 segment.byteRangeLength == C.LENGTH_UNSET.toLong() &&
                     segment.drmInitData == null &&
                     !segment.hasGapTag && (uri.scheme == "https" || uri.scheme == "http")
-            }
+            } ?: continue
             if (previous != null) {
-                val next = current?.takeUnless { it == previous }
+                val next = current.takeUnless { it == previous }
                 successors[previous] = if (previous !in successors || successors[previous] == next) next else null
             }
             previous = current

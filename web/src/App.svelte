@@ -45,8 +45,14 @@
   let recent = $state.raw<Recent[]>(getRecent())
   const recentById = $derived(new Map(recent.map(item => [item.work.id, item])))
   let query = $state('')
-  let historyItems = $state(read<string[]>('search-history', []).slice(0, searchHistoryLimit))
-  let workPosters = $state.raw(read<Record<string, string>>('work-posters', {}))
+  const savedHistory = read<unknown>('search-history', [])
+  let historyItems = $state(Array.isArray(savedHistory)
+    ? savedHistory.filter((item): item is string => typeof item === 'string' && Boolean(item.trim())).slice(0, searchHistoryLimit)
+    : [])
+  const savedPosters = read<unknown>('work-posters', {})
+  let workPosters = $state.raw<Record<string, string>>(savedPosters && typeof savedPosters === 'object' && !Array.isArray(savedPosters)
+    ? Object.fromEntries(Object.entries(savedPosters).filter((entry): entry is [string, string] => typeof entry[1] === 'string'))
+    : {})
 
   const searchSession = catalogSearch()
   const searchState = $derived(searchSession.state)
@@ -77,7 +83,7 @@
   const detailBusy = $derived(detailState?.kind === 'loading')
   const detailError = $derived(detailState?.kind === 'failed')
   let resumeUnavailable = $state(false)
-  let resourcePickerFor = $state<string>()
+  let resourcePickerFor: string | undefined
   const details = catalogDetails()
   let searchInput = $state<HTMLInputElement>()
   let searchPanel = $state<HTMLElement>()
@@ -87,9 +93,14 @@
   const line = $derived(readyDetail?.lines.find(item => item.id === selectedLine))
   const visibleWork = $derived((activeDetail?.search?.id === searchVisit?.id
     ? results.find(work => work.id === activeDetail?.workId) : undefined) ?? selected)
+  const configuredSiteByGateway = $derived(new Map(configuredSites.filter(item => item.gateway).map(item => [item.gateway!, item])))
+  const isRecommended = (item: Source) => {
+    const live = item.site.gateway ? configuredSiteByGateway.get(item.site.gateway) : undefined
+    return Boolean(live ? live.recommendation : item.site.recommendation)
+  }
   const sourceGroups = $derived([
-    { title: '推荐资源', sources: visibleWork?.sources.filter(item => item.site.recommendation) ?? [] },
-    { title: '其他资源', sources: visibleWork?.sources.filter(item => !item.site.recommendation) ?? [] },
+    { title: '推荐资源', sources: visibleWork?.sources.filter(isRecommended) ?? [] },
+    { title: '其他资源', sources: visibleWork?.sources.filter(item => !isRecommended(item)) ?? [] },
   ])
   const bookmark = $derived.by(() => {
     const saved = visibleWork ? recentById.get(visibleWork.id) : undefined
@@ -97,11 +108,11 @@
     return matched ?? (visibleWork && source && getBookmark(visibleWork.id, source))
   })
   const resumeIndex = $derived(line && bookmark?.line === line.id && bookmark ? episodeIndex(line.episodes, bookmark) : -1)
-  const resumeSelection = $derived(visibleWork && source && line && resumeIndex >= 0
-    ? identifyEpisode(visibleWork, source, line, resumeIndex) : undefined)
+  const playSelection = $derived(visibleWork && source && line && line.episodes.length > 0
+    ? identifyEpisode(visibleWork, source, line, Math.max(0, resumeIndex)) : undefined)
   const resumesPlayback = $derived.by(() => {
     void recent
-    return resumeSelection ? getPosition(resumeSelection) > 0 : false
+    return playSelection ? getPosition(playSelection) > 0 : false
   })
   const matchingHistory = $derived(historyItems.filter(item => item.includes(query.trim())))
   const asset = import.meta.env.BASE_URL + 'icon-192.png'
@@ -132,8 +143,10 @@
   }
 
   function transition(next: Route, historyMode: 'push' | 'replace' | 'restore' = 'push', resume?: Recent) {
+    const returningToResources = next.page === 'detail' && resourcePickerFor === next.id
+    resourcePickerFor = undefined
     const previous = route
-    if (historyMode === 'restore' && previous.page === 'play' && next.page === 'detail' && playback &&
+    if (!returningToResources && historyMode === 'restore' && previous.page === 'play' && next.page === 'detail' && playback &&
         previous.detail.id === next.id && playback.selection.line === next.line) {
       const { line, episode, index } = playback.selection
       next = { ...next, focus: episodeFocus(line, episode, index) }
@@ -149,7 +162,6 @@
       recent = getRecent()
     }
     route = next
-    if (resourcePickerFor && (next.page !== 'detail' || next.id !== resourcePickerFor)) resourcePickerFor = undefined
     const nextDetail = next.page === 'detail' ? next : next.page === 'play' ? next.detail : undefined
     if (nextDetail?.id !== detailVisitId || !nextDetail) {
       details.leave()
@@ -177,7 +189,7 @@
       }
     }
     if (next.page === 'settings' && !configuredSites.length) void refreshCatalog()
-    const focus = historyMode === 'restore' ? next.focus : undefined
+    const focus = returningToResources ? 'detail-resources-focus' : historyMode === 'restore' ? next.focus : undefined
     const interaction = focusInteraction
     pendingFocus = focus
     if (!focus) window.scrollTo({ top: 0 })
@@ -294,6 +306,11 @@
     write('search-history', [])
   }
 
+  function removeHistory(keyword: string) {
+    historyItems = historyItems.filter(item => item !== keyword)
+    write('search-history', historyItems)
+  }
+
   function cardMetadata(work: Work) {
     return recentById.get(work.id)?.work.display ?? work.display
   }
@@ -321,6 +338,7 @@
   }
 
   function startSearch(visit: SearchRoute, retry = false) {
+    if (searchVisit?.id !== visit.id || retry) details.clearFailed()
     if (searchVisit?.id !== visit.id) resultLimit = 16
     if (!configuredSites.length) void refreshCatalog()
     searchSession.start(visit, retry)
@@ -439,7 +457,12 @@
     window.history.replaceState(entry, '')
     route = entry
   }
-  function sameSource(a: Source, b?: Source) { return b !== undefined && sourceKey(a) === sourceKey(b) }
+  function sameSource(a: Source, b?: Source) {
+    if (!b) return false
+    if (sourceKey(a) === sourceKey(b)) return true
+    if (a.id !== b.id || !a.site.name || a.site.name !== b.site.name) return false
+    return Boolean(a.site.gateway) !== Boolean(b.site.gateway) && !a.site.ambiguousName && !b.site.ambiguousName
+  }
   function identifyEpisode(work: Work, source: Source, line: Detail['lines'][number], index: number): Selection {
     const episode = line.episodes[index].name
     return { work, source, line: line.id, episode, index }
@@ -458,7 +481,7 @@
       const key = sourceKey(item)
       return details.state(key) !== 'failed' && details.cached(key)?.lines.length !== 0
     })
-    const choice = resume?.source ?? preferredResource(work, available, previous?.source, recent[0]?.source.site.gateway)
+    const choice = resume?.source ?? preferredResource(work, available, previous?.source, recent[0]?.source.site)
     if (!choice) return
     let gateway = choice.site.gateway
     if (!gateway) {
@@ -564,7 +587,23 @@
         </div>
         <ul class="search-history" role="list">
           {#each matchingHistory as item (item)}
-            <li><button onclick={() => void runSearch(item)}>{item}</button></li>
+            <li>
+              <button type="button" class="history-item" onclick={() => void runSearch(item)}>{item}</button>
+              <button
+                type="button"
+                class="history-remove"
+                aria-label={`删除搜索历史「${item}」`}
+                onclick={() => {
+                  const refocus = matchingHistory.length === 1 || keyboardMode
+                  removeHistory(item)
+                  if (refocus) searchInput?.focus()
+                }}
+              >
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+                  <path d="M4 4l8 8M12 4l-8 8" />
+                </svg>
+              </button>
+            </li>
           {/each}
         </ul>
       </section>
@@ -621,8 +660,6 @@
       {resumeIndex}
       {resumesPlayback}
       {resumeUnavailable}
-      openResources={resourcePickerFor === route.id}
-      onResourcesOpened={() => { resourcePickerFor = undefined }}
       cachedDetail={details.cached}
       sourceState={details.state}
       onBack={back}

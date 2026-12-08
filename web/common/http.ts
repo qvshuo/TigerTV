@@ -5,12 +5,14 @@ const integerFields = new Set(['code', 'pagecount', 'vod_id'])
 export class HttpStatusError extends Error {
   readonly status: number
   readonly errorKind?: string
+  readonly retryable?: boolean
 
-  constructor(status: number, errorKind?: string) {
+  constructor(status: number, errorKind?: string, retryable?: boolean) {
     super(`HTTP ${status}`)
     this.name = 'HttpStatusError'
     this.status = status
     this.errorKind = errorKind
+    this.retryable = retryable
   }
 }
 
@@ -26,7 +28,11 @@ export function parseJson(text: string, fields = integerFields): unknown {
 export async function readBounded<T>(response: Response, limit: number, consume: (bytes: Uint8Array) => void, result: () => T): Promise<T> {
   if (!response.ok || Number(response.headers.get('Content-Length')) > limit) {
     void response.body?.cancel().catch(() => {})
-    if (!response.ok) throw new HttpStatusError(response.status, response.headers.get('X-TigerTV-Error') ?? undefined)
+    if (!response.ok) throw new HttpStatusError(
+      response.status,
+      response.headers.get('X-TigerTV-Error') ?? undefined,
+      response.headers.get('X-TigerTV-Retryable') === '1',
+    )
     throw new Error('响应过大')
   }
   const reader = response.body?.getReader()
