@@ -59,7 +59,7 @@ Linux 的原生任务为 `:core:linuxX64Test`、`:cli:linkReleaseExecutableLinux
 
 ## 发布
 
-在 [Gradle 版本目录](../gradle/libs.versions.toml)更新 `tigertv` 和 `androidVersionCode`。PR 和推送到 main 时执行检查，确认候选提交后用 `workflow_dispatch` 发布该提交。产物为双 ABI Android APK、Web 镜像归档、macOS arm64 和 Linux x86_64 / arm64 CLI，附 SHA-256。发布前在实体 TV 核对遥控器与播放。
+在 [Gradle 版本目录](../gradle/libs.versions.toml)更新 `tigertv` 和 `androidVersionCode`。PR 和推送到 main 时执行检查，确认候选提交后用 `workflow_dispatch` 发布该提交。产物为双 ABI Android APK、Web 镜像归档、macOS arm64 和 Linux x86_64 / arm64 CLI，附 SHA-256；同时构建并推送多架构（`linux/amd64`、`linux/arm64`）GHCR 镜像 `ghcr.io/qvshuo/tigertv-web` 和 `ghcr.io/qvshuo/tigertv-shelf`。发布前在实体 TV 核对遥控器与播放。
 
 Android 使用 `~/.android/debug.keystore` 的 `androiddebugkey`，CI 从 Android 签名 secrets 恢复同一密钥。证书 SHA-256 为 `0d81ab7cb1a16d58d91a953fe62049eb77fc840cc544a297ae1854f54bc73b96`。发布时提升 versionCode，不生成替代密钥。CI 正式发布构建同时读取可选的 `DANMU_API_URL` secret 注入默认弹幕服务地址（push 与 PR 的 debug 构建不注入）。
 

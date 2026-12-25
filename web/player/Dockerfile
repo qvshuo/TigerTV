@@ -1,4 +1,4 @@
-FROM oven/bun:1.5.0-alpine AS build
+FROM --platform=$BUILDPLATFORM oven/bun:1.5.0-alpine AS build
 WORKDIR /app/web
 COPY web/package.json web/bun.lock ./
 RUN bun install --frozen-lockfile

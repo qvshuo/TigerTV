@@ -270,3 +270,13 @@ jobs:
           overwrite_files: false
           fail_on_unmatched_files: true
           files: artifacts/*
+
+  publish-images:
+    if: github.event_name == 'workflow_dispatch'
+    needs: [build-macos-cli, build-linux, test-linux-arm64, build-android, build-web]
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/publish-images.yml
+    with:
+      tag: ${{ needs.build-android.outputs.tag }}
