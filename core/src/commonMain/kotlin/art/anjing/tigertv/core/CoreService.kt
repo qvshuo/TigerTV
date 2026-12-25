@@ -36,6 +36,7 @@ class CoreService(
     )
 
     val config = SourceConfigStore(directory, source, storage, network, clock, configUrls, ::log)
+    val library by lazy { ShelfLibrary(network, storage, "$directory/shelf.json", clock) }
     val catalog = CatalogClient(config, network, clock, searchCacheTtlMillis, ::log)
     val hotSearch = HotSearchStore(directory, storage, network, clock, ::log)
     val covers = CoverResolver(directory, storage, catalog, clock, ::log)
@@ -44,6 +45,7 @@ class CoreService(
     fun danmakuClient(baseUrl: String): DanmakuClient = DanmakuClient(network, baseUrl, danmakuTracks, ::log)
 
     fun close() {
+        covers.flushSync()
         danmakuTracks.close()
         client.close()
     }

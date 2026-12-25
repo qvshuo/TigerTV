@@ -7,6 +7,7 @@ plugins {
 
 val generateSharedConfig = tasks.register("generateSharedConfig") {
     val files = mapOf(
+        "seasonsJson" to "seasons.json",
         "hlsHeuristicsJson" to "hls-heuristics.json",
         "danmakuSelectionJson" to "danmaku-selection.json",
         "networkTimeoutsJson" to "network-timeouts.json",
@@ -49,6 +50,7 @@ kotlin {
                 version = release(37) { minorApiLevel = 2 }
             }
             minSdk = 34
+            withHostTest {}
         }
     } else {
         macosArm64 {
@@ -82,6 +84,7 @@ kotlin {
         jvmMain { dependsOn(jvmAndAndroidMain) }
         if (androidBuild) {
             getByName("androidMain").dependsOn(jvmAndAndroidMain)
+            getByName("androidHostTest").dependencies { runtimeOnly(libs.slf4j.nop) }
         } else {
             getByName("linuxMain").dependencies { implementation(libs.ktor.curl) }
             getByName("macosArm64Main").dependencies { implementation(libs.ktor.darwin) }

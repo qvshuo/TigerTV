@@ -1,7 +1,6 @@
 import { mkdir, rename, appendFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import categories from '../../shared/douban-categories.json' with { type: 'json' }
-import { hotLimit } from '../common/douban.ts'
 
 const [gateway, directory] = Bun.argv.slice(2)
 const danmaku = Bun.env.DANMU_API_URL?.replace(/\/+$/, '')
@@ -46,22 +45,13 @@ async function pool<T>(jobs: Iterable<T>, visit: (job: T) => Promise<void>) {
 function report() { console.log(JSON.stringify(stats)) }
 const works = new Map<string, { id: string; title: string; year: string; categories: Set<string> }>()
 await pool(categories, async ({ collection: category }) => {
-  const seen = new Set<string>()
-  for (let start = 0; ; start += hotLimit) {
-    const page = await request('douban', category + '-' + start, new URL(`hot/${category}?start=${start}`, metadata), data => ({
-      total: Number(data.total), items: rows(data, 'subject_collection_items').map(row => pick(row, 'id title year')),
-    }))
-    if (!page || !page.items.length) break
-    let added = false
-    for (const item of page.items) {
-      const id = String(item.id)
-      if (!seen.has(id)) added = true
-      seen.add(id)
-      const work = works.get(id) ?? { id, title: String(item.title), year: String(item.year ?? ''), categories: new Set<string>() }
-      work.categories.add(category)
-      works.set(id, work)
-    }
-    if (!added || (page.total ? start + hotLimit >= page.total : page.items.length < hotLimit)) break
+  const items = await request('douban', category, new URL(`hot/${category}`, metadata), data =>
+    rows(data, 'subject_collection_items').map(row => pick(row, 'id title year')))
+  for (const item of items ?? []) {
+    const id = String(item.id)
+    const work = works.get(id) ?? { id, title: String(item.title), year: String(item.year ?? ''), categories: new Set<string>() }
+    work.categories.add(category)
+    works.set(id, work)
   }
 })
 await Bun.write(join(directory, 'works.json'), JSON.stringify([...works.values()].map(work => ({ ...work, categories: [...work.categories] }))))

@@ -10,7 +10,6 @@ internal data class HotSearchCache(val fetchedAtMillis: Long, val titles: List<H
 @Serializable
 internal data class HotSearchPage(
     @SerialName("subject_collection_items") val items: List<DoubanItem>,
-    val total: Int? = null,
 )
 
 @Serializable

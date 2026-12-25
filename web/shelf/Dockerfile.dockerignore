@@ -1,0 +1,13 @@
+**
+!shared/**
+!web/package.json
+!web/bun.lock
+!web/tsconfig.json
+!web/ui/**
+!web/common/**
+!web/shelf/src/**
+!web/shelf/server/**
+!web/shelf/index.html
+!web/shelf/vite.config.ts
+!web/shelf/tsconfig.json
+!web/player/public/icon-192.png

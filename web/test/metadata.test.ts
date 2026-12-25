@@ -1,9 +1,9 @@
 import { gunzipSync } from 'node:zlib'
 import { expect, test } from 'bun:test'
-import { createMetadata, loadSources, metadataPrefix, parseDanmakuBase } from '../server/metadata.ts'
+import { createMetadata, loadSources, metadataPrefix, parseDanmakuBase } from '../player/server/metadata.ts'
 
 const sources = loadSources({ api_site: {
-  first: { name: '🎬 Alpha', api: 'https://catalog.test/api?ac=list&keep=1', recommendation: 'ad_filter_verified' },
+  first: { name: '🎬 Alpha', api: 'https://catalog.test/api?ac=list&keep=1' },
   second: { name: '🎬 Beta', api: 'https://beta.test/api' },
   duplicate: { name: '🎬 Same', api: 'https://beta.test/api' },
   proxy: { name: '🎬 Wrapper', api: 'https://wrapped.test/api?url=x' },
@@ -19,7 +19,7 @@ test('metadata routes keep source order, enforce CORS and project only catalog f
     expect(init?.redirect).toBe('error')
     expect(new Headers(init?.headers).get('User-Agent')).toContain('Safari/')
     if (url.hostname === 'm.douban.com') {
-      expect(new Headers(init?.headers).get('Referer')).toBe('https://m.douban.com/tv/')
+      expect(new Headers(init?.headers).get('Referer')).toBe('https://m.douban.com/subject_collection/tv_domestic')
       expect(url.searchParams.get('count')).toBe('50')
       return Response.json({ total: 50, subject_collection_items: [{ title: '片', pic: { large: 'poster', unrelated: true } }] })
     }
@@ -33,7 +33,7 @@ test('metadata routes keep source order, enforce CORS and project only catalog f
   expect(config.headers.get('Access-Control-Allow-Origin')).toBe('https://web.test')
   const catalog = (await config.json()).api_site
   expect(Object.keys(catalog)).toEqual(['first', 'second'])
-  expect(catalog.first).toEqual({ name: '🎬 Alpha', recommendation: 'ad_filter_verified' })
+  expect(catalog.first).toEqual({ name: '🎬 Alpha' })
   expect((await call('config', { headers: { Origin: 'https://other.test' } })).headers.has('Access-Control-Allow-Origin')).toBe(false)
   for (const [route, status] of [
     ['detail/other?id=1', 404], ['search/proxy?q=x', 404], ['search/first?q=x&page=101', 400],
@@ -53,9 +53,10 @@ test('metadata routes keep source order, enforce CORS and project only catalog f
   const detail = await (await call('detail/first?id=9')).json()
   expect(paths[1].searchParams.get('ids')).toBe('9')
   expect(detail.list[0].vod_play_url).toBe('第1集$https://cdn.test/stream.m3u8')
-  const recommendations = await (await call('hot/tv_domestic?start=36')).json()
-  expect(paths[2].searchParams.get('start')).toBe('36')
-  expect(recommendations.total).toBe(50)
+  expect((await call('hot/tv_domestic?start=36')).status).toBe(400)
+  const recommendations = await (await call('hot/tv_domestic')).json()
+  expect(paths[2].searchParams.get('start')).toBe('0')
+  expect(paths[2].searchParams.get('playable')).toBe('0')
   expect(recommendations.subject_collection_items[0].pic).toEqual({ large: 'poster' })
 })
 
@@ -73,7 +74,9 @@ test('metadata enforces response size, deadlines and concurrent upstream limits'
   expect((await malformed(input())).status).toBe(502)
 
   const gate = Promise.withResolvers<void>()
+  let requests = 0
   const handler = createMetadata(sources, '', async () => {
+    requests++
     await gate.promise
     return Response.json({ code: 1, list: [] })
   })
@@ -83,6 +86,7 @@ test('metadata enforces response size, deadlines and concurrent upstream limits'
   parallel.push(...Array.from({ length: 4 }, () => handler(input())))
   expect((await handler(input())).status).toBe(503)
   expect((await handler(new Request('http://localhost/api/metadata/config'))).status).toBe(200)
+  expect(requests).toBe(2)
   gate.resolve()
   expect((await Promise.all(parallel)).every(result => result.ok)).toBe(true)
 })
@@ -104,22 +108,21 @@ test('serves only public Douban JPEG posters with the required referer', async (
   expect(new Uint8Array(await response.arrayBuffer())).toEqual(bytes)
 })
 
-test('default HTTP and nested metadata endpoints keep a fixed upstream', async () => {
+test('default HTTPS metadata endpoints keep a fixed upstream', async () => {
   const raw = await Bun.file(new URL('../../shared/LunaTV-config.json', import.meta.url)).json()
   const sites = loadSources(raw)
-  const expected = new Set(['dyttzyapi.com', 'bdzy1.com', 'lovedan.net'])
+  expect(sites.size).toBe(Object.keys(raw.api_site).length)
   const handle = createMetadata(sites, '', async (target, init) => {
     const url = new URL(String(target))
-    const inner = new URL(url.searchParams.get('url') ?? url.href)
+    expect(url.protocol).toBe('https:')
     expect(init?.redirect).toBe('error')
-    expect(inner.searchParams.get('wd')).toBe('中文&url=http://127.0.0.1')
-    expect(inner.searchParams.has('url')).toBe(false)
-    expect(inner.pathname).toBe('/api.php/provide/vod')
-    expect(['caiji.dyttzyapi.com', 'api.apibdzy.com', 'lovedan.net']).toContain(inner.hostname)
+    expect(url.searchParams.get('wd')).toBe('中文&url=http://127.0.0.1')
+    expect(url.searchParams.has('url')).toBe(false)
+    expect(url.pathname).toMatch(/^\/(?:api\.php\/)?provide\/vod\/?$/)
+    expect([...sites.values()].some(site => new URL(site.api).hostname === url.hostname)).toBe(true)
     return Response.json({ code: 1, list: [] })
   })
-  for (const key of expected) {
-    expect(sites.has(key)).toBe(true)
+  for (const key of sites.keys()) {
     const query = new URLSearchParams({ q: '中文&url=http://127.0.0.1' })
     expect((await handle(new Request(`http://local/api/metadata/search/${key}?${query}`))).status).toBe(200)
     query.set('url', 'http://127.0.0.1')

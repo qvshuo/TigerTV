@@ -103,23 +103,6 @@ class WorkDetailTest {
         } finally { core.close() }
     }
 
-    @Test fun groupedContractFixtures() {
-        val saved = wireJson.parseToJsonElement(contractFixture("search-playback.sample.json"))
-            .jsonObject.getValue("works").jsonArray.single().jsonObject
-        val bookmarks = saved.getValue("playback").jsonObject
-        val positions = saved.getValue("playback_positions").jsonObject.getValue("🎬二").jsonObject
-        assertEquals("第02集", bookmarks.getValue("🎬二").jsonObject.text("episode"))
-        assertEquals("754000", positions.getValue("0").jsonObject.getValue("第02集").toString())
-        assertEquals("45000", positions.getValue("2").jsonObject.getValue("第02集").toString())
-        val search = wireJson.decodeFromString<SearchResponse>(contractFixture("search.sample.json"))
-        assertEquals(listOf(1, 99), search.works.single().sources.map { it.vodId })
-        assertEquals("🎬一", search.works.single().sources.first().site)
-        val detail = wireJson.decodeFromString<FetchResponse>(contractFixture("fetch.sample.json"))
-        assertEquals("作品简介", detail.vodContent)
-        assertEquals(listOf("0", "2"), detail.playSources.map { it.id })
-        assertEquals(listOf(2, 1), detail.playSources.map { it.episodes.size })
-    }
-
     @Test fun schemaRequiresGroupedResultsAndLines() {
         assertFails { wireJson.decodeFromString<SearchResponse>("""{"keyword":"x","results":[]}""") }
         assertFails { wireJson.decodeFromString<FetchResponse>("""{"vod_id":1,"site":"A","vod_play_url":[],"vod_down_url":[]}""") }

@@ -20,39 +20,29 @@ class CatalogClient internal constructor(
     private val log: suspend (String, Exception) -> Unit,
 ) {
     private val searchCacheMutex = Mutex()
-    private val searchCache = linkedMapOf<String, Pair<Long, SearchResponse>>()
+    private val searchCache = TtlCache<String, SearchResponse>(clock, searchCacheTtlMillis, productDefaults.searchCacheMaxEntries)
 
     internal suspend fun list(site: SourceSite, parameters: Map<String, String>): List<JsonObject> =
         parseVodList(network.get(apiUrl(site.api, parameters)))
 
     suspend fun search(
         keyword: String,
-        previous: List<VideoWork> = emptyList(),
         onUpdate: (suspend (SearchResponse) -> Unit)? = null,
     ): SearchResponse {
         val cached = searchCacheMutex.withLock {
-            searchCache.entries.removeAll { clock() - it.value.first !in 0 until searchCacheTtlMillis }
-            searchCache[keyword]?.second
+            searchCache.evictExpired()
+            searchCache.get(keyword)
         }
-        if (cached != null) {
-            val ordered = if (previous.isEmpty()) cached else cached.copy(works = mergeSearchWorks(previous, cached.works))
-            return ordered.also { onUpdate?.invoke(it) }
-        }
+        if (cached != null) return cached.also { onUpdate?.invoke(it) }
         val sites = configStore.load().apiSite.values
         val sourceOrder = sites.mapIndexed { index, site -> site.id to index }.toMap()
         val index = WorkIndex(sourceOrder)
         val indexMutex = Mutex()
         val publishMutex = Mutex()
         val concurrency = Semaphore(networkTimeouts.searchConcurrency)
-        val successfulSites = mutableSetOf<String>()
+        var successfulSites = 0
         var snapshotVersion = 0L
         var publishedVersion = 0L
-
-        fun merge(response: SearchResponse) = if (previous.isEmpty()) response else response.copy(works = mergeSearchWorks(
-            previous, response.works,
-            sourceOrder = sourceOrder,
-            keepSource = { it.siteId in sourceOrder && it.siteId !in successfulSites },
-        ))
 
         suspend fun publish(versioned: Pair<Long, SearchResponse>?) {
             if (onUpdate == null || versioned == null) return
@@ -75,7 +65,7 @@ class CatalogClient internal constructor(
                                         val previousCount = index.sourceCount
                                         index.addPage(page)
                                         if (onUpdate != null && index.sourceCount > previousCount) {
-                                            ++snapshotVersion to merge(SearchResponse(keyword, index.snapshot()))
+                                            ++snapshotVersion to SearchResponse(keyword, index.snapshot())
                                         } else null
                                     }
                                     publish(snapshot)
@@ -83,7 +73,7 @@ class CatalogClient internal constructor(
                                 true
                             }
                             check(complete == true) { "站点搜索超过 ${networkTimeouts.searchSiteMs / 1000} 秒" }
-                            indexMutex.withLock { successfulSites += site.id }
+                            indexMutex.withLock { successfulSites++ }
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
@@ -93,34 +83,31 @@ class CatalogClient internal constructor(
                 }
             }.awaitAll()
         }
-        check(successfulSites.isNotEmpty() || index.sourceCount > 0) { "资源暂不可用" }
-        val response = SearchResponse(keyword, index.snapshot(), sites.size - successfulSites.size)
+        check(successfulSites > 0 || index.sourceCount > 0) { "资源暂不可用" }
+        val response = SearchResponse(keyword, index.snapshot())
         searchCacheMutex.withLock {
-            if (searchCacheTtlMillis > 0 && successfulSites.size == sites.size && index.sourceCount <= productDefaults.searchCacheMaxResults) {
-                searchCache.remove(keyword)
-                searchCache[keyword] = clock() to response
-                while (searchCache.size > productDefaults.searchCacheMaxEntries || searchCache.values.sumOf { entry ->
-                    entry.second.works.sumOf { it.sources.size }
-                } > productDefaults.searchCacheMaxResults) searchCache.remove(searchCache.keys.first())
+            if (searchCacheTtlMillis > 0 && successfulSites == sites.size && index.sourceCount <= productDefaults.searchCacheMaxResults) {
+                searchCache.put(keyword, response)
+                while (searchCache.size > 1 && searchCache.values.sumOf { entry ->
+                    entry.works.sumOf { it.sources.size }
+                } > productDefaults.searchCacheMaxResults) searchCache.removeOldest()
             }
         }
-        return merge(response)
+        return response
     }
 
     private suspend fun searchSite(
         site: SourceSite, keyword: String,
         onPage: suspend (List<SearchResult>) -> Unit,
     ) {
-        val seen = mutableSetOf<Int>()
         var page = 1
         do {
             // detail supports wd too and supplies year/type/poster needed for safe aggregation.
             val raw = network.get(apiUrl(site.api, mapOf("ac" to "detail", "wd" to keyword, "pg" to page.toString(), "pagesize" to productDefaults.searchPageSize.toString())))
             val response = wireJson.decodeFromString<SearchPage>(raw)
             val batch = response.results(site)
-            val added = batch.filter { seen.add(it.vodId) }
             val pageCount = response.pageCount()
-            if (added.isNotEmpty()) onPage(added)
+            if (batch.isNotEmpty()) onPage(batch)
             if (batch.isEmpty() || page >= pageCount) break
             page++
             check(page <= productDefaults.searchMaxPages) { "搜索分页超过 ${productDefaults.searchMaxPages} 页" }

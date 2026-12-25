@@ -6,7 +6,7 @@ from subprocess import check_output
 root = Path(__file__).resolve().parents[1]
 files = check_output(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], cwd=root).decode().split("\0")
 domain = "core/src/commonMain/kotlin/art/anjing/tigertv/domain/"
-active = ("AndroidTV/", "core/", "cli/", "web/", ".github/workflows/")
+active = ("android-tv/", "core/", "cli/", "web/", ".github/workflows/")
 collections = {item["collection"] for item in loads((root / "shared/douban-categories.json").read_text())}
 defaults = loads((root / "shared/product-defaults.json").read_text())
 config_apis = {site["api"] for site in loads((root / "shared/LunaTV-config.json").read_text())["api_site"].values()}
@@ -57,34 +57,38 @@ for name in files:
                 break
     if name.startswith("core/src/") and "art.anjing.tigertv.ui." in text:
         errors.append(f"{name}: Core depends on Android UI")
-    if name.startswith(("web/src/", "web/common/")) and "../server/" in text:
-        errors.append(f"{name}: browser/shared code depends on Gateway")
+    if name.startswith("web/"):
+        for ref in re.findall(r"""(?:from\s+|import\s*\(?\s*)['"](\.[^'"]+)['"]""", text):
+            target = (root / path.parent / ref).resolve().relative_to(root).as_posix()
+            for area in ("common", "ui", "player/src", "player/server", "shelf/src", "shelf/server"):
+                if not name.startswith(f"web/{area}/"):
+                    continue
+                allowed = [f"web/{area}/", "web/common/", "shared/"]
+                if area.endswith("/src"):
+                    allowed.append("web/ui/")
+                if not target.startswith(tuple(allowed)):
+                    errors.append(f"{name}: unexpected dependency on {target}")
     if any(
         f'"{collection}"' in text or f"'{collection}'" in text for collection in collections
     ):
         errors.append(f"{name}: use shared/douban-categories.json")
-    if name.startswith(("AndroidTV/src/main/", "core/src/commonMain/", "cli/src/", "web/src/")):
+    if name.startswith(("android-tv/src/main/", "core/src/commonMain/", "cli/src/", "web/player/src/")):
         for key, pattern in default_patterns.items():
             if pattern.search(text):
                 errors.append(f"{name}: use shared/product-defaults.json for {key}")
                 break
 
-snapshot = loads((root / "web/src/douban-snapshot.json").read_text())
+snapshot = loads((root / "web/player/src/douban-snapshot.json").read_text())
 if set(snapshot["categories"]) != collections:
     errors.append("Web recommendation snapshot keys differ from the shared categories")
 
-dockerfile = (root / "web/Dockerfile").read_text()
+dockerfile = (root / "web/player/Dockerfile").read_text()
 if "COPY shared/ /app/shared/" not in dockerfile.rsplit("\nFROM ", 1)[-1]:
-    errors.append("web/Dockerfile must copy shared/ into runtime stage")
+    errors.append("web/player/Dockerfile must copy shared/ into runtime stage")
 
-metadata_ts = (root / "web/server/metadata.ts").read_text()
-trusted_block = re.search(r"const trustedHttp =.*?(?=\nexport )", metadata_ts, re.DOTALL)
-if not trusted_block:
-    errors.append("web/server/metadata.ts trusted URL block missing")
-else:
-    for url in re.findall(r"https?://[^\s'\"`]+", trusted_block.group(0)):
-        if url not in config_apis:
-            errors.append(f"web/server/metadata.ts trusted URL missing from shared/LunaTV-config.json: {url}")
+for api in config_apis:
+    if not api.startswith("https://") or "url=" in api:
+        errors.append("Default metadata sources must use direct HTTPS endpoints")
 
 if errors:
     raise SystemExit("\n".join(errors))

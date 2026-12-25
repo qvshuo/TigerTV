@@ -2,7 +2,6 @@ package art.anjing.tigertv.core
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
-import kotlinx.serialization.json.Json
 
 @Serializable
 internal data class HlsHeuristics(
@@ -108,7 +107,7 @@ private fun smartAdIndices(vod: HlsVod, playlistUrl: String): Set<Int> {
     fun propose(start: Int, end: Int) {
         if (start >= end || (start until end).any { it in accepted }) return
         val seconds = segments.subList(start, end).sumOf { it.micros } / 1_000_000.0
-        if (seconds !in params.common.minSeconds..params.common.maxSeconds) return
+        if (!isAdDuration(seconds)) return
         accepted.addAll(start until end)
     }
 
@@ -156,3 +155,5 @@ private fun smartAdIndices(vod: HlsVod, playlistUrl: String): Set<Int> {
 
     return accepted
 }
+
+private fun isAdDuration(seconds: Double): Boolean = hlsHeuristics.common.run { seconds in minSeconds..maxSeconds }

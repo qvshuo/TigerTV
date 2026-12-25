@@ -29,6 +29,39 @@ class CoverResolver internal constructor(
     private val cache = linkedMapOf<String, StoredCover>()
     private val inFlight = mutableMapOf<String, CompletableDeferred<String?>>()
     private var cacheLoaded = false
+    private var dirty = false
+    private var pendingWrites = 0
+    private var lastFlushAt = 0L
+    @kotlin.concurrent.Volatile private var pendingSnapshot: Map<String, StoredCover>? = null
+
+    internal fun flushSync() {
+        val snapshot = pendingSnapshot ?: return
+        val written = cacheRead {
+            storage.writeAtomic(cachePath, wireJson.encodeToString(snapshot))
+            true
+        } == true
+        if (written && pendingSnapshot === snapshot) {
+            pendingSnapshot = null
+            dirty = false
+            pendingWrites = 0
+            lastFlushAt = clock()
+        }
+    }
+
+    private fun flushLocked(now: Long, force: Boolean = false) {
+        if (!dirty) return
+        if (!force && pendingWrites < 8 && now - lastFlushAt in 0 until 2_000L) return
+        val written = cacheRead {
+            storage.writeAtomic(cachePath, wireJson.encodeToString(cache))
+            true
+        } == true
+        if (written) {
+            dirty = false
+            pendingWrites = 0
+            pendingSnapshot = null
+            lastFlushAt = now
+        }
+    }
 
     suspend fun resolve(source: SearchResult): String? {
         val key = source.coverKey
@@ -68,7 +101,10 @@ class CoverResolver internal constructor(
                     cache.remove(key)
                     cache[key] = StoredCover(url, now)
                     while (cache.size > MAX_ENTRIES) cache.remove(cache.keys.first())
-                    cacheRead { storage.writeAtomic(cachePath, wireJson.encodeToString(cache)) }
+                    dirty = true
+                    pendingWrites++
+                    pendingSnapshot = LinkedHashMap(cache)
+                    flushLocked(now)
                 }
             }
             deferred.complete(url)

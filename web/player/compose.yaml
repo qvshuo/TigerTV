@@ -1,0 +1,17 @@
+name: web
+services:
+  tigertv:
+    image: "${TIGERTV_IMAGE:-tigertv-web:local}"
+    build:
+      context: ../..
+      dockerfile: web/player/Dockerfile
+      args:
+        TIGERTV_VERSION: "${TIGERTV_VERSION:-local}"
+    ports:
+      - "${TIGERTV_LISTEN:-0.0.0.0}:${TIGERTV_PORT:-4389}:4389"
+    environment:
+      TIGERTV_SITES: "${TIGERTV_SITES:-}"
+      TIGERTV_WEB_ORIGIN: "${TIGERTV_WEB_ORIGIN:-}"
+      DANMU_API_URL: "${DANMU_API_URL:-}"
+    read_only: true
+    restart: unless-stopped

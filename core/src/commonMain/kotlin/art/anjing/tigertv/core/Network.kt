@@ -10,7 +10,6 @@ import io.ktor.http.*
 import io.ktor.utils.io.readAvailable
 import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.coroutineContext
 
@@ -28,6 +27,7 @@ fun configureClient(client: HttpClient) = client.config {
 
 @Serializable
 internal data class NetworkTimeouts(
+    val shelfDetailMs: Long,
     val catalogRequestMs: Long,
     val searchSiteMs: Long,
     val recommendationRequestMs: Long,
@@ -52,6 +52,7 @@ class Network(private val client: HttpClient) {
             var redirect: String? = null
             val sendExtra = extraHeaders.isNotEmpty() && originKey(current) == initialOrigin
             val result = client.prepareRequest(current) {
+                method = HttpMethod.Get
                 header(HttpHeaders.UserAgent, USER_AGENT)
                 if (sendExtra) extraHeaders.forEach { (name, value) -> header(name, value) }
                 timeout {
@@ -60,9 +61,11 @@ class Network(private val client: HttpClient) {
                     this.socketTimeoutMillis = socketDeadline
                 }
             }.execute { response ->
-                if (response.status.value in redirectStatuses) {
-                    redirect = resolveUrl(current, response.headers[HttpHeaders.Location] ?: error("Missing redirect location"))
+                val status = response.status.value
+                if (status in redirectStatuses) {
+                    val next = resolveUrl(current, response.headers[HttpHeaders.Location] ?: error("Missing redirect location"))
                     check(hop < 10) { "Too many redirects" }
+                    redirect = next
                     null
                 } else {
                     if (!response.status.isSuccess()) throw HttpStatusException(response.status.value)

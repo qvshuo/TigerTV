@@ -13,7 +13,7 @@ class HlsAdFilterTest {
             fixture.getValue("endMs").jsonPrimitive.long)), result.removed)
     }
 
-    @Test fun sharedHeuristicsAndImplicitIvPreserveOriginalSegmentSequence() {
+    @Test fun sharedHeuristicsPreserveCleanSegments() {
         val cases = Json.parseToJsonElement(contractFixture("hls-smart.sample.json")).jsonArray
         for (element in cases) {
             val fixture = element.jsonObject

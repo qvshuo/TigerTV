@@ -28,11 +28,13 @@ class HistoryStore internal constructor(
     private var lastRead: PlaybackRead? = null
     private var lastHistoryRead: HistoryRead? = null
 
-    private fun readPlayedSources(): PlaybackRead {
+    private fun readPlayedSources(checkDisk: Boolean = true): PlaybackRead {
+        val cached = lastRead
+        if (!checkDisk && cached != null && cached.epoch == playbackEpoch) return cached
         val mtime = storage.modifiedAt(playedSourcesPath)
-        lastRead?.takeIf { mtime != null && it.mtime == mtime && it.epoch == playbackEpoch }?.let { return it }
+        cached?.takeIf { mtime != null && it.mtime == mtime && it.epoch == playbackEpoch }?.let { return it }
         val text = cacheRead { storage.read(playedSourcesPath) } ?: "{}"
-        val stored = lastRead?.takeIf { it.text == text }?.stored
+        val stored = cached?.takeIf { it.text == text }?.stored
             ?: cacheRead { wireJson.decodeFromString<PlaybackHistory>(text) }
             ?: PlaybackHistory()
         return PlaybackRead(text, stored, mtime, playbackEpoch).also { lastRead = it }
@@ -44,8 +46,15 @@ class HistoryStore internal constructor(
         history
     }
 
-    suspend fun rememberRecentPoster(workId: String, url: String) = playbackMutex.withLock {
+    suspend fun removeRecent(item: RecentPlayback) = playbackMutex.withLock {
         val saved = readPlayedSources().stored
+        val work = saved.byWork[item.workId] ?: return@withLock
+        if (work.recent?.playedAt != item.playedAt) return@withLock
+        savePlayedSources(saved.copy(byWork = saved.byWork + (item.workId to work.copy(recent = null))))
+    }
+
+    suspend fun rememberRecentPoster(workId: String, url: String) = playbackMutex.withLock {
+        val saved = readPlayedSources(checkDisk = false).stored
         val work = saved.byWork[workId] ?: return@withLock
         val recent = work.recent ?: return@withLock
         if (recent.cardPoster == url) return@withLock
@@ -56,10 +65,10 @@ class HistoryStore internal constructor(
     suspend fun recordPlayback(
         workId: String, site: String, line: String, episode: String,
         source: SearchResult, index: Int,
-        cardSource: SearchResult = source, cardPoster: String? = null,
+        cardSource: SearchResult = source, cardPoster: String? = null, uniqueEpisode: Boolean = false,
     ) = playbackMutex.withLock {
         require(workId.isNotBlank() && site.isNotBlank() && line.isNotBlank() && source.site == site)
-        val saved = readPlayedSources().stored
+        val saved = readPlayedSources(checkDisk = false).stored
         val sourceKey = source.coverKey
         val work = saved.byWork[workId]
         val bookmark = PlaybackBookmark(line, episode, index)
@@ -73,7 +82,18 @@ class HistoryStore internal constructor(
             cardSource = work?.recent?.cardSource ?: cardSource,
             cardPoster = cardPoster ?: work?.recent?.cardPoster,
         )
-        val byWork = pruneWorks(saved.byWork + (workId to WorkPlayback(site, resources, work?.positions.orEmpty(), recent, sourceKey)))
+        var positions = work?.positions.orEmpty()
+        if (uniqueEpisode) {
+            val lines = positions[sourceKey].orEmpty()
+            val entries = lines[line].orEmpty()
+            val previousPosition = entries.uniquePosition(episode)
+            val key = episodePositionKey(episode, index)
+            if (previousPosition != null && previousPosition.key != key) {
+                val moved = entries - previousPosition.key + (key to previousPosition.value)
+                positions = positions + (sourceKey to (lines + (line to moved)))
+            }
+        }
+        val byWork = pruneWorks(saved.byWork + (workId to WorkPlayback(site, resources, positions, recent, sourceKey)))
         val updated = saved.copy(recentSite = site, recentSiteKey = source.siteKey, byWork = byWork)
         if (updated != saved) savePlayedSources(updated)
     }
@@ -83,7 +103,7 @@ class HistoryStore internal constructor(
         positionMillis: Long, progressPercent: Int? = null, sourceKey: String, index: Int,
     ) = playbackMutex.withLock {
         require(workId.isNotBlank() && site.isNotBlank() && line.isNotBlank() && sourceKey.isNotBlank() && positionMillis >= 0)
-        val saved = readPlayedSources().stored
+        val saved = readPlayedSources(checkDisk = false).stored
         val work = saved.byWork[workId] ?: return@withLock
         val positionKey = episodePositionKey(episode, index)
         val sitePositions = work.positions[sourceKey].orEmpty()
@@ -184,9 +204,7 @@ data class PlaybackHistory internal constructor(
         byWork[workId]?.resources?.get(source.coverKey)
 
     fun position(workId: String, source: SearchResult, line: PlaybackSource, index: Int): Long {
-        val episode = line.episodes.getOrNull(index) ?: return 0
-        val work = byWork[workId] ?: return 0
-        return work.positions[source.coverKey]?.get(line.id)?.get(episodePositionKey(episode.name, index)) ?: 0
+        return line.position(byWork[workId]?.positions?.get(source.coverKey)?.get(line.id), index)
     }
 
     fun preferredSource(work: VideoWork, available: List<SearchResult> = work.sources): SearchResult {

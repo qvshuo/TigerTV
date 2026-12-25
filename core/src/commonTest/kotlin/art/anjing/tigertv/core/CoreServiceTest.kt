@@ -238,8 +238,7 @@ class CoreServiceTest {
 
     @Test fun sharedRepositoryFixtures() = runTest {
         val sites = parseConfig(contractFixture("config.sample.json")).apiSite.values
-        assertEquals(listOf("🎬-爱奇艺-" to "ad_filter_verified", "🎬金鹰点播" to null,
-            "🎬抽样来源" to "no_gambling_in_samples"), sites.map { it.name to it.recommendation?.code })
+        assertEquals(listOf("🎬-爱奇艺-", "🎬金鹰点播", "🎬抽样来源"), sites.map { it.name })
         val search = wireJson.decodeFromString<art.anjing.tigertv.domain.SearchResponse>(contractFixture("search.sample.json"))
         val fetch = wireJson.decodeFromString<art.anjing.tigertv.domain.FetchResponse>(contractFixture("fetch.sample.json"))
         assertEquals(1, search.works.first().sources.first().vodId)

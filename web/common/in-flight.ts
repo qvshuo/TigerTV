@@ -54,12 +54,4 @@ export function createInFlightDeduper<T = unknown>() {
   }
 }
 
-const sharedDeduper = createInFlightDeduper()
-
-export function joinRequest<T>(key: string, signal: AbortSignal) {
-  return sharedDeduper.join<T>(key, signal)
-}
-
-export function dedupeRequest<T>(key: string, signal: AbortSignal, start: (shared: AbortSignal) => Promise<T>): Promise<T> {
-  return sharedDeduper.dedupe(key, signal, start)
-}
+export const { join: joinRequest, dedupe: dedupeRequest } = createInFlightDeduper()

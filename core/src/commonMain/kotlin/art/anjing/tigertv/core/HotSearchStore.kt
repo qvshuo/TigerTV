@@ -41,7 +41,7 @@ class HotSearchStore internal constructor(
         val slot = slots.getValue(category)
         return slot.lock.withLock {
             val now = clock()
-            val path = "$directory/hot-cards-v2-${collection.id}.json"
+            val path = "$directory/hot-cards-first-${collection.id}.json"
             val cached = slot.cached
                 ?: cacheRead { storage.read(path)?.let { text -> wireJson.decodeFromString<HotSearchCache>(text) } }
                     ?.also { slot.cached = it }
@@ -51,28 +51,20 @@ class HotSearchStore internal constructor(
             try {
                 val pageSize = productDefaults.doubanPageSize
                 val items = linkedMapOf<String, HotSearchItem>()
-                var start = 0
-                do {
-                    val raw = network.get(
-                        "https://m.douban.com/rexxar/api/v2/subject_collection/${collection.collection}/items?start=$start&count=$pageSize",
-                        networkTimeouts.recommendationRequestMs,
-                        mapOf("Referer" to "https://m.douban.com/tv/${collection.id}"),
+                val raw = network.get(
+                    "https://m.douban.com/rexxar/api/v2/subject_collection/${collection.collection}/items?playable=0&start=0&count=$pageSize",
+                    networkTimeouts.recommendationRequestMs,
+                    mapOf("Referer" to "https://m.douban.com/subject_collection/${collection.collection}"),
+                )
+                val page = wireJson.decodeFromString<HotSearchPage>(raw)
+                for (item in page.items.take(pageSize)) {
+                    if (item.id.isBlank() || item.title.isBlank() || item.id in items) continue
+                    items[item.id] = HotSearchItem(
+                        item.id, item.title.trim(), item.year.trim(), item.pic?.large.orEmpty().trim(),
+                        item.rating?.value?.takeIf { it > 0 && it <= 10 },
+                        (item.rating?.count ?: 0).coerceAtLeast(0), item.status,
                     )
-                    val page = wireJson.decodeFromString<HotSearchPage>(raw)
-                    val previousSize = items.size
-                    for (item in page.items) {
-                        if (item.id.isBlank() || item.title.isBlank() || item.id in items) continue
-                        items[item.id] = HotSearchItem(
-                            item.id, item.title.trim(), item.year.trim(), item.pic?.large.orEmpty().trim(),
-                            item.rating?.value?.takeIf { it > 0 && it <= 10 },
-                            (item.rating?.count ?: 0).coerceAtLeast(0), item.status,
-                        )
-                    }
-                    start += page.items.size
-                    val hasMore = page.total?.let { start < it } ?: (page.items.size >= pageSize)
-                    val advanced = items.size > previousSize
-                    if (advanced && hasMore) onUpdate?.invoke(items.values.toList())
-                } while (advanced && hasMore)
+                }
                 val titles = items.values.toList()
                 check(titles.isNotEmpty()) { "热门剧集为空" }
                 val entry = HotSearchCache(clock(), titles)

@@ -1,6 +1,6 @@
 # 弹幕开发
 
-服务由用户独立运行。自定义基址可有令牌路径，追加 API 路径时必须保留此前缀。Web 可通过运行时环境变量 `DANMU_API_URL`（在 `web/.env` 中配置）由 Gateway 提供同源只读白名单转发（`/api/metadata/danmaku/`），Gateway 侧具备 LRU 缓存、并发请求合并（Singleflight）、Gzip 压缩与 `X-TigerTV-Error` 错误分类透传（401/403/429 受限、408/504 超时、502 服务异常或不可达）；Android TV 发布构建可通过 GitHub Secret `DANMU_API_URL` 编译期注入内置默认地址；两端设置页均只编辑用户自定义覆盖地址、不回显默认地址，自定义地址优先。双端客户端均具备持久化轨道缓存、搜索与选集缓存、自动匹配与手动选择分离存储、瞬时异常有限重试、并发先到先显自动升级以及播放器级连播下一集预取，并在异常日志与存储键中对基址与令牌脱敏。服务内的作品与剧集 ID 不跨实例复用，来源字段也不代表作品原播平台。评论时间与参考时长以秒计，客户端不重复应用服务端偏移。[上游 danmu_api](https://github.com/huangxd-/danmu_api)
+服务由用户独立运行。自定义基址可有令牌路径，追加 API 路径时必须保留此前缀。Web 可通过运行时环境变量 `DANMU_API_URL`（在 `web/player/.env` 中配置）由 Gateway 提供同源只读白名单转发（`/api/metadata/danmaku/`），Gateway 侧具备 LRU 缓存、并发请求合并（Singleflight）、Gzip 压缩与 `X-TigerTV-Error` 错误分类透传（401/403/429 受限、408/504 超时、502 服务异常或不可达）；Android TV 发布构建可通过 GitHub Secret `DANMU_API_URL` 编译期注入内置默认地址；两端设置页均只编辑用户自定义覆盖地址、不回显默认地址，自定义地址优先。双端客户端均具备持久化轨道缓存、搜索与选集缓存、自动匹配与手动选择分离存储、瞬时异常有限重试、并发先到先显自动升级以及播放器级连播下一集预取，并在异常日志与存储键中对基址与令牌脱敏。服务内的作品与剧集 ID 不跨实例复用，来源字段也不代表作品原播平台。评论时间与参考时长以秒计，客户端不重复应用服务端偏移。[上游 danmu_api](https://github.com/huangxd-/danmu_api)
 
 `DANMU_API_URL` 可向 `./gradlew :core:jvmTest --tests '*DanmakuLiveTest' --rerun-tasks` 提供本机测试地址。调查完整轨道时关闭服务端全量采样限制。
 
@@ -8,7 +8,7 @@
 
 Android TV 的 `DanmakuState` 和 Web 的 `danmaku/session.svelte.ts` 分别持有当前会话的请求、轨道和手动选择。匹配、优先级和 Canvas 行为见[跨端契约](../contract.md#播放与弹幕)。
 
-Android `LiveDanmakuPlaybackTest` 用 `media_url`、`next_media_url`、`media_site`、`work_title` 和 `danmu_url` 验证播放与会话隔离。仅提供本机参数。
+Android `LiveDanmakuPlaybackTest` 已精简移除；弹幕回退与渐进升级由 `DanmakuFallbackTest` 与 `DanmakuProgressiveTest` 覆盖。
 
 ## 本地目录采集
 

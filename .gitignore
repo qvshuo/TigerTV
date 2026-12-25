@@ -29,7 +29,22 @@ artifacts/
 
 /web/node_modules/
 /web/dist/
+/web/*/dist/
 
-/web/.env
-/web/.env.*
-!/web/.env.example
+/web/.env*
+/shelf/data/
+/shelf/cache/
+/shelf/.env*
+/shelf/settings.json
+/shelf/compose.override.yaml
+
+/web/player/.env
+/web/player/.env.*
+!/web/player/.env.example
+
+/web/shelf/data/
+/web/shelf/.env*
+/web/shelf/compose.override.yaml
+/web/shelf/settings.json
+/web/shelf/cache/
+/web/shelf/media/

@@ -2,17 +2,20 @@ import { spyOn, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import Hls from 'hls.js'
-import { object, parseJson } from '../common/http.ts'
-import { integer, parseConfig, parseLines, webUrl, workId } from '../src/api.ts'
-import { playlistLoader, rateAwareAbr } from '../src/hls-loader.ts'
-import { hlsVideoVariants } from '../src/hls-prefetch-playlist.ts'
-import { fragmentLoader } from '../src/hls-prefetch.ts'
-import { filterPlaylist, effectiveTime, originalTime } from '../src/hls.ts'
-import { autoMatch, shouldUpgrade } from '../src/danmaku/selection.ts'
-import { DanmakuClient } from '../src/danmaku/client.ts'
-import { drawComments, fitsDanmaku } from '../src/danmaku/canvas.ts'
-import { matchingEpisode, titleCandidates, titleRank } from '../src/danmaku/matching.ts'
-import { getBookmark, getDanmakuChoice, getPosition, getRecent, getSavedDanmakuEnabled, getSettings, getSpeed, getVolume, recordStarted, saveDanmakuChoice, saveDanmakuEnabled, savePosition, saveSpeed, saveVolume } from '../src/storage.ts'
+import { parseJson } from '../common/http.ts'
+import { parseConfig, webUrl } from '../player/src/api.ts'
+import { integer, parseLines, workId } from '../common/catalog.ts'
+import { filterPlaylist, effectiveTime, originalTime, hlsVideoVariants } from '../common/hls.ts'
+import { createSourceHealth } from '../player/src/source-health.ts'
+import { isValidTsPacket, shouldRemoveInsertedWindow } from '../shelf/server/media.ts'
+import { normalizeMediaDir } from '../shelf/server/library.ts'
+import { playlistLoader, rateAwareAbr } from '../player/src/hls-loader.ts'
+import { fragmentLoader } from '../player/src/hls-prefetch.ts'
+import { autoMatch, shouldUpgrade } from '../player/src/danmaku/selection.ts'
+import { DanmakuClient } from '../player/src/danmaku/client.ts'
+import { drawComments, fitsDanmaku } from '../player/src/danmaku/canvas.ts'
+import { matchingEpisode, titleCandidates, titleRank } from '../player/src/danmaku/matching.ts'
+import { getBookmark, getDanmakuChoice, getPosition, getRecent, getSavedDanmakuEnabled, getSettings, getSpeed, getVolume, recordStarted, saveDanmakuChoice, saveDanmakuEnabled, savePosition, saveSpeed, saveVolume } from '../player/src/storage.ts'
 
 const fixture = name => readFileSync(new URL(`../../docs/fixtures/${name}.sample.json`, import.meta.url), 'utf8')
 const json = name => JSON.parse(fixture(name))
@@ -124,11 +127,11 @@ test('MacCMS input, first-arrival identity, preserved parameters and playback gr
     { id: '1', name: 'B', episodes: [{ name: '第二集', url: 'https://example.test/a?q=$1' }] },
   ])
   const config = parseConfig({ api_site: {
-    a: { name: '🎬A', recommendation: 'ad_filter_verified' },
+    a: { name: '🎬A' },
     b: { name: '🎬A' },
   } })
   assert.deepEqual(config, [
-    { name: '🎬A', gateway: 'a', recommendation: 'ad_filter_verified', ambiguousName: true },
+    { name: '🎬A', gateway: 'a', ambiguousName: true },
     { name: '🎬A', gateway: 'b', ambiguousName: true },
   ])
   assert.equal(webUrl('https://media.example/剧集%2F/第一集.m3u8?token=猫+2'),
@@ -239,9 +242,10 @@ test('match season, date and parts, and upgrade only a compatible cut', () => {
 
 test('work-wide speed, volume settings, separate episode progress and recent deduplication', () => {
   const store = new Map()
+  const savedLocalStorage = globalThis.localStorage
   globalThis.localStorage = { getItem: key => store.get(key), setItem: (key, value) => store.set(key, value) }
+  try {
   assert.equal(getSettings().autoNext, true)
-  assert.equal(getSettings().filterAds, true)
   const first = { site: { name: '360', api: '' }, id: 10 }
   const second = { site: { name: '暴风', api: '' }, id: 22 }
   const work = { id: '逐玉', display: first, sources: [first, second] }
@@ -273,6 +277,9 @@ test('work-wide speed, volume settings, separate episode progress and recent ded
   saveVolume(0.42, true, true)
   assert.deepEqual(getVolume(true), { volume: 0.42, muted: true })
   assert.deepEqual(getVolume(false), { volume: 1, muted: false })
+  } finally {
+    globalThis.localStorage = savedLocalStorage
+  }
 })
 
 test('unverified playlist signals never remove a segment', () => {
@@ -368,6 +375,7 @@ test('automatic danmaku uses a same-date fallback while the preferred track is p
 
 test('duplicate episode labels, separate positions and hashed danmaku server keys', () => {
   const store = new Map()
+  const savedLocalStorage = globalThis.localStorage
   globalThis.localStorage = {
     get length() { return store.size },
     key: index => [...store.keys()][index] ?? null,
@@ -375,6 +383,7 @@ test('duplicate episode labels, separate positions and hashed danmaku server key
     setItem: (key, value) => store.set(key, value),
     removeItem: key => store.delete(key),
   }
+  try {
   const source = { id: 1, site: { name: 'same site' } }
   const selection = { work: { id: 'duplicate-test' }, source, line: 'first', episode: 'Episode', index: 0 }
   const anotherIndex = { ...selection, index: 1 }
@@ -395,6 +404,9 @@ test('duplicate episode labels, separate positions and hashed danmaku server key
   for (const key of store.keys()) {
     assert.equal(key.includes('secret-token'), false)
     assert.equal(key.includes('danmu.example.com'), false)
+  }
+  } finally {
+    globalThis.localStorage = savedLocalStorage
   }
 })
 
@@ -435,4 +447,43 @@ test('lane collision checks entry and catch-up, and a seek redraws the active wi
     if (savedDpr === undefined) delete globalThis.devicePixelRatio
     else globalThis.devicePixelRatio = savedDpr
   }
+})
+
+test('source health cools down repeated failures and recovers on success', () => {
+  let now = 1000
+  const health = createSourceHealth(() => now)
+  health.recordFailure('bad')
+  assert.equal(health.isCoolingDown('bad'), false)
+  health.recordFailure('bad')
+  assert.equal(health.isCoolingDown('bad'), true)
+  assert.deepEqual(health.orderCandidates(['bad', 'good'], id => id), ['good', 'bad'])
+  health.recordSuccess('bad', 250)
+  assert.equal(health.isCoolingDown('bad'), false)
+  assert.deepEqual(health.orderCandidates(['bad', 'good'], id => id), ['bad', 'good'])
+  now += 1_000_000
+  assert.equal(health.isCoolingDown('bad'), false)
+})
+
+test('shelf validates TS sync bytes, stream-signature ad windows, and mediaDir paths', () => {
+  const valid = new Uint8Array(376)
+  valid[0] = 0x47
+  valid[188] = 0x47
+  assert.equal(isValidTsPacket(valid), true)
+  const html = new TextEncoder().encode('<html>error</html>'.padEnd(200, ' '))
+  assert.equal(isValidTsPacket(html), false)
+  const brokenSecond = new Uint8Array(376)
+  brokenSecond[0] = 0x47
+  brokenSecond[188] = 0x00
+  assert.equal(isValidTsPacket(brokenSecond), false)
+
+  const mainSig = 'h264|1920x1080|yuv420p|25/1|aac|48000|2'
+  const adSameRes = 'h264|1920x1080|yuv420p|30/1|aac|44100|2'
+  assert.equal(shouldRemoveInsertedWindow(mainSig, mainSig, adSameRes), true)
+  assert.equal(shouldRemoveInsertedWindow(mainSig, mainSig, mainSig), false)
+  assert.equal(shouldRemoveInsertedWindow(mainSig, adSameRes, adSameRes), false)
+
+  assert.equal(normalizeMediaDir(''), '/media')
+  assert.equal(normalizeMediaDir('/mnt/media/'), '/mnt/media')
+  assert.equal(normalizeMediaDir('relative/path'), undefined)
+  assert.equal(normalizeMediaDir('/media/../etc'), undefined)
 })

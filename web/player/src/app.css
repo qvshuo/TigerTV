@@ -1,0 +1,72 @@
+@import "../../ui/base.css";
+
+.update-banner { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); margin-bottom: var(--space-4); }
+.hot-categories { margin-bottom: var(--space-3); }
+.recent-strip { list-style: none; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-2); padding-block-end: var(--space-3); }
+.recent-card {
+  width: 100%; height: 100%; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-card);
+  text-align: left; padding: var(--space-2); display: grid; grid-template-columns: minmax(1.8rem, 3rem) minmax(0, 1fr);
+  align-items: center; gap: var(--space-2); transition: background-color 120ms, border-color 120ms;
+}
+.recent-card:active { background: var(--pressed); }
+.recent-card:focus-visible { background: var(--hover); border-color: var(--control-line); }
+.recent-card-meta { min-width: 0; }
+.recent-card strong, .recent-card small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.recent-card strong { font-weight: var(--label-weight); }
+.recent-card small { margin-top: var(--space-1); }
+.recent-card .poster { border-radius: var(--radius-control); }
+.recent-card .poster-fallback { font-size: 1.25rem; }
+@media (max-width: 56rem) {
+  .recent-strip { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: min(12rem, 80%); overflow-x: auto; overscroll-behavior-x: contain; scroll-snap-type: x proximity; }
+  .recent-strip > li { min-width: 0; scroll-snap-align: start; }
+  .recent-card { font-size: var(--text-sm); }
+  .recent-card small { font-size: var(--meta-size); }
+}
+.recent-strip > li { position: relative; }
+.recent-card { padding-inline-end: var(--target-size); }
+.recent-remove {
+  display: grid; place-items: center; position: absolute; inset: 0 0 auto auto;
+  width: var(--target-size); height: var(--target-size); color: var(--muted); border-radius: var(--radius-control);
+}
+.recent-remove:focus-visible { color: var(--accent); }
+@media (hover: hover) and (pointer: fine) {
+  .recent-strip li:not(:hover, :focus-within) .recent-remove { opacity: 0; }
+  .recent-remove:hover { color: var(--accent); }
+}
+@media (max-width: 42rem) {
+  .hot-categories { flex-wrap: nowrap; overflow-x: auto; overscroll-behavior-x: contain; padding: var(--space-1); margin-inline: calc(-1 * var(--space-1)); }
+  .hot-categories .choice { flex: none; }
+}
+@media (hover: hover) and (pointer: fine) {
+  .recent-card:hover:not(:active) { background: var(--hover); border-color: var(--control-line); }
+}
+tiger-video-player { display: contents; }
+.video-surface { --media-video-border-radius: var(--radius-card); display: block; width: 100%; aspect-ratio: 16 / 9; }
+.video-surface[data-web-fullscreen] {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100dvh;
+  aspect-ratio: auto;
+  z-index: 1000;
+  background: #000;
+  --media-video-border-radius: 0;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+html:has(.video-surface[data-web-fullscreen]) {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+.video-surface > video, .video-surface > hlsjs-video { display: block; width: 100%; height: 100%; object-fit: contain; }
+.danmaku-layer { position: absolute; inset: 0 auto auto 0; width: 100%; overflow: hidden; z-index: 11; pointer-events: none; }
+.danmaku { position: absolute; inset: 0; width: 100%; height: 100%; }
+.player-meta { display: flex; align-items: start; justify-content: space-between; flex-wrap: wrap; gap: var(--space-4); margin-block-start: var(--space-3); }
+.player-meta > div { min-width: 0; }
+.player-meta h1 { margin-block-end: var(--space-1); overflow-wrap: anywhere; }
+.player-actions { display: flex; flex-wrap: wrap; align-items: stretch; gap: var(--space-1) var(--space-2); }
+.danmaku-toggle { display: inline-flex; min-height: var(--control-height); gap: var(--space-2); align-items: center; padding-inline: var(--space-2); font-size: var(--control-font); cursor: pointer; }
+.episode-dialog:modal { display: flex; flex-direction: column; gap: var(--space-3); overflow: hidden; }
+.episode-dialog > form { flex: none; }
+.episode-picker { overflow-y: auto; overscroll-behavior: contain; padding: var(--space-1); scroll-padding-block: var(--space-1); }
+.picker-status:not(:empty) { margin-top: var(--space-3); }
+.picker-action { margin-top: var(--space-3); }

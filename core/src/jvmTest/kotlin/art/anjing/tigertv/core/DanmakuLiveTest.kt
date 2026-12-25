@@ -9,8 +9,8 @@ class DanmakuLiveTest {
     @Test fun deployedServerReturnsRealEpisodesAndComments() = runBlocking {
         val base = System.getenv("DANMU_API_URL") ?: return@runBlocking
         val http = configureClient(HttpClient())
+        val client = DanmakuClient(Network(http), base)
         try {
-            val client = DanmakuClient(Network(http), base)
             val works = listOf("嫁金钗" to "第1集", "逐玉" to "第1集", "后会友期" to "第20261022期第01期")
             for ((work, label) in works) {
                 var matched: DanmakuMatch? = null
@@ -19,6 +19,9 @@ class DanmakuLiveTest {
                 val count = matched.track.comments.count { it.mode == 1 }
                 println("$work ${matched.title.source}: episode=${matched.episode.title}, mode1=$count, durationMs=${matched.track.referenceDurationMs}")
             }
-        } finally { http.close() }
+        } finally {
+            client.close()
+            http.close()
+        }
     }
 }

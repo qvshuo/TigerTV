@@ -21,22 +21,21 @@ class HotSearchTest {
         } finally { core.close() }
     }
 
-    @Test fun readsAllRecommendationPagesAndKeepsFirstOccurrence() = runTest {
+    @Test fun readsOnlyFirstRecommendationPage() = runTest {
         val starts = mutableListOf<String>()
         val core = CoreService("cache", storage = MemoryStorage(), client = configureClient(HttpClient(testEngine { request ->
             val start = requireNotNull(request.url.parameters["start"])
             starts += start
-            val items = if (start == "0") (1..50).joinToString(",") { """{"id":"$it","title":"剧$it"}""" }
-                else """{"id":"50","title":"重复"},{"id":"51","title":"剧51"}"""
+            assertEquals("0", request.url.parameters["playable"])
+            assertEquals("50", request.url.parameters["count"])
+            val items = (1..50).joinToString(",") { """{"id":"$it","title":"剧$it"}""" }
             respond("""{"total":52,"subject_collection_items":[$items]}""")
         })))
         try {
-            val batches = mutableListOf<Int>()
-            val titles = core.hotSearch.load("chinese") { batches += it.size }
-            assertEquals(listOf(50), batches)
-            assertEquals(listOf("0", "50"), starts)
-            assertEquals(51, titles.size)
-            assertEquals(listOf("剧50", "剧51"), titles.takeLast(2).map { it.title })
+            val titles = core.hotSearch.load("chinese")
+            assertEquals(listOf("0"), starts)
+            assertEquals(50, titles.size)
+            assertEquals("剧50", titles.last().title)
         } finally { core.close() }
     }
 
@@ -65,7 +64,7 @@ class HotSearchTest {
             assertEquals("m.douban.com", request.url.host)
             assertTrue(request.url.encodedPath.contains("tv_domestic/items"))
             assertEquals(USER_AGENT, request.headers["User-Agent"])
-            assertEquals("https://m.douban.com/tv/chinese", request.headers["Referer"])
+            assertEquals("https://m.douban.com/subject_collection/tv_domestic", request.headers["Referer"])
             if (unavailable) respond("", HttpStatusCode.ServiceUnavailable)
             else respond("""{"subject_collection_items":[{"id":"热门甲","title":" 热门甲 "},{"id":"热门甲","title":"热门甲"},{"id":"","title":""},${(1..15).joinToString(",") { """{"id":"剧$it","title":"剧$it"}""" }}]}""")
         })), clock = { now })
@@ -159,8 +158,8 @@ class HotSearchTest {
             assertEquals(1, started)
             job.cancelAndJoin()
             assertEquals(1, cancelled)
-            assertTrue(store.files.containsKey("cache/hot-cards-v2-chinese.json"))
-            assertFalse(store.files.containsKey("cache/hot-cards-v2-korean.json"))
+            assertTrue(store.files.containsKey("cache/hot-cards-first-chinese.json"))
+            assertFalse(store.files.containsKey("cache/hot-cards-first-korean.json"))
         } finally { core.close() }
     }
 
@@ -174,7 +173,7 @@ class HotSearchTest {
             runCurrent()
             job.cancelAndJoin()
             assertTrue(job.isCancelled)
-            assertFalse(store.files.containsKey("cache/hot-cards-v2-chinese.json"))
+            assertFalse(store.files.containsKey("cache/hot-cards-first-chinese.json"))
         } finally { core.close() }
     }
 }

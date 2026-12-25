@@ -161,29 +161,29 @@ jobs:
           mkdir -p ~/.android
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > ~/.android/debug.keystore
           keytool -exportcert -keystore ~/.android/debug.keystore -storepass "$CI_RELEASE_STORE_PASSWORD" -alias "$CI_RELEASE_KEY_ALIAS" | sha256sum | grep -F "$ANDROID_SIGNING_CERT_SHA256"
-          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then cp ~/.android/debug.keystore AndroidTV/release.keystore; fi
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then cp ~/.android/debug.keystore android-tv/release.keystore; fi
       - name: Test core and Android TV
         run: |
-          ./AndroidTV/gradlew :core:jvmTest testDebugUnitTest lintDebug
+          ./android-tv/gradlew :core:jvmTest testDebugUnitTest lintDebug
       - name: Build debug APK
         if: github.event_name != 'workflow_dispatch' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-        run: ./AndroidTV/gradlew assembleDebug
+        run: ./android-tv/gradlew assembleDebug
       - name: Build signed release
         if: github.event_name == 'workflow_dispatch'
         env:
-          CI_RELEASE_STORE_FILE: ${{ github.workspace }}/AndroidTV/release.keystore
+          CI_RELEASE_STORE_FILE: ${{ github.workspace }}/android-tv/release.keystore
           CI_RELEASE_STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           CI_RELEASE_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           CI_RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           DANMU_API_URL: ${{ secrets.DANMU_API_URL }}
         run: |
-          ./AndroidTV/gradlew assembleRelease
+          ./android-tv/gradlew assembleRelease
       - name: Package universal APK
         if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         run: |
           mkdir -p artifacts
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then VARIANT=release; NAME=universal; else VARIANT=debug; NAME=debug; fi
-          APK_DIR="AndroidTV/build/outputs/apk/$VARIANT"
+          APK_DIR="android-tv/build/outputs/apk/$VARIANT"
           APK_FILE=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["elements"][0]["outputFile"])' "$APK_DIR/output-metadata.json")
           "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --print-certs "$APK_DIR/$APK_FILE" | grep -F "certificate SHA-256 digest: $ANDROID_SIGNING_CERT_SHA256"
           unzip -Z1 "$APK_DIR/$APK_FILE" | grep '^lib/' > build-apk-libraries.txt
@@ -201,7 +201,7 @@ jobs:
 
       - name: Remove signing key
         if: always()
-        run: rm -f AndroidTV/release.keystore ~/.android/debug.keystore
+        run: rm -f android-tv/release.keystore ~/.android/debug.keystore
 
   build-web:
     runs-on: ubuntu-latest
@@ -218,14 +218,17 @@ jobs:
         run: |
           bun install --frozen-lockfile
           bun run check
+          bun run check:shelf
           bun test
+      - name: Check TigerShelf
+        run: sh web/shelf/check.sh
       - name: Build and package Web image
         run: |
           TIGERTV_VERSION=$(python3 -c 'import tomllib; print(tomllib.load(open("gradle/libs.versions.toml", "rb"))["versions"]["tigertv"])')
           export TIGERTV_VERSION TIGERTV_IMAGE="tigertv-web:$TIGERTV_VERSION"
-          docker compose -f web/docker-compose.yml config --quiet
-          docker compose -f web/docker-compose.yml -f web/compose.network.yaml config --quiet
-          docker compose -f web/docker-compose.yml build
+          docker compose -f web/player/compose.yaml config --quiet
+          docker compose -f web/player/compose.yaml -f web/player/compose.network.yaml config --quiet
+          docker compose -f web/player/compose.yaml build
           mkdir -p artifacts
           docker image save "$TIGERTV_IMAGE" | gzip > artifacts/TigerTV-Web-Linux-x86_64.tar.gz
           cd artifacts

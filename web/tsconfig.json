@@ -1,9 +1,9 @@
 {
   "compilerOptions": {
-    "target": "ES2022",
+    "target": "ES2024",
     "module": "ESNext",
     "moduleResolution": "bundler",
-    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "lib": ["ES2024", "DOM", "DOM.Iterable"],
     "types": ["vite/client", "bun"],
     "strict": true,
     "isolatedModules": true,
@@ -12,5 +12,5 @@
     "noEmit": true,
     "skipLibCheck": true
   },
-  "include": ["src/**/*.ts", "src/**/*.svelte", "vite.config.ts", "server/**/*.ts", "common/**/*.ts"]
+  "include": ["player/src/**/*.ts", "player/src/**/*.svelte", "player/vite.config.ts", "player/server/**/*.ts", "common/**/*.ts", "ui/**/*.svelte"]
 }

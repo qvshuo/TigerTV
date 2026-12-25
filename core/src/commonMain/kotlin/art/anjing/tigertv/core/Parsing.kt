@@ -52,9 +52,7 @@ internal fun parseConfig(raw: String): SourceConfig {
         val name = site.text("name")
         val api = site.text("api")
         if (!isCatalogSource(name) || "_comment" in site || api.isEmpty() || !seenApis.add(api)) continue
-        val recommendation = site.text("recommendation")
-        selected[key] = SourceSite(name, api,
-            SourceRecommendation.entries.firstOrNull { it.code == recommendation }, key)
+        selected[key] = SourceSite(name, api, key)
     }
     check(selected.isNotEmpty()) { "未找到可用站点，请检查配置格式或过滤条件" }
     val nameCounts = selected.values.groupingBy { it.name }.eachCount()

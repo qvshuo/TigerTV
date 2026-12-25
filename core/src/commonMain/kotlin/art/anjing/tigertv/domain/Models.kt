@@ -8,7 +8,6 @@ import kotlinx.serialization.Transient
 data class SearchResponse(
     @SerialName("query") val keyword: String,
     val works: List<VideoWork>,
-    @Transient val failedSites: Int = 0,
 )
 
 @Serializable
@@ -55,7 +54,7 @@ data class FetchResponse(
 @Serializable
 data class EpisodeLink(
     val name: String,
-    val url: String
+    val url: String,
 )
 
 @Serializable
@@ -67,19 +66,10 @@ data class SourceConfig(
 data class SourceSite(
     val name: String,
     val api: String,
-    val recommendation: SourceRecommendation? = null,
     @Transient val key: String? = null,
     @Transient val ambiguousName: Boolean = false,
 ) {
     val id: String get() = key ?: name
-}
-
-@Serializable
-enum class SourceRecommendation(val code: String) {
-    @SerialName("ad_filter_verified")
-    AD_FILTER_VERIFIED("ad_filter_verified"),
-    @SerialName("no_gambling_in_samples")
-    NO_GAMBLING_IN_SAMPLES("no_gambling_in_samples"),
 }
 
 @Serializable
@@ -95,26 +85,6 @@ data class VideoWork(
         }
 }
 
-internal fun mergeSearchWorks(
-    previous: List<VideoWork>,
-    fresh: List<VideoWork>,
-    sourceOrder: Map<String, Int> = emptyMap(),
-    keepSource: (SearchResult) -> Boolean = { false },
-): List<VideoWork> {
-    if (previous.isEmpty()) return fresh
-    val byId = fresh.associateByTo(linkedMapOf()) { it.id }
-    val freshIds = fresh.flatMapTo(mutableSetOf()) { work -> work.sources.map { it.resourceId } }
-    val kept = previous.mapNotNull { old ->
-        val current = byId.remove(old.id)
-        val retained = old.sources.filter { keepSource(it) && it.resourceId !in freshIds }
-        if (retained.isEmpty()) return@mapNotNull current
-        val sources = (current?.sources.orEmpty() + retained).sortedBy { sourceOrder.getValue(it.siteId) }
-        val display = current?.displaySource ?: sources.firstOrNull { it.coverKey == old.displaySourceId } ?: sources.first()
-        VideoWork(old.id, display.vodName, sources, display.coverKey)
-    }
-    return kept + byId.values
-}
-
 @Serializable
 data class PlaybackSource(val id: String, val name: String, val episodes: List<EpisodeLink>) {
     fun bookmarkedIndex(bookmark: PlaybackBookmark?): Int? {
@@ -122,6 +92,14 @@ data class PlaybackSource(val id: String, val name: String, val episodes: List<E
         val savedIndex = bookmark.index ?: return null
         if (episodes.getOrNull(savedIndex)?.name == bookmark.episode) return savedIndex
         return episodes.indices.singleOrNull { episodes[it].name == bookmark.episode }
+    }
+
+    fun position(positions: Map<String, Long>?, index: Int): Long {
+        val name = episodes.getOrNull(index)?.name ?: return 0
+        if (positions == null) return 0
+        positions[episodePositionKey(name, index)]?.let { return it }
+        if (name.isBlank() || episodes.count { it.name == name } != 1) return 0
+        return positions.uniquePosition(name)?.value ?: 0
     }
 
     fun resumeEpisodeIndex(bookmark: PlaybackBookmark?): Int = bookmarkedIndex(bookmark) ?: 0
@@ -264,6 +242,9 @@ internal class WorkIndex(private val sourceOrder: Map<String, Int>) {
 
 @Serializable
 data class PlaybackBookmark(val line: String, val episode: String, val index: Int? = null)
+
+internal fun Map<String, Long>.uniquePosition(name: String) =
+    entries.singleOrNull { it.key.startsWith("${name.length}:$name:") }
 
 fun episodePositionKey(name: String, index: Int): String = "${name.length}:$name:$index"
 

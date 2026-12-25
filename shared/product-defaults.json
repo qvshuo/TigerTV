@@ -1,7 +1,6 @@
 {
   "autoNext": true,
   "rememberSpeed": true,
-  "filterAds": true,
   "danmakuEnabled": true,
   "searchHistoryLimit": 12,
   "hlsPrefetchSegments": 8,
@@ -16,10 +15,16 @@
   "searchCacheMaxResults": 10000,
   "searchMaxPages": 100,
   "searchPageSize": 100,
+  "shelfIndexTtlMs": 30000,
+  "detailPrefetchConcurrency": 2,
   "detailCacheTtlMs": 300000,
   "detailCacheMaxEntries": 64,
   "doubanPageSize": 50,
   "doubanFreshTtlMs": 21600000,
   "doubanStaleTtlMs": 86400000,
-  "maxResponseBytes": 10485760
+  "maxResponseBytes": 10485760,
+  "sourceCooldownMs": 300000,
+  "sourceHealthTtlMs": 900000,
+  "sourceFailureThreshold": 2,
+  "shelfMinFreeBytes": 536870912
 }

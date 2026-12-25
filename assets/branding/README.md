@@ -5,7 +5,7 @@
 | 用途 | 母图 | 成品 |
 | --- | --- | --- |
 | GitHub README | `originals/icon-transparent.png` | `web/logo.png`，256×256，以 128×128 显示 |
-| Web/PWA 安装图标 | `originals/icon-transparent.png` | `web/public/icon-192.png`、`web/public/icon-512.png`（从仓库根目录计） |
+| Web/PWA 安装图标 | `originals/icon-transparent.png` | `web/player/public/icon-192.png`、`web/player/public/icon-512.png`（从仓库根目录计） |
 | Android TV 启动图标 | `originals/icon-opaque.png` | 原生自适应图标 `mipmap-anydpi/ic_launcher.xml`；前景位图为 108、162、216、324、432 像素，覆盖 mdpi 至 xxxhdpi |
 | Android TV 横排 Banner | `originals/tv-banner.png` | 同一组 mipmap 目录中的 `banner.png`，160×90 至 640×360 |
 

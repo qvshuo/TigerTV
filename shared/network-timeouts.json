@@ -1,4 +1,5 @@
 {
+  "shelfDetailMs": 5000,
   "catalogRequestMs": 20000,
   "searchSiteMs": 60000,
   "recommendationRequestMs": 8000,

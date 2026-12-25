@@ -214,26 +214,14 @@ internal class DanmakuTrackCache(
         private class InFlight<T>(val deferred: CompletableDeferred<T>, var job: Job? = null, var waiters: Int = 1)
 
         private val lock = Mutex()
-        private val entries = linkedMapOf<String, Pair<Long, T>>()
+        private val entries = TtlCache<String, T>(clock, ttlMs, limit)
         private val generations = linkedMapOf<String, Int>()
         private val inFlight = mutableMapOf<String, InFlight<T>>()
 
-        private fun getLocked(key: String): T? {
-            val entry = entries.remove(key)?.takeIf { clock() - it.first in 0 until ttlMs } ?: return null
-            entries[key] = entry
-            return entry.second
-        }
-
-        private fun putLocked(key: String, value: T) {
-            entries.remove(key)
-            entries[key] = clock() to value
-            if (entries.size > limit) entries.remove(entries.keys.first())
-        }
-
-        suspend fun peek(key: String): T? = lock.withLock { getLocked(key) }
+        suspend fun peek(key: String): T? = lock.withLock { entries.get(key) }
 
         suspend fun put(key: String, value: T) {
-            lock.withLock { putLocked(key, value) }
+            lock.withLock { entries.put(key, value) }
         }
 
         suspend fun dedupe(
@@ -254,7 +242,7 @@ internal class DanmakuTrackCache(
                 return fetch().also { value ->
                     if (keep(value)) {
                         lock.withLock {
-                            if ((generations[key] ?: 0) == generation) putLocked(key, value)
+                            if ((generations[key] ?: 0) == generation) entries.put(key, value)
                         }
                     }
                 }
@@ -263,9 +251,9 @@ internal class DanmakuTrackCache(
             var joined: InFlight<T>? = null
             var created: InFlight<T>? = null
             lock.withLock {
-                getLocked(key)?.let { return it }
+                entries.get(key)?.let { return it }
                 val active = inFlight[flightKey]
-                if (active != null && active.job?.isCancelled != true) {
+                if (active != null && active.job?.isCancelled != true && !active.deferred.isCompleted) {
                     active.waiters++
                     joined = active
                 } else {
@@ -277,7 +265,7 @@ internal class DanmakuTrackCache(
                             val value = fetch()
                             if (keep(value)) {
                                 lock.withLock {
-                                    if ((generations[key] ?: 0) == generation) putLocked(key, value)
+                                    if ((generations[key] ?: 0) == generation) entries.put(key, value)
                                 }
                             }
                             deferred.complete(value)
@@ -324,6 +312,7 @@ internal class DanmakuTrackCache(
     private val searches = LruMap<List<DanmakuTitle>>(scope, clock, selectionRules.directoryTtlMs, selectionRules.directoryCacheEntries)
     private val episodes = LruMap<List<DanmakuEpisode>>(scope, clock, selectionRules.directoryTtlMs, selectionRules.directoryCacheEntries)
     private val diskLock = Mutex()
+    private var diskIndex: LinkedHashMap<String, StoredDanmakuSlot>? = null
     private val slotCount = selectionRules.diskCacheEntries
 
     fun close() {
@@ -357,6 +346,20 @@ internal class DanmakuTrackCache(
             }
         }
 
+    private fun loadDiskIndexLocked(store: Storage, dir: String): LinkedHashMap<String, StoredDanmakuSlot> {
+        diskIndex?.let { return it }
+        val loaded = linkedMapOf<String, StoredDanmakuSlot>()
+        val raw = cacheRead { store.read("$dir/index.json") }
+        if (raw != null) {
+            val entries = cacheRead { danmakuJson.decodeFromString<StoredDanmakuIndex>(raw) }?.entries.orEmpty()
+            for (entry in entries) {
+                if (entry.slot in 0 until slotCount) loaded[entry.key] = entry
+            }
+        }
+        diskIndex = loaded
+        return loaded
+    }
+
     private suspend fun readDisk(url: String): DanmakuTrack? {
         val store = storage ?: return null
         val dir = directory ?: return null
@@ -364,16 +367,14 @@ internal class DanmakuTrackCache(
         return withContext(Dispatchers.IO) {
             diskLock.withLock {
                 try {
-                    val index = danmakuJson.decodeFromString<StoredDanmakuIndex>(store.read("$dir/index.json") ?: return@withLock null)
-                    val entry = index.entries.firstOrNull { it.key == key } ?: return@withLock null
+                    val index = loadDiskIndexLocked(store, dir)
+                    val entry = index[key] ?: return@withLock null
                     val now = clock()
                     if (now - entry.savedAt !in 0 until ttlMillis) return@withLock null
                     val stored = danmakuJson.decodeFromString<StoredDanmakuTrack>(store.read("$dir/slot-${entry.slot}.json") ?: return@withLock null)
                     if (stored.key != key) return@withLock null
-                    if (index.entries.lastOrNull()?.key != key) {
-                        val touched = index.entries.filterNot { it.key == key } + entry
-                        cacheRead { store.writeAtomic("$dir/index.json", danmakuJson.encodeToString(StoredDanmakuIndex(touched))) }
-                    }
+                    index.remove(key)
+                    index[key] = entry
                     val count = minOf(stored.t.size, stored.c.size, stored.x.size)
                     val comments = ArrayList<DanmakuComment>(count)
                     for (i in 0 until count) {
@@ -397,17 +398,13 @@ internal class DanmakuTrackCache(
         withContext(Dispatchers.IO) {
             diskLock.withLock {
                 try {
-                    val current = store.read("$dir/index.json")
-                        ?.let { cacheRead { danmakuJson.decodeFromString<StoredDanmakuIndex>(it) } }
-                        ?.entries.orEmpty().filter { it.slot in 0 until slotCount }
-                    val existing = current.firstOrNull { it.key == key }
-                    val used = current.mapTo(mutableSetOf()) { it.slot }
+                    val index = loadDiskIndexLocked(store, dir)
+                    val existing = index[key]
+                    val used = index.values.mapTo(mutableSetOf()) { it.slot }
                     val slot = existing?.slot
                         ?: (0 until slotCount).firstOrNull { it !in used }
-                        ?: current.firstOrNull()?.slot
+                        ?: index.values.firstOrNull()?.slot
                         ?: 0
-                    val updated = current.filterNot { it.key == key || it.slot == slot } +
-                        StoredDanmakuSlot(key, slot, clock())
                     val count = track.comments.size
                     val times = LongArray(count)
                     val colors = IntArray(count)
@@ -420,7 +417,9 @@ internal class DanmakuTrackCache(
                     }
                     val encoded = StoredDanmakuTrack(key, d = track.referenceDurationMs, t = times, c = colors, x = texts)
                     store.writeAtomic("$dir/slot-$slot.json", danmakuJson.encodeToString(encoded))
-                    store.writeAtomic("$dir/index.json", danmakuJson.encodeToString(StoredDanmakuIndex(updated)))
+                    index.entries.removeAll { it.key == key || it.value.slot == slot }
+                    index[key] = StoredDanmakuSlot(key, slot, clock())
+                    store.writeAtomic("$dir/index.json", danmakuJson.encodeToString(StoredDanmakuIndex(index.values.toList())))
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {

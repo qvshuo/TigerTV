@@ -25,7 +25,7 @@ export function parseJson(text: string, fields = integerFields): unknown {
     typeof value === 'number' && fields.has(key) && context?.source ? context.source : value)
 }
 
-export async function readBounded<T>(response: Response, limit: number, consume: (bytes: Uint8Array) => void, result: () => T): Promise<T> {
+async function readBounded<T>(response: Response, limit: number, consume: (bytes: Uint8Array) => void, result: (size: number) => T): Promise<T> {
   if (!response.ok || Number(response.headers.get('Content-Length')) > limit) {
     void response.body?.cancel().catch(() => {})
     if (!response.ok) throw new HttpStatusError(
@@ -46,21 +46,23 @@ export async function readBounded<T>(response: Response, limit: number, consume:
       if (bytes > limit) throw new Error('响应过大')
       consume(value)
     }
-    return result()
+    return result(bytes)
   } finally {
     void reader.cancel().catch(() => {})
     reader.releaseLock()
   }
 }
 
-
-export function readBytes(response: Response, limit: number): Promise<Uint8Array<ArrayBuffer>> {
+export function readBytes(response: Response, limit: number, progress?: (size: number) => void): Promise<Uint8Array<ArrayBuffer>> {
   const chunks: Uint8Array[] = []
-  let totalBytes = 0
   return readBounded(response, limit, bytes => {
     chunks.push(bytes)
-    totalBytes += bytes.byteLength
-  }, () => {
+    progress?.(bytes.byteLength)
+  }, totalBytes => {
+    const first = chunks[0]
+    if (chunks.length === 1 && first.buffer instanceof ArrayBuffer && first.buffer.byteLength === totalBytes) {
+      return new Uint8Array(first.buffer)
+    }
     const joined = new Uint8Array(totalBytes)
     let offset = 0
     for (const chunk of chunks) {

@@ -1,0 +1,17 @@
+services:
+  shelf:
+    build:
+      context: ../..
+      dockerfile: web/shelf/Dockerfile
+    ports:
+      - "4390:4390"
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:noexec,nosuid,nodev
+    volumes:
+      - ./data:/data
+      - ./media:/media
