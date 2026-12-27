@@ -1,5 +1,6 @@
 package art.anjing.tigertv.core
 
+import art.anjing.tigertv.shared.doubanCategoriesJson
 import art.anjing.tigertv.domain.HotSearchItem
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName

@@ -1,6 +1,6 @@
 import { search } from './api.ts'
 import { type Work } from '../../common/catalog.ts'
-import type { SearchRoute } from './router.svelte.ts'
+import type { SearchRoute } from './router.ts'
 
 type SearchState = {
   visit: SearchRoute
@@ -8,8 +8,8 @@ type SearchState = {
   status: 'loading' | 'ready' | 'failed'
 }
 
-export function catalogSearch() {
-  let state = $state.raw<SearchState>()
+export function catalogSearch(changed: () => void) {
+  let state: SearchState | undefined
   let request: AbortController | undefined
 
   function start(visit: SearchRoute, retry = false) {
@@ -20,19 +20,20 @@ export function catalogSearch() {
     const controller = new AbortController()
     request = controller
     const { signal } = controller
-    let received = previous
-    state = { visit, status: 'loading', works: received }
+    state = { visit, status: 'loading', works: previous }
     void search(visit.query, signal, works => {
-      received = works
+      if (signal.aborted) return
       state = { visit, status: 'loading', works }
-    }, previous).then(({ failed, total }) => {
-      if (signal.aborted) return
-      const status = !received.length && failed === total ? 'failed' : 'ready'
-      state = { visit, status, works: received }
+      changed()
+    }, previous, retry).then(({ failed, total }) => {
+      if (signal.aborted || !state) return
+      state.status = !state.works.length && failed === total ? 'failed' : 'ready'
+      changed()
     }).catch(error => {
-      if (signal.aborted) return
+      if (signal.aborted || !state) return
       console.info('搜索失败', error)
-      state = { visit, status: received.length ? 'ready' : 'failed', works: received }
+      state.status = state.works.length ? 'ready' : 'failed'
+      changed()
     })
   }
 

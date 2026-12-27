@@ -13,14 +13,14 @@ export const defaults = {
 export type Settings = typeof defaults
 export type PlaybackOptions = { volume: number; muted: boolean; danmakuEnabled: boolean }
 export type Selection = { work: Work; source: Source; line: string; episode: string; index: number; unique?: boolean }
-export type Bookmark = Pick<Selection, 'line' | 'episode' | 'index'>
-export type Recent = Selection & { at: number; progress?: number }
+export type Bookmark = Pick<Selection, 'line' | 'episode' | 'index' | 'unique'>
+export type Recent = Selection & { at: number; progress?: number; hidden?: boolean }
 
 const prefix = 'tigertv:v1:'
 const maxPositionEntries = productDefaults.maxEpisodePositions
 const maxDanmakuEntries = productDefaults.maxDanmakuEntries
 
-type StorageCache = { values: Map<string, unknown>; groups: Map<string, string[]> }
+type StorageCache = { values: Map<string, unknown>; groups: Map<string, Set<string>> }
 const caches = new WeakMap<object, StorageCache>()
 let fallbackCache: StorageCache | undefined
 
@@ -48,36 +48,55 @@ if (typeof globalThis.addEventListener === 'function') {
       return
     }
     if (event.key.startsWith(prefix)) {
-      state.values.delete(event.key.slice(prefix.length))
-      state.groups.clear()
+      const key = event.key.slice(prefix.length)
+      state.values.delete(key)
+      if (state.groups.has(groupRoot(key))) {
+        const keys = bucket(state.groups, groupOf(key))
+        if (event.newValue === null) keys.delete(key)
+        else keys.add(key)
+      }
     }
   })
 }
 
-function groupKeys(matchPrefix: string) {
-  const store = currentStorage()
-  const state = cacheFor(store)
-  let keys = state.groups.get(matchPrefix)
-  if (keys) return keys
-  keys = []
-  try {
-    const length = typeof store?.length === 'number' ? store.length : 0
-    for (let i = 0; i < length; i++) {
-      const key = store?.key?.(i)
-      if (key?.startsWith(prefix + matchPrefix)) keys.push(key)
-    }
-  } catch { }
-  state.groups.set(matchPrefix, keys)
+function groupOf(key: string) {
+  if (key.startsWith('position:[')) {
+    try {
+      const parts = JSON.parse(key.slice('position:'.length))
+      return 'position:' + JSON.stringify(parts.slice(0, 4))
+    } catch {}
+  }
+  return key.slice(0, key.indexOf(':') + 1)
+}
+
+function bucket(groups: Map<string, Set<string>>, group: string) {
+  let keys = groups.get(group)
+  if (!keys) groups.set(group, keys = new Set())
   return keys
 }
 
-function trackGroupKey(key: string) {
+const groupRoot = (key: string) => key.startsWith('position:') ? 'position:' : ''
+
+function keyGroups(root: string) {
   const store = currentStorage()
-  const state = cacheFor(store)
-  const fullKey = prefix + key
-  for (const [matchPrefix, keys] of state.groups) {
-    if (key.startsWith(matchPrefix) && !keys.includes(fullKey)) keys.push(fullKey)
-  }
+  const { groups } = cacheFor(store)
+  if (groups.has(root)) return groups
+  groups.set(root, new Set())
+  try {
+    const length = store?.length ?? 0
+    for (let i = 0; i < length; i++) {
+      const key = store?.key(i)
+      if (!key?.startsWith(prefix)) continue
+      const name = key.slice(prefix.length)
+      if (groupRoot(name) !== root) continue
+      bucket(groups, groupOf(name)).add(name)
+    }
+  } catch {}
+  return groups
+}
+
+function groupKeys(group: string) {
+  return bucket(keyGroups(groupRoot(group)), group)
 }
 
 function evictOnQuota(excludeKey: string) {
@@ -91,10 +110,10 @@ function evictOnQuota(excludeKey: string) {
         return true
       }
     }
-    const key = groupKeys('danmaku-auto:').find(key => key !== prefix + excludeKey)
+    const key = [...groupKeys('danmaku-auto:')].find(key => key !== excludeKey)
     if (key) {
-      store.removeItem(key)
-      removeCached(key.slice(prefix.length))
+      store.removeItem(prefix + key)
+      removeCached(key)
       return true
     }
   } catch { }
@@ -118,13 +137,7 @@ export function read<T>(key: string, fallback: T): T {
 function removeCached(key: string) {
   const state = cacheFor(currentStorage())
   state.values.delete(key)
-  const fullKey = prefix + key
-  for (const [matchPrefix, keys] of state.groups) {
-    if (key.startsWith(matchPrefix)) {
-      const index = keys.indexOf(fullKey)
-      if (index >= 0) keys.splice(index, 1)
-    }
-  }
+  state.groups.get(groupOf(key))?.delete(key)
 }
 
 export function remove(key: string) {
@@ -136,24 +149,20 @@ export function write(key: string, value: unknown) {
   const store = currentStorage()
   const state = cacheFor(store)
   const payload = JSON.stringify(value)
-  const cachedValue = typeof value === 'boolean' || typeof value === 'string' ||
-    (typeof value === 'number' && Number.isFinite(value))
-    ? value === 0 ? 0 : value
-    : payload === undefined ? undefined : JSON.parse(payload)
-  state.values.set(key, cachedValue)
-  trackGroupKey(key)
-  try {
-    store?.setItem(prefix + key, payload)
-    return true
-  } catch (error) {
-    while (error instanceof DOMException && error.name === 'QuotaExceededError' && evictOnQuota(key)) {
+  state.values.delete(key)
+  state.groups.get(groupOf(key))?.add(key)
+  if (store) {
+    for (;;) {
       try {
-        store?.setItem(prefix + key, payload)
+        store.setItem(prefix + key, payload)
         return true
-      } catch (next) { error = next }
+      } catch (error) {
+        if (!(error instanceof DOMException && error.name === 'QuotaExceededError' && evictOnQuota(key))) break
+      }
     }
   }
-  return false
+  state.values.set(key, payload === undefined ? undefined : JSON.parse(payload))
+  return !store
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -175,7 +184,7 @@ function isValidSource(value: unknown): value is Source {
 }
 
 function isValidBookmark(value: unknown): value is Bookmark {
-  return isRecord(value) && typeof value.line === 'string' && typeof value.episode === 'string' &&
+  return isRecord(value) && (value.unique === undefined || typeof value.unique === 'boolean') && typeof value.line === 'string' && typeof value.episode === 'string' &&
     typeof value.index === 'number' && Number.isInteger(value.index) && value.index >= 0
 }
 
@@ -200,15 +209,15 @@ function timestampOf(value: unknown): number {
   return 0
 }
 
-function writeBounded(group: string, key: string, value: unknown, limit: number) {
-  const keys = groupKeys(group)
-  if (write(key, value) && keys.length > limit) {
-    const fullKey = prefix + key
-    const candidates = keys
-      .filter(item => item !== fullKey)
-      .map(item => ({ key: item.slice(prefix.length), at: timestampOf(read<unknown>(item.slice(prefix.length), undefined)) }))
-      .sort((a, b) => a.at - b.at)
-    for (const expired of candidates.slice(0, keys.length - limit)) remove(expired.key)
+function writeBounded(key: string, value: unknown, limit: number) {
+  const keys = groupKeys(groupOf(key))
+  if (!write(key, value) || keys.size <= limit) return
+  const candidates = [...keys].filter(item => item !== key)
+  const at = (item: string) => timestampOf(read<unknown>(item, undefined))
+  if (keys.size === limit + 1) {
+    remove(candidates.reduce((oldest, item) => at(item) < at(oldest) ? item : oldest))
+  } else {
+    for (const expired of candidates.sort((a, b) => at(a) - at(b)).slice(0, keys.size - limit)) remove(expired)
   }
 }
 
@@ -227,13 +236,15 @@ const recentKey = (work: string) => 'recent:' + work
 
 export function removeRecent(item: Recent) {
   const key = recentKey(item.work.id)
-  if (read<Recent | null>(key, null)?.at === item.at) remove(key)
+  const current = read<Recent | null>(key, null)
+  if (current?.at === item.at) write(key, { ...current, hidden: true })
 }
 
-export function getRecent(): Recent[] {
-  return groupKeys('recent:')
-    .map(key => read<unknown>(key.slice(prefix.length), undefined))
+export function getRecent(includeHidden = false): Recent[] {
+  return [...groupKeys('recent:')]
+    .map(key => read<unknown>(key, undefined))
     .filter(isValidRecent)
+    .filter(item => includeHidden || !item.hidden)
     .sort((a, b) => b.at - a.at)
 }
 
@@ -248,11 +259,10 @@ export function getBookmark(work: string, source: Source): Bookmark | undefined 
 function cleanupWork(workId: string) {
   remove(recentKey(workId))
   remove('speed:' + workId)
-  const prefixTag = `[${JSON.stringify(workId)},`
-  for (const group of ['bookmark:', 'position:']) {
-    for (const fullKey of [...groupKeys(group)]) {
-      if (fullKey.startsWith(prefix + group + prefixTag)) remove(fullKey.slice(prefix.length))
-    }
+  const tag = `[${JSON.stringify(workId)},`
+  for (const key of groupKeys('bookmark:')) if (key.startsWith('bookmark:' + tag)) remove(key)
+  for (const [group, keys] of keyGroups('position:')) {
+    if (group.startsWith('position:' + tag)) for (const key of keys) remove(key)
   }
 }
 
@@ -263,15 +273,15 @@ export function recordStarted(selection: Selection, at = Date.now()) {
   const previous = isValidRecent(rawPrevious) ? rawPrevious : undefined
   const keys = groupKeys('recent:')
   const bookmark = bookmarkKey(resource(work.id, source))
-  writeBounded('bookmark:', bookmark, { line, episode, index, at }, maxPositionEntries)
+  writeBounded(bookmark, { line, episode, index, unique: selection.unique, at }, maxPositionEntries)
   const saved = write(key, {
     ...selection,
     at,
     progress: previous && positionKey(previous) === positionKey(selection) ? previous.progress : undefined,
-    work: previous ? { ...selection.work, display: previous.work.display } : selection.work,
+    work: previous && !previous.hidden ? { ...selection.work, display: previous.work.display } : selection.work,
   })
-  if (saved && keys.length > productDefaults.maxWorkRecords) {
-    for (const record of getRecent().slice(productDefaults.maxWorkRecords)) cleanupWork(record.work.id)
+  if (saved && keys.size > productDefaults.maxWorkRecords) {
+    for (const record of getRecent(true).slice(productDefaults.maxWorkRecords)) cleanupWork(record.work.id)
   }
 }
 
@@ -281,23 +291,21 @@ export function positionKey(s: Selection) {
   return 'position:' + JSON.stringify([s.work.id, ...sourceIdentity(s.source), ...episodeIdentity(s)])
 }
 
-function positionLineGroup(s: Selection) {
-  return 'position:' + JSON.stringify([s.work.id, ...sourceIdentity(s.source), s.line]).slice(0, -1) + ','
-}
-
 function readPositionValue(raw: unknown): number | undefined {
   const value = isRecord(raw) ? raw.v : undefined
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined
 }
 
 export function getPosition(s: Selection) {
-  return readPositionValue(read<unknown>(positionKey(s), undefined)) ?? 0
+  const position = readPositionValue(read<unknown>(positionKey(s), undefined))
+  if (position !== undefined || !s.unique) return position ?? 0
+  return readPositionValue(read<unknown>(positionKey({ ...s, unique: false }), undefined)) ?? 0
 }
 
 export function savePosition(s: Selection, position: number, progress?: number) {
   if (!Number.isFinite(position) || position < 0) return
   const key = positionKey(s)
-  writeBounded(positionLineGroup(s), key, { v: position, at: Date.now() }, maxPositionEntries)
+  writeBounded(key, { v: position, at: Date.now() }, maxPositionEntries)
   const recentRecordKey = recentKey(s.work.id)
   const recent = read<unknown>(recentRecordKey, undefined)
   if (isValidRecent(recent) && positionKey(recent) === key && (progress !== undefined ? recent.progress !== progress : 'progress' in recent)) {
@@ -318,7 +326,7 @@ export function getSpeed(work: string, remember: boolean) {
 export function saveSpeed(work: string, speed: number, remember: boolean) {
   if (!remember || !Number.isFinite(speed) || speed <= 0) return
   const key = 'speed:' + work
-  writeBounded('speed:', key, { v: speed, at: Date.now() }, productDefaults.maxWorkRecords)
+  writeBounded(key, { v: speed, at: Date.now() }, productDefaults.maxWorkRecords)
 }
 
 export function getVolume(remember: boolean) {
@@ -351,7 +359,7 @@ export function getSavedDanmakuEnabled(selection: Selection): boolean | undefine
 
 export function saveDanmakuEnabled(selection: Selection, enabled: boolean) {
   const key = danmakuDisplayKey(resource(selection.work.id, selection.source), selection)
-  writeBounded('danmaku-display:', key, { v: enabled, at: Date.now() }, maxDanmakuEntries)
+  writeBounded(key, { v: enabled, at: Date.now() }, maxDanmakuEntries)
 }
 
 export function getDanmakuChoice(selection: Selection, server: string) {
@@ -376,12 +384,12 @@ export function getDanmakuChoice(selection: Selection, server: string) {
 export function saveDanmakuChoice(selection: Selection, server: string, choice: SavedDanmakuEpisode) {
   const now = Date.now()
   const title = danmakuTitleKey(server, resource(selection.work.id, selection.source))
-  writeBounded('danmaku-title:', title, { v: choice.title, at: now }, maxDanmakuEntries)
+  writeBounded(title, { v: choice.title, at: now }, maxDanmakuEntries)
   const episodeKey = danmakuEpisodeKey(title, selection)
-  writeBounded('danmaku-episode:', episodeKey, { ...choice, savedAt: now }, maxDanmakuEntries)
+  writeBounded(episodeKey, { ...choice, savedAt: now }, maxDanmakuEntries)
 }
 
 export function saveAutoDanmakuChoice(selection: Selection, server: string, choice: SavedDanmakuEpisode) {
   const key = danmakuAutoKey(server, resource(selection.work.id, selection.source), selection)
-  writeBounded('danmaku-auto:', key, { ...choice, savedAt: Date.now() }, maxDanmakuEntries)
+  writeBounded(key, { ...choice, savedAt: Date.now() }, maxDanmakuEntries)
 }

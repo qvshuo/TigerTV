@@ -1,5 +1,5 @@
 import { stableId31 } from '../../common/text.ts'
-import type { Detail, Episode, Source } from '../../common/catalog.ts'
+import type { Episode, Source } from '../../common/catalog.ts'
 import { episodeNumber } from '../../common/episode.ts'
 import seasons from '../../../shared/seasons.json' with { type: 'json' }
 
@@ -62,7 +62,7 @@ export function makeLibraryEntry(
   return { source, folder: dir, flat, alias, season }
 }
 
-export function parseFolderDetail(entry: Folder, rows: FileRow[]): Detail {
+export function folderEpisodes(entry: Folder, rows: FileRow[]): Episode[] {
   const movie = entry.source.remarks === 'Movies'
   const seen = new Set<number>()
   const parsed: { order: number; episode: Episode }[] = []
@@ -97,10 +97,5 @@ export function parseFolderDetail(entry: Folder, rows: FileRow[]): Detail {
   }
 
   parsed.sort((a, b) => a.order - b.order || a.episode.name.localeCompare(b.episode.name, 'zh', { numeric: true }))
-  return {
-    source: entry.source,
-    overview: '',
-    lines: [{ id: entry.flat ? 'files' : 'library', name: 'TigerShelf', episodes: parsed.map(item => item.episode) }],
-  }
+  return parsed.map(item => item.episode)
 }
-

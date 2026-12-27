@@ -1,13 +1,15 @@
 import { fetchCatalogDetail, searchCatalog } from './catalog.ts'
 import { libraryResponse } from './library.ts'
-import { namespace, progress, state, subscriptions, tick, updateSettings, updateSubscription, type Command } from './subscriptions.ts'
+import { listSubscriptions, namespace } from './database.ts'
+import { progress, tick } from './queue.ts'
+import { state, updateSettings, updateSubscription, type Command } from './subscriptions.ts'
 
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } })
 const fail = (message: string, status = 400) => json({ message }, status)
 
 async function api(req: Request, path: string): Promise<Response> {
   if (path === '/api/library' || path.startsWith('/api/library/') || path.startsWith('/api/media/')) {
-    return libraryResponse(req, path, namespace, subscriptions)
+    return libraryResponse(req, path, namespace, () => listSubscriptions.all())
   }
   if (path === '/api/progress' && req.method === 'GET') return json(progress())
   if (req.method === 'GET') {
@@ -36,7 +38,7 @@ async function api(req: Request, path: string): Promise<Response> {
     }
     default: {
       const error = await updateSubscription(path.slice('/api/'.length), input)
-      return error ? fail(error) : json(await state())
+      return error ? fail(error) : json(await state(undefined, input))
     }
   }
 }

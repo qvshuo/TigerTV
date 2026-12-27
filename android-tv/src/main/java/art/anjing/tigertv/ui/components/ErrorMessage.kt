@@ -6,7 +6,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -33,6 +33,7 @@ fun ErrorMessage(
     focusRetry: Boolean = true,
     extraAction: @Composable (() -> Unit)? = null
 ) {
+    val announcement = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
     val retryFocus = remember { FocusRequester() }
     LaunchedEffect(message) { if (focusRetry && onRetry != null) requestFocusSafely(retryFocus) }
     val retry: @Composable () -> Unit = {
@@ -43,17 +44,17 @@ fun ErrorMessage(
         }
     }
     if (compact) {
-        Row(modifier.fillMaxWidth().height(UiMetrics.controlHeight + UiSpacing.sm * 2),
+        Row(modifier.fillMaxWidth().heightIn(min = UiMetrics.controlHeight + UiSpacing.sm * 2),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(UiSpacing.md)) {
-            Text(message, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
+            Text(message, modifier = announcement.weight(1f), style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.error)
             retry()
         }
     } else {
         Column(modifier = modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(UiSpacing.md, Alignment.CenterVertically)) {
-            Text(message, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.error)
+            Text(message, modifier = announcement, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.error)
             Row(horizontalArrangement = Arrangement.spacedBy(UiSpacing.sm)) {
                 retry()
                 extraAction?.invoke()

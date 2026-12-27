@@ -8,58 +8,11 @@ import kotlinx.serialization.json.*
 
 const val SHELF_SITE = "local:shelf"
 
-private val seasonRules by lazy { wireJson.decodeFromString<Map<String, String>>(seasonsJson) }
-private val seasonTag by lazy { Regex(seasonRules.getValue("pattern"), RegexOption.IGNORE_CASE) }
-
-private val chineseTen = Regex("[一二三四五六七八九]?十[一二三四五六七八九]?")
-
-fun libraryTitle(raw: String, folder: Int? = null): String {
-    val title = raw.trim()
-    val match = seasonTag.find(title)
-    val base = match?.let { title.take(it.range.first).trim() }.orEmpty().ifEmpty { title }
-    val rawNumber = match?.value?.filter { it.isDigit() || it in seasonRules.getValue("digits") || it == '十' }.orEmpty()
-    val digits = seasonRules.getValue("digits")
-    val number = rawNumber.toIntOrNull() ?: when {
-        rawNumber.length == 1 && rawNumber != "十" -> digits.indexOf(rawNumber)
-        chineseTen.matches(rawNumber) ->
-            digits.indexOf(rawNumber.substringBefore("十").ifEmpty { "一" }) * 10 +
-                digits.indexOf(rawNumber.substringAfter("十").ifEmpty { "零" })
-        else -> null
-    }
-    if (number != null && folder != null && folder != number) return title
-    return when (val season = folder ?: number) {
-        null -> title
-        0 -> "$base 特别篇"
-        1 -> base
-        else -> "$base 第${season}季"
-    }
+private fun MutableMap<String, Int>.addUnique(key: String, index: Int) {
+    this[key] = if (key in this) -1 else index
 }
 
 private fun libraryKey(source: SearchResult) = workId(source.copy(vodName = libraryTitle(source.vodName)))
-
-private val numberedEpisode by lazy { Regex(seasonRules.getValue("episodePattern")) }
-
-fun episodeNumber(label: String) = numberedEpisode.matchEntire(label.substringBefore(" · "))?.groupValues?.get(1)?.toIntOrNull()
-
-fun findFallbackEpisode(label: String, lines: List<PlaybackSource>): Pair<PlaybackSource, Int>? {
-    if (label.isBlank()) return null
-    val cleanLabel = label.substringBefore(" · ")
-    val number = episodeNumber(cleanLabel)
-    for (line in lines) {
-        val indices = line.episodes.indices
-        val exact = indices.filter { line.episodes[it].name == label }
-        val index = when {
-            exact.isNotEmpty() -> exact.singleOrNull()
-            cleanLabel == "正片" && line.episodes.size == 1 -> 0
-            else -> indices.singleOrNull {
-                val name = line.episodes[it].name
-                name == cleanLabel || (number != null && episodeNumber(name) == number)
-            }
-        }
-        if (index != null) return line to index
-    }
-    return null
-}
 
 class ShelfLibrary internal constructor(
     private val network: Network,
@@ -88,15 +41,16 @@ class ShelfLibrary internal constructor(
     private class PreparedIndex(val index: Index) {
         val keys = index.entries.map { it.keys() }
         val titles = index.entries.map { libraryTitle(it.source.vodName) }
+        val byResource = mutableMapOf<String, Int>()
         val byId = mutableMapOf<String, Int>()
         val byTitle = mutableMapOf<String, Int>()
         @kotlin.concurrent.Volatile private var lastSearch: Pair<String, List<Int>>? = null
 
         init {
             for (i in index.entries.indices) {
-                for (id in keys[i]) byId[id] = if (id in byId) -1 else i
-                val title = titles[i]
-                byTitle[title] = if (title in byTitle) -1 else i
+                byResource.addUnique(index.entries[i].source.resourceId.key, i)
+                for (id in keys[i]) byId.addUnique(id, i)
+                byTitle.addUnique(titles[i], i)
             }
         }
 
@@ -149,50 +103,61 @@ class ShelfLibrary internal constructor(
         val state = prepared ?: return response
         val entries = state.index.entries
         if (entries.isEmpty()) return response
-        val works = response.works.toMutableList()
-        val positions = response.works.indices.groupBy {
-            val work = response.works[it]
-            if (work.id == workId(work.displaySource)) libraryKey(work.displaySource) else work.id
-        }.mapValues { it.value.singleOrNull() }
-        val titlePositions = response.works.indices.groupBy { libraryTitle(response.works[it].title) }
-            .mapValues { it.value.singleOrNull() }
-        val added = positions.keys.toMutableSet()
+        val works = response.works
+        val positions = mutableMapOf<String, Int>()
+        val titlePositions = mutableMapOf<String, Int>()
         val candidates = mutableSetOf<Int>()
-        positions.keys.mapNotNullTo(candidates) { state.byId[it] }
-        titlePositions.keys.mapNotNullTo(candidates) { state.byTitle[it] }
-        candidates.remove(-1)
+        val localHits = state.search(response.keyword)
+        val added = mutableSetOf<String>()
+        for ((index, work) in works.withIndex()) {
+            val key = work.libraryId
+            if (localHits.isNotEmpty() && key in state.byResource) added.add(key)
+            state.byId[key]?.takeIf { it >= 0 }?.let {
+                candidates.add(it)
+                positions.addUnique(key, index)
+            }
+            val title = work.libraryName
+            state.byTitle[title]?.takeIf { it >= 0 }?.let {
+                candidates.add(it)
+                titlePositions.addUnique(title, index)
+            }
+        }
+        if (candidates.isEmpty() && localHits.isEmpty()) return response
+        val merged = works.toMutableList()
         val attached = mutableSetOf<Int>()
         for (i in candidates.sorted()) {
             val source = entries[i].source
             val keys = state.keys[i]
             val titleKey = state.titles[i]
             val position = if (source.vodYear.isBlank()) titlePositions[titleKey]
-                else keys.mapNotNull { positions[it] }.distinct().singleOrNull()
+                else keys.mapNotNull { positions[it]?.takeIf { pos -> pos >= 0 } }.distinct().singleOrNull()
             val unique = if (source.vodYear.isBlank()) state.byTitle[titleKey] == i else keys.all { state.byId[it] == i }
-            if (position != null && unique) {
-                val work = works[position]
+            if (position != null && position >= 0 && unique) {
+                val work = merged[position]
                 if (work.sources.none { it.resourceId == source.resourceId }) {
-                    works[position] = work.copy(sources = work.sources + source)
+                    merged[position] = work.copy(sources = work.sources + source)
                 }
                 attached.add(i)
             }
         }
-        for (i in state.search(response.keyword)) {
+        for (i in localHits) {
             if (i in attached) continue
             val source = entries[i].source
-            if (added.add(source.coverKey)) {
-                works.add(VideoWork(source.coverKey, source.vodName, listOf(source), source.coverKey))
+            if (added.add(source.resourceId.key)) {
+                merged.add(VideoWork(source.resourceId.key, source.vodName, listOf(source), source.resourceId.key))
             }
         }
-        return response.copy(works = works)
+        return response.copy(works = merged)
     }
 
     suspend fun fetch(id: Int): FetchResponse {
         val current = checkNotNull(config)
         if (prepared == null) refresh()
         check(config === current)
-        val entry = checkNotNull(prepared?.index?.entries?.singleOrNull { it.source.vodId == id })
-        val source = entry.source
+        val state = checkNotNull(prepared)
+        val key = ResourceId.forSite(SHELF_SITE, id).key
+        val position = checkNotNull(state.byResource[key]?.takeIf { it >= 0 })
+        val source = state.index.entries[position].source
         val rows = wireJson.parseToJsonElement(network.get(current.server + "/api/library/$id", networkTimeouts.shelfDetailMs)).jsonArray
         check(config === current && rows.isNotEmpty())
         val episodes = rows.map {

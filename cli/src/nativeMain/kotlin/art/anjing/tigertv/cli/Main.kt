@@ -53,16 +53,14 @@ private fun cliSearch(response: SearchResponse, history: PlaybackHistory) = buil
 }
 
 private class Usage(message: String) : Exception(message)
-private data class Arguments(
-    val configPath: String?,
-    val command: String,
-    val query: String = "",
-    val site: String = "",
-    val siteKey: String? = null,
-    val videoId: Int = 0,
-    val full: Boolean = false,
-    val clear: Boolean = false,
-)
+private sealed interface Command {
+    sealed interface Catalog : Command
+    data class Search(val query: String) : Catalog
+    data class Fetch(val site: String, val byKey: Boolean, val videoId: Int) : Catalog
+    data class Logs(val mode: String?) : Command
+}
+
+private data class Arguments(val configPath: String?, val command: Command)
 
 private fun parse(args: List<String>): Arguments {
     var index = 0
@@ -80,7 +78,7 @@ private fun parse(args: List<String>): Arguments {
             if (values.size != 1 || values[0].isBlank() || (!literal && values[0].startsWith("-"))) {
                 throw Usage("search 需要一个关键词；以 - 开头时使用 -- <关键词>")
             }
-            Arguments(configPath, command, query = values[0])
+            Arguments(configPath, Command.Search(values[0]))
         }
         "fetch" -> {
             var site: String? = null
@@ -109,14 +107,14 @@ private fun parse(args: List<String>): Arguments {
                 n += 2
             }
             if ((site == null) == (siteKey == null)) throw Usage("请指定 --site 或 --site-key 其中之一")
-            Arguments(configPath, command, site = site.orEmpty(), siteKey = siteKey, videoId = id ?: throw Usage("缺少 --video-id"))
+            Arguments(configPath, Command.Fetch(siteKey ?: site.orEmpty(), siteKey != null, id ?: throw Usage("缺少 --video-id")))
         }
         "logs" -> {
             if (configPath != null) throw Usage("logs 不使用 --config")
             if (rest.any { it != "--full" && it != "--clear" }) throw Usage("logs 仅支持 --full 和 --clear")
             if (rest.distinct().size != rest.size) throw Usage("日志参数只能指定一次")
             if ("--full" in rest && "--clear" in rest) throw Usage("--full 和 --clear 不能同时使用")
-            Arguments(configPath, command, full = "--full" in rest, clear = "--clear" in rest)
+            Arguments(null, Command.Logs(rest.singleOrNull()))
         }
         else -> throw Usage("未知命令: $command")
     }
@@ -129,6 +127,18 @@ private fun isHelpRequest(args: Array<String>): Boolean {
     if (withoutConfig.isEmpty()) return args.isEmpty()
     return (withoutConfig.size == 1 && withoutConfig[0] in helpFlags) ||
         (withoutConfig.size == 2 && withoutConfig[0] in commands && withoutConfig[1] in helpFlags)
+}
+
+private suspend fun execute(command: Command.Catalog, core: CoreService): String = when (command) {
+    is Command.Search -> {
+        val response = core.catalog.search(command.query, requireCompletedSite = true)
+        wireJson.encodeToString(cliSearch(response, core.history.snapshot()))
+    }
+    is Command.Fetch -> {
+        val detail = if (command.byKey) core.catalog.fetchBySiteKey(command.site, command.videoId)
+            else core.catalog.fetch(command.site, command.videoId)
+        wireJson.encodeToString(detail)
+    }
 }
 
 fun main(rawArgs: Array<String>) {
@@ -149,26 +159,27 @@ fun main(rawArgs: Array<String>) {
     }
     val logger = FileLogger(storage, paths.log)
     try {
-        val text = if (parsed.command == "logs") {
-            if (parsed.clear) { storage.writeAtomic(paths.log, ""); "日志已清空" }
-            else {
-                val lines = storage.read(paths.log).orEmpty().lines().filter { it.isNotEmpty() }
-                if (lines.isEmpty()) "日志文件为空" else (if (parsed.full) lines else lines.takeLast(50)).joinToString("\n")
-            }
-        } else {
-            val core = CoreService(paths.cache, parsed.configPath, storage, logger = logger,
-                searchCacheTtlMillis = 0, historyDirectory = paths.state)
-            try { runBlocking {
-                when (parsed.command) {
-                    "search" -> {
-                        val response = core.catalog.search(parsed.query)
-                        wireJson.encodeToString(cliSearch(response, core.history.snapshot()))
-                    }
-                    "fetch" -> wireJson.encodeToString(parsed.siteKey?.let { core.catalog.fetchBySiteKey(it, parsed.videoId) }
-                        ?: core.catalog.fetch(parsed.site, parsed.videoId))
-                    else -> error("unknown command")
+        val command = parsed.command
+        val text = when (command) {
+            is Command.Logs -> {
+                if (command.mode == "--clear") {
+                    storage.writeAtomic(paths.log, "")
+                    "日志已清空"
+                } else {
+                    val lines = storage.read(paths.log).orEmpty().lines().filter { it.isNotEmpty() }
+                    if (lines.isEmpty()) "日志文件为空"
+                    else (if (command.mode == "--full") lines else lines.takeLast(50)).joinToString("\n")
                 }
-            } } finally { core.close() }
+            }
+            is Command.Catalog -> {
+                val core = CoreService(paths.cache, parsed.configPath, storage, logger = logger,
+                    searchCacheTtlMillis = 0, historyDirectory = paths.state)
+                try {
+                    runBlocking { execute(command, core) }
+                } finally {
+                    core.close()
+                }
+            }
         }
         output("$text\n")
     } catch (e: Exception) {

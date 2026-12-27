@@ -2,6 +2,9 @@ package art.anjing.tigertv.core
 
 import io.ktor.client.HttpClient
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -26,27 +29,24 @@ class CoreService(
     private suspend fun log(context: String, error: Exception) = logMutex.withLock {
         logger.log("WARN", context, error.message ?: error.toString())
     }
-    private val danmakuTracks = DanmakuTrackCache(
-        clock = clock,
-        ttlMillis = selectionRules.trackTtlMs,
-        maxMemoryEntries = selectionRules.trackMemoryCacheEntries,
-        storage = storage,
-        directory = "$historyDirectory/danmaku",
-        log = ::log,
-    )
+    private val danmakuTracks = lazy {
+        DanmakuTrackCache(clock, storage = storage, directory = "$historyDirectory/danmaku", log = ::log)
+    }
 
     val config = SourceConfigStore(directory, source, storage, network, clock, configUrls, ::log)
     val library by lazy { ShelfLibrary(network, storage, "$directory/shelf.json", clock) }
-    val catalog = CatalogClient(config, network, clock, searchCacheTtlMillis, ::log)
+    private val scope = CoroutineScope(SupervisorJob())
+    val catalog = CatalogClient(scope, config, network, clock, searchCacheTtlMillis, ::log)
     val hotSearch = HotSearchStore(directory, storage, network, clock, ::log)
     val covers = CoverResolver(directory, storage, catalog, clock, ::log)
     val history = HistoryStore(historyDirectory, storage, clock, ::log)
 
-    fun danmakuClient(baseUrl: String): DanmakuClient = DanmakuClient(network, baseUrl, danmakuTracks, ::log)
+    fun danmakuClient(baseUrl: String): DanmakuClient = DanmakuClient(network, baseUrl, danmakuTracks.value, ::log)
 
     fun close() {
+        scope.cancel()
         covers.flushSync()
-        danmakuTracks.close()
+        if (danmakuTracks.isInitialized()) danmakuTracks.value.close()
         client.close()
     }
 

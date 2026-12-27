@@ -1,5 +1,6 @@
 package art.anjing.tigertv.core
 
+import art.anjing.tigertv.shared.networkTimeoutsJson
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.timeout

@@ -10,13 +10,15 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 
 internal class DetailRequests(
     private val scope: CoroutineScope,
-    private val fetch: suspend (SearchResult) -> Result<FetchResponse>,
+    private val fetch: suspend (SearchResult, Boolean) -> Result<FetchResponse>,
 ) {
     private sealed interface Entry {
         class Loading(val result: Deferred<Result<FetchResponse>>) : Entry
@@ -24,6 +26,7 @@ internal class DetailRequests(
         data object Failed : Entry
     }
 
+    private val background = Semaphore(productDefaults.detailPrefetchConcurrency)
     private val entries = mutableStateMapOf<ResourceId, Entry>()
 
     fun cachedDetail(source: SearchResult): FetchResponse? {
@@ -32,7 +35,6 @@ internal class DetailRequests(
         entry.usedAt = TimeSource.Monotonic.markNow()
         return entry.detail
     }
-
 
     suspend fun detailForCover(source: SearchResult): FetchResponse? =
         cachedDetail(source) ?: (entries[source.resourceId] as? Entry.Loading)?.result?.await()?.getOrNull()
@@ -44,7 +46,7 @@ internal class DetailRequests(
         return cachedDetail(source)?.playSources?.isEmpty() != true
     }
 
-    fun requestDetail(source: SearchResult, refresh: Boolean = false): Deferred<Result<FetchResponse>> {
+    fun requestDetail(source: SearchResult, refresh: Boolean = false, prefetch: Boolean = false): Deferred<Result<FetchResponse>> {
         val key = source.resourceId
         if (refresh) {
             (entries.remove(key) as? Entry.Loading)?.result?.cancel()
@@ -54,18 +56,16 @@ internal class DetailRequests(
         }
         lateinit var pending: Entry.Loading
         val result = scope.async(start = CoroutineStart.LAZY) {
-            val outcome = fetch(source)
+            val outcome = if (prefetch) background.withPermit { fetch(source, false) } else fetch(source, refresh)
             ensureActive()
             val detail = outcome.getOrNull()
             if (detail != null) {
-                val ready = entries.entries.filter { it.value is Entry.Ready }
-                val fresh = ready.filter { (id, entry) ->
-                    val valid = (entry as Entry.Ready).at.elapsedNow() < productDefaults.detailCacheTtlMs.milliseconds
-                    if (!valid) entries.remove(id)
-                    valid
-                }
-                if (fresh.size >= productDefaults.detailCacheMaxEntries) {
-                    entries.remove(fresh.maxBy { (it.value as Entry.Ready).usedAt.elapsedNow() }.key)
+                if (entries.size >= productDefaults.detailCacheMaxEntries) {
+                    val ready = entries.entries.filter { it.value is Entry.Ready }
+                    if (ready.size >= productDefaults.detailCacheMaxEntries) {
+                        val expired = ready.firstOrNull { (it.value as Entry.Ready).at.elapsedNow() >= productDefaults.detailCacheTtlMs.milliseconds }
+                        entries.remove((expired ?: ready.maxBy { (it.value as Entry.Ready).usedAt.elapsedNow() }).key)
+                    }
                 }
                 val now = TimeSource.Monotonic.markNow()
                 entries[key] = Entry.Ready(now, now, detail)

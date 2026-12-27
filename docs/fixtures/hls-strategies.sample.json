@@ -242,6 +242,27 @@
     "removed": []
   },
   {
+    "name": "repeated-opening-and-tail",
+    "base": "https://fixtures.example/vod.m3u8",
+    "playlist": "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:3,\n/20260102/ad/10055kb/hls/0.ts\n#EXTINF:3,\n/20260102/ad/10055kb/hls/1.ts\n#EXTINF:5,\n/20260102/ad/10055kb/hls/2.ts\n#EXTINF:3,\n/20260102/ad/10055kb/hls/3.ts\n#EXTINF:3,\n/20260102/ad/10055kb/hls/4.ts\n#EXTINF:0.64,\n/20260102/ad/10055kb/hls/5.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:6,\nmain.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:3,\n/20260102/ad/10055kb/hls/0.ts\n#EXTINF:3,\n/20260102/ad/10055kb/hls/1.ts\n#EXTINF:5,\n/20260102/ad/10055kb/hls/2.ts\n#EXTINF:3,\n/20260102/ad/10055kb/hls/3.ts\n#EXTINF:3,\n/20260102/ad/10055kb/hls/4.ts\n#EXTINF:0.64,\n/20260102/ad/10055kb/hls/5.ts\n#EXT-X-ENDLIST\n",
+    "removed": [
+      [
+        0,
+        17640
+      ],
+      [
+        23640,
+        41280
+      ]
+    ]
+  },
+  {
+    "name": "unconfirmed-opening",
+    "base": "https://fixtures.example/vod.m3u8",
+    "playlist": "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:3,\n/20260102/ad/10055kb/hls/0.ts\n#EXTINF:3,\n/20260102/ad/10055kb/hls/1.ts\n#EXTINF:5,\n/20260102/ad/10055kb/hls/2.ts\n#EXTINF:3,\n/20260102/ad/10055kb/hls/3.ts\n#EXTINF:3,\n/20260102/ad/10055kb/hls/4.ts\n#EXTINF:0.64,\n/20260102/ad/10055kb/hls/5.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:6,\nmain.ts\n#EXT-X-ENDLIST\n",
+    "removed": []
+  },
+  {
     "name": "iKun repeated splice",
     "base": "https://bfikuncdn.com/index.m3u8",
     "playlist": "#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXTINF:8,\nhttps://kkzycdn.com:65/content/1.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:8,\nhttps://kkzycdn.com:65/content/2.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:3.08,\n/20260101/asset/10090kb/hls/part100.ts\n#EXTINF:2.92,\n/20260101/asset/10090kb/hls/part101.ts\n#EXTINF:5.04,\n/20260101/asset/10090kb/hls/part102.ts\n#EXTINF:3.08,\n/20260101/asset/10090kb/hls/part103.ts\n#EXTINF:2.88,\n/20260101/asset/10090kb/hls/part104.ts\n#EXTINF:0.7,\n/20260101/asset/10090kb/hls/part105.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:8,\nhttps://kkzycdn.com:65/content/3.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:3.08,\n/20260101/asset/10090kb/hls/part100.ts\n#EXTINF:2.92,\n/20260101/asset/10090kb/hls/part101.ts\n#EXTINF:5.04,\n/20260101/asset/10090kb/hls/part102.ts\n#EXTINF:3.08,\n/20260101/asset/10090kb/hls/part103.ts\n#EXTINF:2.88,\n/20260101/asset/10090kb/hls/part104.ts\n#EXTINF:0.7,\n/20260101/asset/10090kb/hls/part105.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:8,\nhttps://kkzycdn.com:65/content/4.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:3.08,\n/20260101/asset/10090kb/hls/part100.ts\n#EXTINF:2.92,\n/20260101/asset/10090kb/hls/part101.ts\n#EXTINF:5.04,\n/20260101/asset/10090kb/hls/part102.ts\n#EXTINF:3.08,\n/20260101/asset/10090kb/hls/part103.ts\n#EXTINF:2.88,\n/20260101/asset/10090kb/hls/part104.ts\n#EXTINF:0.7,\n/20260101/asset/10090kb/hls/part105.ts\n#EXT-X-ENDLIST\n",

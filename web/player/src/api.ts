@@ -1,15 +1,16 @@
-import { searchSites } from '../../common/search.ts'
+import { WeightedLruCache } from '../../common/lru.ts'
+import { searchSites, type SearchIndex } from '../../common/search.ts'
 import doubanCategories from '../../../shared/douban-categories.json' with { type: 'json' }
 import networkTimeouts from '../../../shared/network-timeouts.json' with { type: 'json' }
 import productDefaults from '../../../shared/product-defaults.json' with { type: 'json' }
 import { object, parseJson, readText } from '../../common/http.ts'
 import { hotLimit, posterKey } from '../../common/douban.ts'
 import {
-  cleanOverview, detailRow, parseLines, scalar, sourceFrom, sourceKey,
+  cleanOverview, detailRow, markAmbiguousSites, parseLines, scalar, sourceFrom,
   type Detail, type Site, type Source, type Work,
 } from '../../common/catalog.ts'
 
-export type HotItem = { id: string; title: string; year: string; poster: string; rating: number }
+export type HotItem = { id: string; title: string; year: string; poster: string; rating: number; status?: string }
 
 function gatewayUrl(route: string, params?: Record<string, string>) {
   const result = new URL('./api/metadata/' + route, document.baseURI)
@@ -25,44 +26,45 @@ export function webUrl(value: string): string {
   return ''
 }
 
-export async function getJson(url: string, signal?: AbortSignal, timeout = 10_000, parse: (text: string) => unknown = parseJson, priority?: RequestPriority, headers?: HeadersInit): Promise<unknown> {
+export function getResponse(url: string, signal: AbortSignal | undefined, timeout: number, priority?: RequestPriority, headers?: HeadersInit) {
   const allowed = webUrl(url)
   if (!allowed) throw new Error('来源需要 HTTPS')
   const deadline = AbortSignal.timeout(timeout)
-  const response = await fetch(allowed, {
+  return fetch(allowed, {
     signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
     credentials: 'same-origin',
     headers,
     priority,
     referrerPolicy: 'no-referrer',
   })
-  return parse(await readText(response))
+}
+
+async function getJson(url: string, signal?: AbortSignal, timeout = 10_000, parse: (text: string) => unknown = parseJson, priority?: RequestPriority, refresh = false) {
+  return parse(await readText(await getResponse(url, signal, timeout, priority, refresh ? { 'Cache-Control': 'no-cache' } : undefined)))
 }
 
 type GatewaySite = Site & { gateway: string }
 
 export function parseConfig(raw: unknown): GatewaySite[] {
   const sites: GatewaySite[] = []
-  const counts = new Map<string, number>()
   for (const [gateway, value] of Object.entries(object(object(raw).api_site))) {
     const { name } = object(value)
     if (typeof name !== 'string' || !name || !/^[a-z0-9_.-]+$/i.test(gateway)) continue
     sites.push({ name, gateway })
-    counts.set(name, (counts.get(name) ?? 0) + 1)
   }
   if (!sites.length) throw new Error('找不到可用资源站')
-  return sites.map(site => counts.get(site.name)! > 1 ? { ...site, ambiguousName: true } : site)
+  return markAmbiguousSites(sites)
 }
 
 export type GatewayConfig = { sites: GatewaySite[]; defaultDanmaku: boolean }
 
-let config: Promise<GatewayConfig> | undefined
+let pendingConfig: Promise<GatewayConfig> | undefined
 let lastConfig: GatewayConfig | undefined
 let configExpires = 0
 export function gatewayConfig(): Promise<GatewayConfig> {
-  if (config && Date.now() >= configExpires) config = undefined
-  if (config) return config
-  const loading = getJson(gatewayUrl('config'), undefined, networkTimeouts.configRequestMs, JSON.parse)
+  if (pendingConfig) return pendingConfig
+  if (lastConfig && Date.now() < configExpires) return Promise.resolve(lastConfig)
+  pendingConfig = getJson(gatewayUrl('config'), undefined, networkTimeouts.configRequestMs, JSON.parse)
     .then(raw => {
       const parsed = { sites: parseConfig(raw), defaultDanmaku: object(raw).defaultDanmaku === true }
       lastConfig = parsed
@@ -74,82 +76,77 @@ export function gatewayConfig(): Promise<GatewayConfig> {
         configExpires = Date.now() + 60_000
         return lastConfig
       }
-      if (config === loading) config = undefined
       throw error
     })
-  config = loading
-  return loading
+    .finally(() => { pendingConfig = undefined })
+  return pendingConfig
 }
 
 export function defaultDanmakuUrl(): string {
   return new URL('./api/metadata/danmaku', document.baseURI).href
 }
 
-const searchCache = new Map<string, { expires: number; works: Work[]; siteCount: number; sourceCount: number }>()
-const searchCacheTtl = productDefaults.searchCacheTtlMs
+const searchCache = new WeightedLruCache<{
+  expiresAt: number; works: Map<string, Work>; siteCount: number; size: number
+}>(productDefaults.searchCacheMaxResults, productDefaults.searchCacheMaxEntries)
 
-function mergeSearchWorks(previous: Work[], fresh: Work[], order?: Map<string, number>, completed?: Set<string>) {
-  if (!previous.length) return fresh
-  const byId = new Map(fresh.map(work => [work.id, work]))
-  const freshKeys = new Set(fresh.flatMap(work => work.sources.map(sourceKey)))
-  const kept = previous.flatMap(work => {
-    const current = byId.get(work.id)
-    byId.delete(work.id)
-    const retained = order && completed ? work.sources.filter(source => {
+function mergeSearchWorks(previous: Work[], fresh: Map<string, Work>, index?: SearchIndex) {
+  if (!previous.length) return [...fresh.values()]
+  const merged = new Map<string, Work>()
+  for (const work of previous) {
+    const current = fresh.get(work.id)
+    const retained = index ? work.sources.filter(source => {
       const site = source.site.gateway
-      return site !== undefined && order.has(site) && !completed.has(site) &&
-        !freshKeys.has(sourceKey(source))
+      return site !== undefined && index.order.has(site) && !index.completed.has(site) &&
+        !index.seen.get(site)?.has(source.id)
     }) : []
-    if (!retained.length) return current ? [current] : []
-    const sources = [...current?.sources ?? [], ...retained]
-      .sort((a, b) => order!.get(a.site.gateway!)! - order!.get(b.site.gateway!)!)
-    const display = current?.display ?? (retained.includes(work.display) ? work.display : retained[0])
-    return [{ ...work, sources, display }]
-  })
-  return [...kept, ...byId.values()]
+    if (index && retained.length) {
+      const sources = [...current?.sources ?? [], ...retained]
+        .sort((a, b) => index.order.get(a.site.gateway!)! - index.order.get(b.site.gateway!)!)
+      const display = current?.display ?? (retained.includes(work.display) ? work.display : retained[0])
+      merged.set(work.id, { ...work, sources, display })
+    } else if (current) merged.set(work.id, current)
+  }
+  for (const [id, work] of fresh) if (!merged.has(id)) merged.set(id, work)
+  return [...merged.values()]
 }
 
-export async function search(query: string, signal: AbortSignal, publish: (works: Work[]) => void, previous: Work[] = []) {
+export async function search(query: string, signal: AbortSignal, publish: (works: Work[]) => void, previous: Work[] = [], refresh = false) {
   signal.throwIfAborted()
-  const now = Date.now()
-  for (const [key, value] of searchCache) if (value.expires <= now) searchCache.delete(key)
-  const cached = searchCache.get(query)
+  const cached = refresh ? undefined : searchCache.get(query)
   if (cached) {
     publish(mergeSearchWorks(previous, cached.works))
     return { failed: 0, total: cached.siteCount }
   }
   const { sites: config } = await gatewayConfig()
   signal.throwIfAborted()
-  const order = new Map(config.map((site, index) => [site.gateway, index]))
   let scheduled: ReturnType<typeof setTimeout> | undefined
   const result = await searchSites(config, signal, (site, page, budget) => {
     const url = gatewayUrl(`search/${encodeURIComponent(site.gateway)}`, { q: query, page: String(page) })
-    return getJson(url, budget, networkTimeouts.catalogRequestMs)
-  }, webUrl, (works, completed) => {
+    return getJson(url, budget, networkTimeouts.catalogRequestMs, parseJson, undefined, refresh)
+  }, webUrl, index => {
     scheduled ??= setTimeout(() => {
       scheduled = undefined
-      if (!signal.aborted) publish(mergeSearchWorks(previous, [...works.values()], order, completed))
+      if (!signal.aborted) publish(mergeSearchWorks(previous, index.works, index))
     }, 50)
   }).finally(() => clearTimeout(scheduled))
   signal.throwIfAborted()
-  const { works: snapshot, completed, failures, sourceCount } = result
-  publish(mergeSearchWorks(previous, snapshot, order, completed))
-  if (!failures && sourceCount <= productDefaults.searchCacheMaxResults) {
-    searchCache.delete(query)
-    searchCache.set(query, { expires: Date.now() + searchCacheTtl, works: snapshot, siteCount: config.length, sourceCount })
-    while (searchCache.size > productDefaults.searchCacheMaxEntries ||
-      [...searchCache.values()].reduce((total, entry) => total + entry.sourceCount, 0) > productDefaults.searchCacheMaxResults) {
-      searchCache.delete(searchCache.keys().next().value!)
-    }
+  const { index, failures, sourceCount } = result
+  publish(mergeSearchWorks(previous, index.works, index))
+  if (!failures) {
+    searchCache.set(query, {
+      expiresAt: Date.now() + productDefaults.searchCacheTtlMs,
+      works: index.works, siteCount: config.length, size: sourceCount,
+    })
   }
   return { failed: failures, total: config.length }
 }
 
-export async function getDetail(source: Source, signal: AbortSignal, priority?: RequestPriority): Promise<Detail> {
+export async function getDetail(source: Source, signal: AbortSignal, priority?: RequestPriority, refresh = false): Promise<Detail> {
   const site = (await gatewayConfig()).sites.find(item => item.gateway === source.site.gateway)
   if (!site) throw new Error('来源未启用')
   const url = gatewayUrl(`detail/${encodeURIComponent(site.gateway)}`, { id: String(source.id) })
-  const row = detailRow(await getJson(url, signal, networkTimeouts.catalogRequestMs, parseJson, priority), source.id)
+  const row = detailRow(await getJson(url, signal, networkTimeouts.catalogRequestMs, parseJson, priority, refresh), source.id)
   return { source: sourceFrom(site, row, webUrl), overview: cleanOverview(row.vod_content),
     lines: parseLines(scalar(row.vod_play_url), scalar(row.vod_play_from)) }
 }
@@ -197,7 +194,7 @@ export async function hot(category: string, signal: AbortSignal, priority?: Requ
     const rating = Number.isFinite(rawRating) && rawRating > 0 && rawRating <= 10 ? rawRating : 0
     items.set(id, {
       id, title, year: scalar(entry.year).trim(), poster: webUrl(scalar(object(entry.pic).large).trim()),
-      rating,
+      rating, status: scalar(entry.episodes_info).trim(),
     })
   }
   signal.throwIfAborted()

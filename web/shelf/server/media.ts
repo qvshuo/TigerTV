@@ -1,4 +1,4 @@
-import { readBytes } from '../../common/http.ts'
+import { readBounded, readText } from '../../common/http.ts'
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -12,7 +12,8 @@ import {
   parseHlsVod,
   trimPlaylistStart,
 } from '../../common/hls.ts'
-import type { Candidate } from './catalog.ts'
+
+export type Candidate = { url: string; preferred: boolean }
 
 type Progress = (completed: number, total: number) => void
 
@@ -41,6 +42,10 @@ export function shouldRemoveInsertedWindow(beforeSignature: string, afterSignatu
 }
 
 const httpUrl = /^https?:\/\/[^\s"\\]+$/
+export function isMediaUrl(url: string) {
+  return httpUrl.test(url) && URL.canParse(url)
+}
+
 const remoteOptions = ['-protocol_whitelist', 'http,https,tcp,tls,crypto', '-rw_timeout', '15000000']
 const ffmpegTimeoutMs = 4 * 3600_000
 const ffprobeTimeoutMs = 60_000
@@ -138,7 +143,7 @@ export function planHlsDownload(playlistText: string, playlistUrl: string): {
   const vod = filterVod(playlist, playlistUrl) ?? playlist
   if (vod.segments.some(seg => seg.map || seg.byteRange || seg.tags.some(tag => tag.startsWith('#EXT-X-CUE')))) return
   const urls = vod.segments.map(seg => new URL(seg.uri, playlistUrl).href)
-  if (!urls.every(url => httpUrl.test(url))) return
+  if (!urls.every(isMediaUrl)) return
   let remotePlaylist: string | undefined
   if (vod.segments.some(isEncryptedSegment)) {
     const lines = [
@@ -157,7 +162,7 @@ export function planHlsDownload(playlistText: string, playlistUrl: string): {
           const rawUri = attrs?.get('URI')?.replace(/^"|"$/g, '')
           if (!attrs || !rawUri) return
           const keyUrl = new URL(rawUri, playlistUrl).href
-          if (!httpUrl.test(keyUrl)) return
+          if (!isMediaUrl(keyUrl)) return
           const iv = attrs.get('IV')
           lines.push(`#EXT-X-KEY:METHOD=AES-128,URI="${keyUrl}"${iv ? `,IV=${iv}` : ''}`)
         } else {
@@ -172,8 +177,10 @@ export function planHlsDownload(playlistText: string, playlistUrl: string): {
   return { urls, durations: vod.segments.map(seg => seg.micros / 1e6), remotePlaylist }
 }
 
+const ptsBytes = 256 * 188
+
 function readVideoPts(path: string): number | undefined {
-  const bytes = new Uint8Array(256 * 188)
+  const bytes = new Uint8Array(ptsBytes)
   let read: number
   let fd: number
   try {
@@ -254,25 +261,44 @@ async function detectInsertedSegments(
   return removed
 }
 
-async function fetchBounded(url: string, maxBytes: number, timeoutMs: number, signal?: AbortSignal): Promise<{ url: string; bytes: Uint8Array }> {
+function fetchMedia(url: string, timeoutMs: number, signal?: AbortSignal) {
   const deadline = AbortSignal.timeout(timeoutMs)
-  const response = await fetch(url, {
-    redirect: 'follow',
-    signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
-  })
-  return { url: response.url || url, bytes: await readBytes(response, maxBytes) }
+  return fetch(url, { signal: signal ? AbortSignal.any([signal, deadline]) : deadline })
+}
+
+async function streamSegment(response: Response, path: string, limit: number) {
+  const head = new Uint8Array(ptsBytes)
+  const writer = Bun.file(path).writer()
+  let offset = 0
+  try {
+    await readBounded(response, limit, chunk => {
+      if (offset < head.length) {
+        const part = chunk.subarray(0, head.length - offset)
+        head.set(part, offset)
+        offset += part.length
+      }
+      writer.write(chunk)
+      const flushed = writer.flush()
+      if (typeof flushed !== 'number') return flushed.then(() => {})
+    }, () => {})
+  } finally {
+    await writer.end()
+  }
+  return head.subarray(0, offset)
 }
 
 async function downloadWithRetry(url: string, dest: string, signal?: AbortSignal) {
   let lastError: unknown
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      const { bytes } = await fetchBounded(url, 128 * 1024 * 1024, 60_000, signal)
-      if (!isValidTsPacket(bytes)) throw new Error('invalid ts segment')
-      await Bun.write(dest + '.part', bytes)
+      const response = await fetchMedia(url, 60_000, signal)
+      const head = await streamSegment(response, dest + '.part', 128 * 1024 * 1024)
+      if (!isValidTsPacket(head)) throw new Error('invalid ts segment')
+      signal?.throwIfAborted()
       renameSync(dest + '.part', dest)
-      return videoPts(bytes)
+      return videoPts(head)
     } catch (error) {
+      rmSync(dest + '.part', { force: true })
       signal?.throwIfAborted()
       lastError = error
       if (attempt < 2) await Bun.sleep(500 * (attempt + 1))
@@ -295,10 +321,11 @@ async function mapConcurrent<T, R>(items: T[], limit: number, fn: (item: T) => P
 }
 
 async function resolveVariants(url: string, workDir: string, master = true, signal?: AbortSignal): Promise<Video[]> {
-  if (!httpUrl.test(url)) throw new Error('url')
+  if (!isMediaUrl(url)) throw new Error('url')
   if (master && !url.split(/[?#]/, 1)[0].toLowerCase().endsWith('.m3u8')) return [await probe(url, false, signal)]
-  const { url: resolvedUrl, bytes } = await fetchBounded(url, 8 * 1024 * 1024, 15_000, signal)
-  const text = trimPlaylistStart(new TextDecoder().decode(bytes))
+  const response = await fetchMedia(url, 15_000, signal)
+  const resolvedUrl = response.url || url
+  const text = trimPlaylistStart(await readText(response, 8 * 1024 * 1024))
   if (!text.startsWith('#EXTM3U')) throw new Error('format')
   if (master && text.includes('#EXT-X-STREAM-INF')) {
     const entries = [...hlsVideoVariants(text, resolvedUrl)].filter(([, allowed]) => allowed).map(([variantUrl]) => variantUrl)
@@ -320,8 +347,7 @@ async function resolveVariants(url: string, workDir: string, master = true, sign
     return [{ ...sample, duration, remotePlaylist: plan.remotePlaylist }]
   }
   const samplePath = join(workDir, `probe-${crypto.randomUUID()}.ts`)
-  const { bytes: firstBytes } = await fetchBounded(plan.urls[0], 64 * 1024 * 1024, 25_000, signal)
-  writeFileSync(samplePath, firstBytes)
+  const firstBytes = await streamSegment(await fetchMedia(plan.urls[0], 25_000, signal), samplePath, 64 * 1024 * 1024)
   const sample = await probe(samplePath, true, signal)
   if (sample.duration > plan.durations[0] + 2) throw new Error('duration')
   return [{ ...sample, samplePath, samplePts: videoPts(firstBytes), url: resolvedUrl, duration, segments: plan.urls, durations: plan.durations }]
@@ -335,9 +361,8 @@ async function remux(outputPath: string, inputArgs: string[], signal?: AbortSign
 }
 
 async function packageSegments(
-  directory: string, tempFile: string, workDir: string, signal?: AbortSignal,
-  durations = readFileSync(join(directory, 'ready'), 'utf8').trim().split('\n').map(Number),
-  starts = durations.map((_, i) => readVideoPts(join(directory, i + '.ts'))),
+  directory: string, tempFile: string, workDir: string, signal: AbortSignal | undefined,
+  durations: number[], starts: (number | undefined)[],
 ) {
   if (!durations.length || !durations.every(value => Number.isFinite(value) && value > 0)) {
     throw new Error('durations')
@@ -357,13 +382,17 @@ async function packageSegments(
   lines.push('#EXT-X-ENDLIST')
   writeFileSync(localPlaylist, lines.join('\n') + '\n')
   await remux(tempFile, ['-protocol_whitelist', 'file', '-i', localPlaylist], signal)
+  return expected
+}
+
+async function verifyPackage(tempFile: string, expected: number, pixels: number, signal?: AbortSignal) {
   const actual = await probe(tempFile, true, signal)
+  if (actual.pixels !== pixels) throw new Error('pixels mismatch')
   if (Math.abs(actual.duration - expected) >= 2) throw new Error('duration mismatch')
   if (actual.duration >= 10 && actual.videoDuration && actual.audioDuration &&
       Math.abs(actual.videoDuration - actual.audioDuration) > Math.max(5, actual.duration * 0.15)) {
     throw new Error('stream duration mismatch')
   }
-  return actual
 }
 
 async function downloadSegments(video: Video, tempFile: string, workDir: string, progress: Progress, signal?: AbortSignal) {
@@ -409,8 +438,13 @@ async function downloadSegments(video: Video, tempFile: string, workDir: string,
     await Promise.allSettled(tasks)
     throw error
   }
-  writeFileSync(join(directory, 'ready'), video.durations.join('\n'))
-  return packageSegments(directory, tempFile, workDir, signal, video.durations, starts)
+  try {
+    const expected = await packageSegments(directory, tempFile, workDir, signal, video.durations, starts)
+    await verifyPackage(tempFile, expected, video.pixels, signal)
+  } catch (error) {
+    if (!signal?.aborted) rmSync(directory, { recursive: true, force: true })
+    throw error
+  }
 }
 
 export async function acquireVideo(sources: Candidate[], outputFile: string, progress: Progress, signal?: AbortSignal): Promise<number> {
@@ -418,18 +452,6 @@ export async function acquireVideo(sources: Candidate[], outputFile: string, pro
   const segmentsDir = `${tempFile}.segments`
   const workDir = mkdtempSync(join(tmpdir(), 'shelf-'))
   try {
-    if (existsSync(join(segmentsDir, 'ready'))) {
-      try {
-        await packageSegments(segmentsDir, tempFile, workDir, signal)
-        renameSync(tempFile, outputFile)
-        rmSync(segmentsDir, { recursive: true, force: true })
-        return statSync(outputFile).size
-      } catch {
-        signal?.throwIfAborted()
-        rmSync(segmentsDir, { recursive: true, force: true })
-        rmSync(tempFile, { force: true })
-      }
-    }
     const seen = new Set<string>()
     const groups = [true, false].map(flag => sources.filter(item => {
       if (item.preferred !== flag || seen.has(item.url)) return false
@@ -449,7 +471,6 @@ export async function acquireVideo(sources: Candidate[], outputFile: string, pro
       for (const video of videos) {
         try {
           progress(0, 0)
-          let packaged: Video | undefined
           if (video.remotePlaylist) {
             const remotePath = join(workDir, 'remote.m3u8')
             writeFileSync(remotePath, video.remotePlaylist)
@@ -457,21 +478,14 @@ export async function acquireVideo(sources: Candidate[], outputFile: string, pro
           } else if (!video.segments.length) {
             await remux(tempFile, [...remoteOptions, '-i', video.url], signal)
           } else {
-            packaged = await downloadSegments(video, tempFile, workDir, progress, signal)
+            await downloadSegments(video, tempFile, workDir, progress, signal)
           }
-          const actual = packaged ?? await probe(tempFile, true, signal)
-          if (!video.segments.length && Math.abs(actual.duration - video.duration) >= 2) throw new Error('duration mismatch')
-          if (actual.duration >= 10 && actual.videoDuration && actual.audioDuration &&
-              Math.abs(actual.videoDuration - actual.audioDuration) > Math.max(5, actual.duration * 0.15)) {
-            throw new Error('stream duration mismatch')
-          }
-          if (actual.pixels !== video.pixels) throw new Error('pixels mismatch')
+          if (!video.segments.length) await verifyPackage(tempFile, video.duration, video.pixels, signal)
           renameSync(tempFile, outputFile)
           rmSync(segmentsDir, { recursive: true, force: true })
           return statSync(outputFile).size
         } catch {
           signal?.throwIfAborted()
-          if (existsSync(join(segmentsDir, 'ready'))) rmSync(segmentsDir, { recursive: true, force: true })
           rmSync(tempFile, { force: true })
         }
       }

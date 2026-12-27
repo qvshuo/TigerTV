@@ -56,14 +56,6 @@ type WarmedSegment = SegmentDownload & {
 }
 let warmedSegment: WarmedSegment | undefined
 
-export function clearWarmedSegment() {
-  const existing = warmedSegment
-  if (!existing) return
-  warmedSegment = undefined
-  existing.detach()
-  existing.controller.abort()
-}
-
 export function warmSegment(url: string, signal: AbortSignal) {
   if (signal.aborted || !/^https?:\/\//i.test(url)) return
   const existing = warmedSegment

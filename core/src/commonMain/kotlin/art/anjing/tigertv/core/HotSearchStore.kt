@@ -58,11 +58,12 @@ class HotSearchStore internal constructor(
                 )
                 val page = wireJson.decodeFromString<HotSearchPage>(raw)
                 for (item in page.items.take(pageSize)) {
-                    if (item.id.isBlank() || item.title.isBlank() || item.id in items) continue
-                    items[item.id] = HotSearchItem(
-                        item.id, item.title.trim(), item.year.trim(), item.pic?.large.orEmpty().trim(),
+                    val id = item.id.trim()
+                    if (id.isEmpty() || item.title.isBlank() || id in items) continue
+                    items[id] = HotSearchItem(
+                        id, item.title.trim(), item.year.trim(), item.pic?.large.orEmpty().trim(),
                         item.rating?.value?.takeIf { it > 0 && it <= 10 },
-                        (item.rating?.count ?: 0).coerceAtLeast(0), item.status,
+                        (item.rating?.count ?: 0).coerceAtLeast(0), item.status.trim(),
                     )
                 }
                 val titles = items.values.toList()

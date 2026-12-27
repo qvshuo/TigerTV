@@ -8,7 +8,6 @@ data class SeekPreview(
     val startedAtMillis: Long,
     val lastStepAtMillis: Long,
     val direction: Int = 1,
-    val stepMillis: Long = 10_000L,
 )
 
 enum class PlayerFocusArea { Surface, Timeline, Actions, Episodes, Speed, SpeedButton, Danmaku, DanmakuOption }
@@ -96,7 +95,6 @@ data class PlaybackControlsState(
                     startedAtMillis = startedAt,
                     lastStepAtMillis = nowMillis,
                     direction = direction,
-                    stepMillis = step,
                 )
             ),
             lastInteractionMillis = nowMillis,

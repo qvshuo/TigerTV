@@ -62,13 +62,10 @@ import art.anjing.tigertv.ui.components.ActionButton
 import art.anjing.tigertv.ui.components.ScreenTitle
 import art.anjing.tigertv.ui.components.SectionHeading
 import art.anjing.tigertv.ui.components.ToolbarAction
-import art.anjing.tigertv.ui.components.ToolbarTextAction
 import art.anjing.tigertv.ui.components.UiMetrics
 import art.anjing.tigertv.ui.components.UiSpacing
 import art.anjing.tigertv.ui.components.SelectionChip
 import art.anjing.tigertv.ui.components.TvTextInput
-import art.anjing.tigertv.ui.components.primaryActionBorder
-import art.anjing.tigertv.ui.components.primaryActionColors
 import art.anjing.tigertv.R
 import art.anjing.tigertv.domain.RecentPlayback
 import art.anjing.tigertv.ui.requestFocusSafely
@@ -102,15 +99,15 @@ fun HomeScreen(viewModel: TigerTVViewModel, onSearch: () -> Unit, onSettings: ()
         pendingFocus = PendingFocus.None
     }
     DisposableEffect(viewModel) {
-        onDispose { viewModel.cancelHotSearchWarmup() }
+        onDispose { viewModel.recommendations.leave() }
     }
     LaunchedEffect(Unit) {
-        if (viewModel.hotSearches.isEmpty()) viewModel.loadHotSearches()
+        if (viewModel.recommendations.items.isEmpty()) viewModel.recommendations.load()
     }
-    val desiredCard = if (active && viewModel.recentPlaybackLoaded && !viewModel.isLoadingHotSearches) {
+    val desiredCard = if (active && viewModel.recentPlaybackLoaded && !viewModel.recommendations.loading) {
         (pendingFocus as? PendingFocus.HotCard)?.id
     } else null
-    val hotItems = viewModel.hotSearches
+    val hotItems = viewModel.recommendations.items
     LaunchedEffect(desiredCard, hotItems, recent.isNotEmpty()) {
         if (desiredCard == null) return@LaunchedEffect
         val index = hotItems.indexOfFirst { it.id == desiredCard }
@@ -146,11 +143,11 @@ fun HomeScreen(viewModel: TigerTVViewModel, onSearch: () -> Unit, onSettings: ()
                 verticalAlignment = Alignment.CenterVertically) {
                 ScreenTitle(stringResource(R.string.app_name), Modifier.weight(1f))
                 if (viewModel.libraryConfig != null) {
-                    ToolbarTextAction("媒体库", {
+                    ActionButton(onClick = {
                         pendingFocus = PendingFocus.Library
                         viewModel.browseLibrary()
                         onResults()
-                    }, Modifier.focusRequester(libraryFocus))
+                    }, modifier = Modifier.focusRequester(libraryFocus)) { Text("媒体库") }
                 }
                 ToolbarAction(Icons.Rounded.Search, "搜索", { pendingFocus = PendingFocus.Header; onSearch() },
                     Modifier.focusRequester(searchFocus).testTag("home-search"))
@@ -173,17 +170,17 @@ fun HomeScreen(viewModel: TigerTVViewModel, onSearch: () -> Unit, onSettings: ()
                 }
             }
         }
-        if (viewModel.hotSearchCategories.isNotEmpty()) {
+        if (viewModel.recommendations.categories.isNotEmpty()) {
             item("hot-categories") {
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(UiMetrics.cardGap)) {
                     SectionHeading("热门推荐")
                     LazyRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(UiSpacing.compact),
                         contentPadding = PaddingValues(horizontal = UiSpacing.sm, vertical = UiSpacing.sm)) {
-                        items(viewModel.hotSearchCategories, key = { it.id }) { category ->
-                            SelectionChip(selected = category.id == viewModel.selectedHotCategory, verticalPadding = UiSpacing.xs,
-                                onClick = { viewModel.selectHotSearchCategory(category.id) },
+                        items(viewModel.recommendations.categories, key = { it.id }) { category ->
+                            SelectionChip(selected = category.id == viewModel.recommendations.selected, verticalPadding = UiSpacing.xs,
+                                onClick = { viewModel.recommendations.select(category.id) },
                                 modifier = Modifier
-                                    .then(if (category.id == viewModel.selectedHotCategory) Modifier.focusRequester(contentFocus) else Modifier)) {
+                                    .then(if (category.id == viewModel.recommendations.selected) Modifier.focusRequester(contentFocus) else Modifier)) {
                                 Text(category.name, maxLines = 1)
                             }
                         }
@@ -192,10 +189,10 @@ fun HomeScreen(viewModel: TigerTVViewModel, onSearch: () -> Unit, onSettings: ()
             }
             if (hotItems.isEmpty()) {
                 item("hot-status") {
-                    if (viewModel.isLoadingHotSearches) {
+                    if (viewModel.recommendations.loading) {
                         LoadingOverlay("加载推荐…", Modifier.fillMaxWidth().height(72.dp))
                     } else {
-                        ErrorMessage("推荐暂不可用", onRetry = viewModel::retryHotSearches, compact = true, focusRetry = false)
+                        ErrorMessage("推荐暂不可用", onRetry = viewModel.recommendations::load, compact = true, focusRetry = false)
                     }
                 }
             } else {
@@ -272,8 +269,7 @@ internal fun SearchScreen(viewModel: TigerTVViewModel, onResults: () -> Unit) {
             ActionButton(
                 onClick = ::search,
                 enabled = filter.isNotEmpty() && !isDuplicateSearch(),
-                colors = primaryActionColors(),
-                border = primaryActionBorder(),
+                primary = true,
                 modifier = Modifier.semantics { stateDescription = if (isDuplicateSearch()) "正在搜索…" else "" },
                 contentPadding = PaddingValues(horizontal = UiSpacing.md, vertical = 0.dp),
             ) {

@@ -4,6 +4,7 @@ internal class TtlCache<K, V>(
     private val clock: () -> Long,
     private val ttlMs: Long,
     private val maxEntries: Int,
+    private val writtenAt: (V) -> Long = { clock() },
 ) {
     private val entries = linkedMapOf<K, Pair<Long, V>>()
 
@@ -18,8 +19,9 @@ internal class TtlCache<K, V>(
 
     fun put(key: K, value: V) {
         entries.remove(key)
-        entries[key] = clock() to value
-        while (entries.size > maxEntries) entries.remove(entries.keys.first())
+        entries[key] = writtenAt(value) to value
+        if (entries.size > maxEntries) evictExpired()
+        if (entries.size > maxEntries) removeOldest()
     }
 
     fun removeOldest(): V? = entries.keys.firstOrNull()?.let { entries.remove(it)?.second }

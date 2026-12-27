@@ -1,6 +1,5 @@
 package art.anjing.tigertv.ui.player
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.verticalScroll
@@ -32,22 +31,22 @@ import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.SubtitlesOff
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.tv.material3.Border
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
+import androidx.tv.material3.Button
+import androidx.tv.material3.ButtonDefaults
 import androidx.tv.material3.Icon
 import androidx.tv.material3.IconButton
 import androidx.tv.material3.IconButtonDefaults
 import androidx.tv.material3.ListItem
 import androidx.tv.material3.ListItemDefaults
-import androidx.tv.material3.Surface
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.platform.testTag
+import art.anjing.tigertv.ui.theme.FloatingPanel
 import art.anjing.tigertv.core.productDefaults
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
-import art.anjing.tigertv.ui.components.ActionButton
 import art.anjing.tigertv.ui.components.UiMetrics
 import art.anjing.tigertv.ui.components.UiSpacing
 import kotlin.math.abs
@@ -58,7 +57,8 @@ private val ControlsScrim = Brush.verticalGradient(
     0f to Color.Black.copy(alpha = 0.72f),
     0.17f to Color.Black.copy(alpha = 0.55f),
     0.32f to Color.Transparent,
-    0.52f to Color.Transparent,
+    0.48f to Color.Transparent,
+    0.75f to Color.Black.copy(alpha = .58f),
     1f to Color.Black.copy(alpha = 0.8f),
 )
 
@@ -72,27 +72,26 @@ fun PlaybackControls(
     onTogglePlayback: () -> Unit, onSpeedMenu: () -> Unit, onSpeed: (Float) -> Unit,
     onSeekTo: (Long) -> Unit, danmakuEnabled: Boolean,
     onDanmakuMenu: () -> Unit, onDanmakuAction: (DanmakuAction) -> Unit,
-    positionProvider: () -> Long = { snapshot.positionMillis },
-    bufferedProvider: () -> Long = { snapshot.bufferedMillis },
+    positionProvider: () -> Long,
+    bufferedProvider: () -> Long,
 ) {
     BoxWithConstraints(Modifier.fillMaxSize().background(ControlsScrim)) {
         val density = LocalDensity.current
         var danmakuWidth by remember { mutableStateOf(0.dp) }
         val stacked = maxWidth < 900.dp
-        val actionsHeight = if (stacked) 132.dp else 64.dp
-        val speedMenuHeight = (maxHeight - actionsHeight - 112.dp).coerceAtLeast(132.dp)
         Column(Modifier.align(Alignment.TopStart).padding(horizontal = UiMetrics.pageHorizontalPadding, vertical = UiMetrics.pageVerticalPadding)) {
             Text(title, color = Color.White, style = MaterialTheme.typography.headlineSmall,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             Spacer(Modifier.height(UiSpacing.sm))
-            Text(resource, color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.bodyMedium,
+            Text(resource, color = Color.White.copy(alpha = .86f), style = MaterialTheme.typography.bodyMedium,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = UiMetrics.pageHorizontalPadding, vertical = UiMetrics.pageVerticalPadding),
             verticalArrangement = Arrangement.spacedBy(UiSpacing.sm)) {
+            val menu = Modifier.align(Alignment.End).weight(1f, fill = false)
+            val menuWidth = 152.dp
             if (controls.danmakuQuickOpen) {
-                Surface(modifier = Modifier.align(Alignment.End).padding(end = UiSpacing.md).width(152.dp).heightIn(max = speedMenuHeight),
-                    shape = MaterialTheme.shapes.extraLarge, tonalElevation = 3.dp) {
+                FloatingPanel(modifier = menu.width(menuWidth)) {
                     Column(Modifier.verticalScroll(rememberScrollState()).padding(UiSpacing.compact).focusGroup(), verticalArrangement = Arrangement.spacedBy(UiSpacing.xs)) {
                         ListItem(selected = false, onClick = { onDanmakuAction(DanmakuAction.Toggle) },
                             scale = ListItemDefaults.scale(focusedScale = UiMetrics.focusedScale),
@@ -113,8 +112,7 @@ fun PlaybackControls(
                 }
             }
             if (controls.speedMenuOpen) {
-                Surface(modifier = Modifier.align(Alignment.End).padding(end = UiSpacing.md + danmakuWidth + UiSpacing.compact).width(152.dp).heightIn(max = speedMenuHeight),
-                    shape = MaterialTheme.shapes.extraLarge, tonalElevation = 3.dp) {
+                FloatingPanel(modifier = menu.padding(end = danmakuWidth + UiSpacing.compact).width(menuWidth)) {
                     val speeds = productDefaults.playbackSpeeds
                     val focusedSpeed = speeds.minBy { abs(it - snapshot.speed) }
                     Column(Modifier.verticalScroll(rememberScrollState()).padding(UiSpacing.compact).focusGroup(),
@@ -155,87 +153,112 @@ fun PlaybackControls(
             }
             val previousFocus = remember { FocusRequester() }
             val nextFocus = remember { FocusRequester() }
-            Box(Modifier.fillMaxWidth().padding(horizontal = UiSpacing.md).height(actionsHeight).focusGroup()) {
+            Box(Modifier.fillMaxWidth().focusGroup()) {
+                val menuFocus = when (controls.overlay) {
+                    PlayerOverlay.SpeedMenu -> speedOptionFocus
+                    PlayerOverlay.DanmakuQuickMenu -> danmakuOptionFocus
+                    PlayerOverlay.Hidden -> FocusRequester.Default
+                    else -> null
+                }
                 val actionNavigation = Modifier.focusProperties {
-                    up = when (controls.overlay) {
-                        PlayerOverlay.SpeedMenu -> speedOptionFocus
-                        PlayerOverlay.DanmakuQuickMenu -> danmakuOptionFocus
-                        PlayerOverlay.Controls, is PlayerOverlay.Seeking, PlayerOverlay.DanmakuPicker, PlayerOverlay.EpisodePicker -> timelineFocus
-                        PlayerOverlay.Hidden -> FocusRequester.Default
-                    }
+                    up = menuFocus ?: timelineFocus
                     down = if (stacked) speedFocus else FocusRequester.Cancel
                 }
                 val actionModifier = actionNavigation.onFocusChanged { if (it.isFocused) onFocus(PlayerFocusArea.Actions) }
-                val leftAction = if (onEpisodes != null) episodeFocus else FocusRequester.Cancel
+                val leftAction = if (!stacked && onEpisodes != null) episodeFocus else FocusRequester.Cancel
+                val rightAction = if (stacked) FocusRequester.Cancel else speedFocus
+                val options = Modifier.focusProperties {
+                    up = menuFocus ?: if (stacked) playFocus else timelineFocus
+                    down = FocusRequester.Cancel
+                }
                 if (onEpisodes != null) {
-                    ActionButton(onClick = onEpisodes,
+                    PlaybackButton(onClick = onEpisodes,
                         modifier = Modifier.align(if (stacked) Alignment.BottomStart else Alignment.CenterStart)
-                            .testTag("player-episodes").focusRequester(episodeFocus).then(actionNavigation)
+                            .testTag("player-episodes").focusRequester(episodeFocus).then(options)
                             .onFocusChanged { if (it.isFocused) onFocus(PlayerFocusArea.Episodes) }
                             .focusProperties {
                                 left = FocusRequester.Cancel
-                                right = if (canPrevious) previousFocus else playFocus
+                                right = if (stacked) speedFocus else if (canPrevious) previousFocus else playFocus
                             }) { Text("选集") }
                 }
-                val transportBorder = IconButtonDefaults.border(
-                    focusedBorder = Border(BorderStroke(UiMetrics.focusBorderWidth, MaterialTheme.colorScheme.onSurface))
+                val transportColors = IconButtonDefaults.colors(
+                    containerColor = Color.Transparent,
+                    contentColor = Color.White,
+                    focusedContainerColor = Color.White,
+                    focusedContentColor = MaterialTheme.colorScheme.onPrimary,
+                    disabledContainerColor = Color.Transparent,
+                    disabledContentColor = Color.White.copy(alpha = .35f),
                 )
-                Row(Modifier.align(if (stacked) Alignment.TopCenter else Alignment.Center), horizontalArrangement = Arrangement.spacedBy(20.dp),
+                val transportScale = IconButtonDefaults.scale(
+                    focusedScale = UiMetrics.iconFocusScale, pressedScale = UiMetrics.pressedScale,
+                )
+                Row(Modifier.align(if (stacked) Alignment.TopCenter else Alignment.Center), horizontalArrangement = Arrangement.spacedBy(UiSpacing.lg),
                     verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(scale = IconButtonDefaults.scale(focusedScale = UiMetrics.iconFocusScale), border = transportBorder, onClick = onPrevious, enabled = canPrevious,
+                    IconButton(scale = transportScale, colors = transportColors, onClick = onPrevious, enabled = canPrevious,
                         modifier = Modifier.testTag("player-previous").focusRequester(previousFocus).size(UiMetrics.controlHeight).then(actionModifier).focusProperties {
                             canFocus = canPrevious; left = leftAction; right = playFocus
                         }) {
                         Icon(Icons.Rounded.SkipPrevious, contentDescription = "上一集", modifier = Modifier.size(UiMetrics.iconSize))
                     }
                     val playTag = if (snapshot.ended) "player-replay" else if (snapshot.playWhenReady) "player-pause" else "player-play"
-                    IconButton(scale = IconButtonDefaults.scale(focusedScale = UiMetrics.iconFocusScale), border = transportBorder, onClick = onTogglePlayback,
+                    IconButton(scale = transportScale, colors = transportColors, onClick = onTogglePlayback,
                         modifier = Modifier.testTag(playTag).focusRequester(playFocus).size(UiMetrics.controlHeight).then(actionModifier).focusProperties {
                             left = if (canPrevious) previousFocus else leftAction
-                            right = if (canNext) nextFocus else speedFocus
+                            right = if (canNext) nextFocus else rightAction
                         }) {
                         val icon = if (snapshot.ended) Icons.Rounded.Replay else if (snapshot.playWhenReady) Icons.Rounded.Pause else Icons.Rounded.PlayArrow
                         Icon(icon, contentDescription = if (snapshot.ended) "重播" else if (snapshot.playWhenReady) "暂停" else "播放",
                             modifier = Modifier.size(if (snapshot.ended) 32.dp else 40.dp))
                     }
-                    IconButton(scale = IconButtonDefaults.scale(focusedScale = UiMetrics.iconFocusScale), border = transportBorder, onClick = onNext, enabled = canNext,
+                    IconButton(scale = transportScale, colors = transportColors, onClick = onNext, enabled = canNext,
                         modifier = Modifier.testTag("player-next").focusRequester(nextFocus).size(UiMetrics.controlHeight).then(actionModifier).focusProperties {
-                            canFocus = canNext; left = playFocus; right = speedFocus
+                            canFocus = canNext; left = playFocus; right = rightAction
                         }) {
                         Icon(Icons.Rounded.SkipNext, contentDescription = "下一集", modifier = Modifier.size(UiMetrics.iconSize))
                     }
                 }
-                Row(Modifier.align(if (stacked) Alignment.BottomEnd else Alignment.CenterEnd), horizontalArrangement = Arrangement.spacedBy(UiSpacing.compact), verticalAlignment = Alignment.CenterVertically) {
-                ActionButton(onClick = onSpeedMenu,
-                    modifier = Modifier.testTag("player-speed").focusRequester(speedFocus).onFocusChanged { if (it.isFocused) onFocus(PlayerFocusArea.SpeedButton) }.semantics { contentDescription = "倍速 ${snapshot.speed}×" }.focusProperties {
-                        left = if (canNext) nextFocus else playFocus; right = danmakuFocus
-                        up = when (controls.overlay) {
-                            PlayerOverlay.DanmakuQuickMenu -> danmakuOptionFocus
-                            PlayerOverlay.SpeedMenu -> speedOptionFocus
-                            PlayerOverlay.Controls, is PlayerOverlay.Seeking, PlayerOverlay.DanmakuPicker, PlayerOverlay.EpisodePicker -> if (stacked) playFocus else timelineFocus
-                            PlayerOverlay.Hidden -> FocusRequester.Default
+                Row(Modifier.align(Alignment.CenterEnd).padding(top = if (stacked) UiMetrics.controlHeight + UiSpacing.sm else 0.dp),
+                    horizontalArrangement = Arrangement.spacedBy(UiSpacing.compact), verticalAlignment = Alignment.CenterVertically) {
+                    PlaybackButton(onClick = onSpeedMenu, modifier = Modifier.testTag("player-speed")
+                        .focusRequester(speedFocus).then(options)
+                        .focusProperties {
+                            left = if (stacked) episodeFocus.takeIf { onEpisodes != null } ?: FocusRequester.Cancel
+                                else if (canNext) nextFocus else playFocus
+                            right = danmakuFocus
                         }
-                        down = FocusRequester.Cancel
-                    }, contentPadding = PaddingValues(horizontal = 20.dp)) {
-                    Icon(Icons.Rounded.Speed, contentDescription = null, modifier = Modifier.size(UiMetrics.iconSize))
-                    Spacer(Modifier.width(UiSpacing.sm))
-                    Text("倍速", style = MaterialTheme.typography.labelLarge, maxLines = 1)
-                }
-                ActionButton(onClick = onDanmakuMenu, modifier = Modifier.testTag("player-danmaku").semantics { contentDescription = if (danmakuEnabled) "弹幕已开启" else "弹幕已关闭" }.onSizeChanged { danmakuWidth = with(density) { it.width.toDp() } }.focusRequester(danmakuFocus)
-                    .focusProperties { left = speedFocus; right = FocusRequester.Cancel; up = when (controls.overlay) {
-                        PlayerOverlay.DanmakuQuickMenu -> danmakuOptionFocus
-                        PlayerOverlay.SpeedMenu -> speedOptionFocus
-                        PlayerOverlay.Controls, is PlayerOverlay.Seeking, PlayerOverlay.DanmakuPicker, PlayerOverlay.EpisodePicker -> if (stacked) playFocus else timelineFocus
-                        PlayerOverlay.Hidden -> FocusRequester.Default
-                    }; down = FocusRequester.Cancel }
-                    .onFocusChanged { if (it.isFocused) onFocus(PlayerFocusArea.Danmaku) }, contentPadding = PaddingValues(horizontal = 20.dp)) {
-                    Icon(if (danmakuEnabled) Icons.Rounded.Subtitles else Icons.Rounded.SubtitlesOff, contentDescription = null, modifier = Modifier.size(UiMetrics.iconSize))
-                    Spacer(Modifier.width(UiSpacing.sm))
-                    Text("弹幕", style = MaterialTheme.typography.labelLarge, maxLines = 1)
-                }
+                        .onFocusChanged { if (it.isFocused) onFocus(PlayerFocusArea.SpeedButton) }
+                        .semantics { contentDescription = "倍速 ${snapshot.speed}×" }) {
+                        Icon(Icons.Rounded.Speed, contentDescription = null, modifier = Modifier.size(UiMetrics.iconSize))
+                        Text("倍速", maxLines = 1)
+                    }
+                    PlaybackButton(onClick = onDanmakuMenu, modifier = Modifier.testTag("player-danmaku")
+                        .onSizeChanged { danmakuWidth = with(density) { it.width.toDp() } }
+                        .focusRequester(danmakuFocus).then(options)
+                        .focusProperties { left = speedFocus; right = FocusRequester.Cancel }
+                        .onFocusChanged { if (it.isFocused) onFocus(PlayerFocusArea.Danmaku) }
+                        .semantics { contentDescription = if (danmakuEnabled) "弹幕已开启" else "弹幕已关闭" }) {
+                        Icon(if (danmakuEnabled) Icons.Rounded.Subtitles else Icons.Rounded.SubtitlesOff,
+                            contentDescription = null, modifier = Modifier.size(UiMetrics.iconSize))
+                        Text("弹幕", maxLines = 1)
+                    }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun PlaybackButton(onClick: () -> Unit, modifier: Modifier, content: @Composable RowScope.() -> Unit) {
+    Button(onClick = onClick, modifier = modifier.width(IntrinsicSize.Max),
+        colors = ButtonDefaults.colors(
+            containerColor = Color.Transparent, contentColor = Color.White,
+            focusedContainerColor = Color.White, focusedContentColor = MaterialTheme.colorScheme.onPrimary,
+        ),
+        scale = ButtonDefaults.scale(focusedScale = UiMetrics.focusedScale, pressedScale = UiMetrics.pressedScale),
+        contentPadding = PaddingValues(0.dp)) {
+        Row(Modifier.fillMaxWidth().heightIn(min = UiMetrics.controlHeight).padding(horizontal = UiSpacing.md),
+            horizontalArrangement = Arrangement.spacedBy(UiSpacing.sm, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically, content = content)
     }
 }
 
@@ -252,23 +275,22 @@ private fun PlaybackTimelineSection(
 ) {
     val position = seek?.targetMillis ?: positionProvider()
     Box(Modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth().padding(start = UiSpacing.md, end = UiSpacing.md, bottom = 32.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+        Row(Modifier.fillMaxWidth().padding(bottom = UiMetrics.iconSize + UiSpacing.sm), horizontalArrangement = Arrangement.SpaceBetween) {
             val timeStyle = MaterialTheme.typography.bodyLarge.copy(fontFeatureSettings = "tnum")
             Text(formatPlaybackTime(position), color = Color.White, style = timeStyle)
             seek?.let {
                 val delta = it.targetMillis - it.originMillis
                 val deltaText = (if (delta >= 0) "+" else "−") + formatPlaybackTime(abs(delta))
-                val stepHint = if (it.stepMillis > 10_000L) " · ${it.stepMillis / 1_000}s/步" else ""
-                Text(deltaText + stepHint, color = Color.White, style = timeStyle)
+                Text(deltaText, color = Color.White, style = timeStyle)
             }
             Text(if (snapshot.durationMillis > 0) formatPlaybackTime(snapshot.durationMillis) else "时长未知",
-                color = Color.White.copy(alpha = 0.65f), style = timeStyle)
+                color = MaterialTheme.colorScheme.onSurfaceVariant, style = timeStyle)
         }
         PlaybackTimeline(snapshot, positionProvider, bufferedProvider, seek?.targetMillis, timelineFocus, playFocus, onFocus, onSeekTo, Modifier.matchParentSize())
     }
     if (!snapshot.seekable) {
         Text(if (!snapshot.ready && snapshot.durationMillis == 0L) "正在获取时长…" else "当前视频不支持快进快退",
-            color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.bodySmall)
+            color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
     }
 }
 
@@ -291,10 +313,10 @@ private fun PlaybackTimeline(
     val progress = if (snapshot.durationMillis > 0) (position.toFloat() / snapshot.durationMillis).coerceIn(0f, 1f) else 0f
     val colors = MaterialTheme.colorScheme
     val trackColor = colors.onSurface.copy(alpha = 0.16f)
-    val bufferedColor = colors.onSurfaceVariant.copy(alpha = 0.5f)
-    val activeColor = colors.primary.copy(alpha = if (highlighted) 1f else 0.72f)
-    val thumbColor = colors.primary.copy(alpha = if (highlighted) 1f else 0.5f)
-    Box(modifier.testTag("player-timeline").fillMaxWidth().heightIn(min = 56.dp).focusRequester(timelineFocus).focusProperties {
+    val bufferedColor = colors.onSurface.copy(alpha = 0.35f)
+    val activeColor = colors.primary
+    val thumbColor = colors.primary
+    Box(modifier.testTag("player-timeline").fillMaxWidth().heightIn(min = UiMetrics.controlHeight).focusRequester(timelineFocus).focusProperties {
         up = FocusRequester.Cancel
         down = playFocus
         left = FocusRequester.Cancel
@@ -312,7 +334,7 @@ private fun PlaybackTimeline(
     }.focusable()) {
         Canvas(
             Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                .padding(start = UiSpacing.md, end = UiSpacing.md, bottom = UiSpacing.xs).height(24.dp).clearAndSetSemantics {},
+                .padding(bottom = UiSpacing.xs).height(UiMetrics.iconSize).clearAndSetSemantics {},
         ) {
             val bufferedRatio = if (snapshot.durationMillis > 0) (bufferedProvider().toFloat() / snapshot.durationMillis).coerceIn(0f, 1f) else 0f
             val trackHeight = (if (highlighted) 6.dp else 4.dp).toPx()

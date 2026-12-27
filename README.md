@@ -2,38 +2,18 @@
   <img width="128" height="128" src="assets/branding/web/logo.png" alt="TigerTV 图标">
 </p>
 
-# TigerTV · 小老虎爱看剧
+# 小老虎爱看剧（TigerTV）
 
-多来源影视搜索与播放工具，包含 Android TV 应用、Web/PWA，以及供用户和 AI Agent 使用的命令行工具。
+在电视、电脑和手机上搜索和观看影视剧，支持多个资源站。
 
 ## 特性
 
-- **Android TV 应用**：适配遥控器的多源搜索、选集与播放
-- **Web/PWA**：在桌面和手机浏览器中搜索、播放，支持安装到设备
-- **浏览播放**：豆瓣热门推荐、继续观看、自动连播和倍速记忆
-- **智能弹幕**：自动匹配弹幕，也可手动选择来源和剧集
-- **去广告**：自动过滤识别到的博彩插播
-- **命令行工具**：搜索、获取链接、查看日志，使用 `tigertv --help` 查看命令
-
-## 可选的 TigerShelf 媒体库
-
-[TigerShelf · 小老虎来追剧](web/shelf/README.md) 在局域网内订阅、保存和提供视频。Android TV 在「设置 → TigerShelf」填写服务地址即可，清空并保存可关闭。Web 和 CLI 仅使用在线资源站。
-
-```sh
-docker compose -f web/shelf/compose.yaml up -d --build
-```
-
-默认使用 `web/shelf/media/`，可将已有媒体目录挂载至容器的 `/media`。打开 `http://服务器地址:4390` 管理订阅。服务无需登录，请仅在可信局域网使用。
-
-```text
-media/
-  Movies/Example (2026)/Example (2026).mp4
-  TV Shows/Example Show (2025)/Season 00/Example Show S00E01.mkv
-  TV Shows/Example Show (2025)/Season 01/Example Show S01E01.mkv
-  剧名/第01集.mkv
-```
-
-从搜索结果打开作品时，优先使用唯一匹配的本地资源。连播遇到缺集时，会按集号尝试同一作品的在线资源。下集本地已有时优先切回。手动选源和「继续观看」保留原选择。
+- **Android TV 应用**　用遥控器搜索、选集、切换播放来源
+- **Web/PWA**　在电脑或手机浏览器中观看，也可安装到设备
+- **浏览与播放**　豆瓣热门推荐、继续观看、自动连播和倍速记忆
+- **智能弹幕**　自动匹配弹幕，也可手动选择来源和剧集
+- **去广告**　自动跳过识别到的博彩插播
+- **命令行工具**　搜索剧集、获取播放和下载链接、查看日志
 
 ## 截图
 
@@ -67,26 +47,24 @@ media/
 
 ### Web/PWA
 
-克隆此仓库后，在仓库根目录运行：
+用浏览器打开 TigerTV。第一次搭建网页版，请先看 [Web 安装说明](docs/development/web.md#compose)，安装后在本机打开 [TigerTV](http://localhost:4389)。
 
-```bash
-docker compose -f web/player/compose.yaml up -d --build
-```
-
-打开 `http://localhost:4389` 即可使用。如需弹幕，部署 [danmu_api](https://github.com/huangxd-/danmu_api) 后，可复制 `web/player/.env.example` 为 `web/player/.env` 配置 `DANMU_API_URL` 作为服务端默认地址，或在设置页填写自定义地址。更多选项见 [Web 部署](docs/development/web.md)。
+在浏览器菜单中选择「安装应用」或「添加到主屏幕」，下次就能从桌面直接打开。如需弹幕，可在「设置」中填写弹幕服务地址。
 
 ### Android TV 应用
 
 1. 从 [Releases](https://github.com/qvshuo/TigerTV/releases) 下载 `TigerTV-AndroidTV-universal.apk`。
-2. 将 APK 安装到 Android TV 设备。
+2. 将安装包传到电视上，打开并按提示安装。
 
-**系统要求：** Android 14+。
+应用启动时会自动检查更新，也可以在「设置」中选择「检查更新」。
+
+**系统要求**　Android 14 及以上版本。
 
 ### 命令行工具
 
 支持 Apple 芯片的 Mac，以及 x86_64 和 arm64 的 Linux。
 
-一键安装：
+运行以下命令即可安装。
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/qvshuo/TigerTV/main/scripts/install-cli.sh | bash
@@ -107,4 +85,14 @@ tigertv fetch --site-key iqiyizyapi.com --video-id 86767
 tigertv logs
 ```
 
-[开发与发布](docs/README.md)
+## 小老虎来追剧（TigerShelf）
+
+TigerShelf 是可选的家庭媒体库。订阅喜欢的剧集后，有新集时会自动保存到家里的设备上。你也可以在电视上观看自己收藏的电影和剧集。
+
+1. 按照 [TigerShelf 使用说明](web/shelf/README.md#运行) 启动服务，在浏览器中打开管理页。
+2. 搜索剧名，选好资源站，点击「订阅并保存全部」。也可以直接点击某一集，从这一集开始保存并追更。
+3. 在 Android TV 的「设置 → TigerShelf」中填入管理页地址，保存后即可在电视上观看。
+
+电视会优先播放本地剧集。连播时如果缺了一集，会尝试从在线资源站接着播。移除订阅后，已保存的视频仍会保留。
+
+目前只有 Android TV 支持连接 TigerShelf。管理页无需登录，请仅在可信的家庭网络中使用。

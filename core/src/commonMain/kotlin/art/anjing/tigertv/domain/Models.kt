@@ -1,5 +1,7 @@
 package art.anjing.tigertv.domain
 
+import art.anjing.tigertv.shared.catalogRulesJson
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
@@ -24,14 +26,31 @@ data class SearchResult(
     @SerialName("ambiguous_site_name") val ambiguousSiteName: Boolean = false,
 ) {
     @Transient val siteId: String = siteKey ?: site
-    val resourceId: ResourceId get() = ResourceId(siteId, vodId)
-    @Transient val coverKey: String = "${siteKey?.let { "site:$it" } ?: site}-$vodId"
+    @Transient val resourceId = if (siteKey == null) ResourceId(site, vodId) else ResourceId.forSite(siteKey, vodId)
 }
 
-data class ResourceId(val site: String, val vodId: Int)
+data class ResourceId(val site: String, val vodId: Int) {
+    val key: String = "$site-$vodId"
 
-fun displaySourceName(site: String): String = site.replace("🎬", "").trim()
-fun isCatalogSource(name: String): Boolean = "🎬" in name && "🔞" !in name
+    companion object {
+        fun forSite(siteKey: String, vodId: Int) = ResourceId("site:$siteKey", vodId)
+    }
+}
+
+@Serializable
+private data class CatalogRules(
+    val sourceMarker: String,
+    val excludedMarker: String,
+    val taggedAlias: String,
+    val taggedYear: String,
+    val yearWithUnit: String,
+    val preferredMediaSuffixes: List<String>,
+)
+
+private val catalogRules = Json.decodeFromString<CatalogRules>(catalogRulesJson)
+
+fun displaySourceName(site: String): String = site.replace(catalogRules.sourceMarker, "").trim()
+fun isCatalogSource(name: String): Boolean = catalogRules.sourceMarker in name && catalogRules.excludedMarker !in name
 
 @Serializable
 data class FetchResponse(
@@ -77,11 +96,17 @@ data class VideoWork(
     val id: String, val title: String, val sources: List<SearchResult>,
     @SerialName("display_source") val displaySourceId: String,
 ) {
-    val displaySource: SearchResult get() = sources.firstOrNull { it.coverKey == displaySourceId } ?: sources.first()
+    val displaySource: SearchResult get() = sources.firstOrNull { it.resourceId.key == displaySourceId } ?: sources.first()
+    internal val libraryName by lazy { libraryTitle(title) }
+    internal val libraryId by lazy {
+        val source = displaySource
+        val name = if (title == source.vodName) libraryName else libraryTitle(source.vodName)
+        if (name == source.vodName || id != workId(source)) id else workId(source.copy(vodName = name))
+    }
     val orderedSources: List<SearchResult>
         get() {
             val first = displaySource
-            return listOf(first) + sources.filter { it.coverKey != first.coverKey }
+            return listOf(first) + sources.filter { it.resourceId != first.resourceId }
         }
 }
 
@@ -91,15 +116,15 @@ data class PlaybackSource(val id: String, val name: String, val episodes: List<E
         if (bookmark?.line != id) return null
         val savedIndex = bookmark.index ?: return null
         if (episodes.getOrNull(savedIndex)?.name == bookmark.episode) return savedIndex
+        if (bookmark.episode.isBlank() || bookmark.unique != true) return null
         return episodes.indices.singleOrNull { episodes[it].name == bookmark.episode }
     }
 
     fun position(positions: Map<String, Long>?, index: Int): Long {
         val name = episodes.getOrNull(index)?.name ?: return 0
         if (positions == null) return 0
-        positions[episodePositionKey(name, index)]?.let { return it }
-        if (name.isBlank() || episodes.count { it.name == name } != 1) return 0
-        return positions.uniquePosition(name)?.value ?: 0
+        val unique = episodes.hasUniqueName(index)
+        return positions[episodePositionKey(name, index, unique)] ?: positions[episodePositionKey(name, index)] ?: 0
     }
 
     fun resumeEpisodeIndex(bookmark: PlaybackBookmark?): Int = bookmarkedIndex(bookmark) ?: 0
@@ -111,14 +136,14 @@ fun preferredLineIndex(lines: List<PlaybackSource>, bookmark: PlaybackBookmark?)
     return lines.indexOfFirst { line ->
         line.episodes.isNotEmpty() && line.episodes.all { episode ->
             val path = episode.url.substringBefore('?').substringBefore('#')
-            path.endsWith(".m3u8", ignoreCase = true) || path.endsWith(".mp4", ignoreCase = true)
+            catalogRules.preferredMediaSuffixes.any { path.endsWith(it, ignoreCase = true) }
         }
     }.coerceAtLeast(0)
 }
 
-private val taggedAlias = Regex("[（(【](?:又名|别名|原名|英文名|aka)\\s*[:：]\\s*[^)）】]+[)）】]\\s*$", RegexOption.IGNORE_CASE)
-private val taggedYear = Regex("[（(【]((?:19|20)[0-9]{2})[)）】]\\s*$")
-private val yearWithUnit = Regex("((?:19|20)[0-9]{2})\\s*年?")
+private val taggedAlias = Regex(catalogRules.taggedAlias, RegexOption.IGNORE_CASE)
+private val taggedYear = Regex(catalogRules.taggedYear)
+private val yearWithUnit = Regex(catalogRules.yearWithUnit)
 
 internal fun foldWidth(text: String): String {
     if (text.none { it == '\u3000' || it in '\uFF01'..'\uFF5E' }) return text
@@ -155,7 +180,7 @@ private fun appendJsonString(out: StringBuilder, value: String) {
     out.append('"')
 }
 
-private fun workIdentity(title: String, year: String, coverKey: String): String {
+private fun workIdentity(title: String, year: String, resourceKey: String): String {
     val normalizedTitle = buildString(title.length) {
         for (i in 0 until title.length) {
             val ch = title[i]
@@ -163,9 +188,9 @@ private fun workIdentity(title: String, year: String, coverKey: String): String 
         }
     }
     if (normalizedTitle.isEmpty() || year.isEmpty()) {
-        return buildString(coverKey.length + 10) {
+        return buildString(resourceKey.length + 10) {
             append("[null,")
-            appendJsonString(this, coverKey)
+            appendJsonString(this, resourceKey)
             append(']')
         }
     }
@@ -189,64 +214,54 @@ fun workId(source: SearchResult): String {
     val tagged = if (endsWithBracket(withoutAlias)) taggedYear.find(withoutAlias) else null
     if (tagged != null && (year.isEmpty() || year == tagged.groupValues[1])) {
         val main = withoutAlias.substring(0, tagged.range.first).trimEnd(::isIdentityWhitespace)
-        if (main.isNotEmpty()) return workIdentity(main, tagged.groupValues[1], source.coverKey)
+        if (main.isNotEmpty()) return workIdentity(main, tagged.groupValues[1], source.resourceId.key)
     }
-    return workIdentity(withoutAlias, year, source.coverKey)
+    return workIdentity(withoutAlias, year, source.resourceId.key)
 }
 
 internal class WorkIndex(private val sourceOrder: Map<String, Int>) {
-    private class Group(val display: SearchResult) {
+    private class Group(val index: Int, val display: SearchResult) {
         val sources = mutableListOf<SearchResult>()
-        var snapshot: VideoWork? = null
     }
 
     private val seen = mutableSetOf<ResourceId>()
-    private val groups = linkedMapOf<String, Group>()
-    private var published: List<VideoWork>? = null
+    private val groups = mutableMapOf<String, Group>()
+    private val changed = mutableMapOf<String, Group>()
+    private var published = emptyList<VideoWork>()
     val sourceCount get() = seen.size
+    operator fun contains(id: ResourceId) = id in seen
 
     fun addPage(page: List<SearchResult>) {
-        val hasOrder = sourceOrder.isNotEmpty()
         for (result in page) {
             if (!seen.add(result.resourceId)) continue
-            val group = groups.getOrPut(workId(result)) { Group(result) }
-            val list = group.sources
-            if (!hasOrder || list.isEmpty()) {
-                list.add(result)
-            } else {
-                val order = sourceOrder[result.siteId] ?: Int.MAX_VALUE
-                if (order >= (sourceOrder[list[list.lastIndex].siteId] ?: Int.MAX_VALUE)) {
-                    list.add(result)
-                } else {
-                    var lo = 0
-                    var hi = list.size
-                    while (lo < hi) {
-                        val mid = (lo + hi) ushr 1
-                        val midOrder = sourceOrder[list[mid].siteId] ?: Int.MAX_VALUE
-                        if (midOrder <= order) lo = mid + 1 else hi = mid
-                    }
-                    list.add(lo, result)
-                }
-            }
-            group.snapshot = null
-            published = null
+            val id = workId(result)
+            val group = groups.getOrPut(id) { Group(groups.size, result) }
+            group.sources.add(result)
+            changed[id] = group
         }
     }
 
-    fun snapshot(): List<VideoWork> = published ?: groups.map { (id, group) ->
-        group.snapshot ?: VideoWork(id, group.display.vodName, group.sources.toList(), group.display.coverKey).also {
-            group.snapshot = it
+    fun snapshot(): List<VideoWork> {
+        if (changed.isEmpty()) return published
+        val works = ArrayList<VideoWork>(groups.size)
+        works.addAll(published)
+        for ((id, group) in changed) {
+            val sources = group.sources
+            if (sources.size > 1 && sourceOrder.isNotEmpty()) sources.sortBy { sourceOrder[it.siteId] ?: Int.MAX_VALUE }
+            val work = VideoWork(id, group.display.vodName, sources.toList(), group.display.resourceId.key)
+            if (group.index == works.size) works.add(work) else works[group.index] = work
         }
-    }.also { published = it }
+        changed.clear()
+        published = works
+        return works
+    }
 }
 
 @Serializable
-data class PlaybackBookmark(val line: String, val episode: String, val index: Int? = null)
+data class PlaybackBookmark(val line: String, val episode: String, val index: Int? = null, val unique: Boolean? = null)
 
-internal fun Map<String, Long>.uniquePosition(name: String) =
-    entries.singleOrNull { it.key.startsWith("${name.length}:$name:") }
-
-fun episodePositionKey(name: String, index: Int): String = "${name.length}:$name:$index"
+fun episodePositionKey(name: String, index: Int, unique: Boolean? = null): String =
+    if (unique == true && name.isNotBlank()) "unique:$name" else "${name.length}:$name:$index"
 
 data class RecentPlayback(
     val workId: String, val source: SearchResult, val bookmark: PlaybackBookmark,
@@ -254,7 +269,9 @@ data class RecentPlayback(
     val cardSource: SearchResult = source, val cardPoster: String? = null,
 ) {
     val positionMillis: Long get() = positions[bookmark.line]?.let { line ->
-        bookmark.index?.let { line[episodePositionKey(bookmark.episode, it)] }
+        bookmark.index?.let {
+            line[episodePositionKey(bookmark.episode, it, bookmark.unique)] ?: line[episodePositionKey(bookmark.episode, it)]
+        }
     } ?: 0
 }
 

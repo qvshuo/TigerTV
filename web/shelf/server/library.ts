@@ -1,107 +1,22 @@
 import productDefaults from '../../../shared/product-defaults.json' with { type: 'json' }
-import { accessSync, constants, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, statfsSync } from 'node:fs'
-import { lstat, readdir, readFile, stat } from 'node:fs/promises'
+import { lstat, realpath, readdir, readFile, stat } from 'node:fs/promises'
 import { extname, join } from 'node:path'
-import { isLibraryVideo, makeLibraryEntry, parseFolderDetail, type FolderMetadata } from './folders.ts'
+import { isLibraryVideo, makeLibraryEntry, folderEpisodes, type FolderMetadata } from './folders.ts'
 import type { Episode } from '../../common/catalog.ts'
-import type { StorageStatus } from '../../common/shelf.ts'
+import { readBatch, getMediaRoot, readableDirectory, setMediaRoot } from './storage.ts'
 import { hashText } from '../../common/text.ts'
 
 type ShelfItem = { id: number; title: string; year: string; category: string; poster: string; alias?: string }
 
-export const defaultMediaDir = '/media'
-let mediaRoot = defaultMediaDir
 const categories = ['Movies', 'TV Shows'] as const
 
-export function getMediaRoot() {
-  return mediaRoot
-}
-
-export function getCacheDir() {
-  return join(mediaRoot, '.shelf')
-}
-
-export function normalizeMediaDir(raw: string): string | undefined {
-  const trimmed = raw.trim()
-  if (!trimmed) return defaultMediaDir
-  if (/[\u0000-\u001f\u007f]/.test(trimmed) || !trimmed.startsWith('/')) return undefined
-  const parts = trimmed.split('/').filter(Boolean)
-  if (parts.some(part => part === '.' || part === '..')) return undefined
-  return '/' + parts.join('/')
-}
-
-export function ensureDirectory(path: string) {
-  if (!existsSync(path)) mkdirSync(path)
-  if (!lstatSync(path).isDirectory() || realpathSync(path) !== path) throw Error('invalid directory')
-}
-
-export function validateMediaDir(dir: string): { ok: true } | { ok: false; error: string } {
-  try {
-    const info = lstatSync(dir)
-    if (info.isSymbolicLink() || !info.isDirectory() || realpathSync(dir) !== dir) {
-      return { ok: false, error: '不支持符号链接目录' }
-    }
-  } catch {
-    return { ok: false, error: '目录不存在或不是有效目录' }
-  }
-  try {
-    accessSync(dir, constants.W_OK | constants.X_OK)
-    const cache = join(dir, '.shelf')
-    ensureDirectory(cache)
-    accessSync(cache, constants.W_OK | constants.X_OK)
-    return { ok: true }
-  } catch {
-    return { ok: false, error: '目录无写入权限，请检查容器挂载和权限' }
-  }
-}
-
-export function setMediaRoot(dir: string) {
-  mediaRoot = dir
+export function changeMediaRoot(dir: string) {
+  setMediaRoot(dir)
   index = undefined
   expires = 0
   directories.clear()
   details.clear()
   nfoCache.clear()
-}
-
-function directorySize(path: string, depth = 0): number {
-  if (depth > 2) return 0
-  let total = 0
-  try {
-    for (const entry of readdirSync(path, { withFileTypes: true })) {
-      const full = join(path, entry.name)
-      try {
-        if (entry.isDirectory()) total += directorySize(full, depth + 1)
-        else if (entry.isFile()) total += lstatSync(full).size
-      } catch {}
-    }
-  } catch {}
-  return total
-}
-
-export function inspectStorage(): StorageStatus {
-  const path = getMediaRoot()
-  const validation = validateMediaDir(path)
-  const minFreeBytes = productDefaults.shelfMinFreeBytes
-  let totalBytes = 0
-  let availableBytes = 0
-  let cacheBytes = 0
-  try {
-    const stats = statfsSync(path)
-    totalBytes = Math.max(0, Number(stats.blocks) * Number(stats.bsize))
-    availableBytes = Math.max(0, Number(stats.bavail) * Number(stats.bsize))
-  } catch {}
-  if (validation.ok) cacheBytes = directorySize(getCacheDir())
-  return {
-    path,
-    writable: validation.ok,
-    lowSpace: validation.ok && availableBytes < minFreeBytes,
-    error: validation.ok ? '' : validation.error,
-    totalBytes,
-    availableBytes,
-    cacheBytes,
-    minFreeBytes,
-  }
 }
 
 export function reservedFolder(name: string) {
@@ -118,7 +33,7 @@ type Rows = Awaited<ReturnType<typeof listDirectory>>
 const directories = new Map<string, { modified: number; rows: Rows }>()
 async function children(path: string): Promise<Rows> {
   try {
-    if (realpathSync(path) !== path) return []
+    if (await realpath(path) !== path) return []
     const modified = (await stat(path)).mtimeMs
     const cached = directories.get(path)
     if (cached?.modified === modified) return cached.rows
@@ -126,7 +41,7 @@ async function children(path: string): Promise<Rows> {
     directories.set(path, { modified, rows })
     return rows
   } catch (error) {
-    if (path === mediaRoot) throw error
+    if (path === getMediaRoot()) throw error
     return []
   }
 }
@@ -149,6 +64,7 @@ async function metadata(path: string): Promise<FolderMetadata | undefined> {
 }
 
 async function scan(namespace: string, subscriptions: Subscription[]) {
+  const mediaRoot = getMediaRoot()
   const sources = new Map(subscriptions.map(item => [item.folder, item]))
   const items: ShelfItem[] = []
   const folders = new Map<number, ReturnType<typeof makeLibraryEntry>>()
@@ -160,10 +76,13 @@ async function scan(namespace: string, subscriptions: Subscription[]) {
   for (const section of [null, ...categories] as const) {
     const parent = section ? join(mediaRoot, section) : mediaRoot
     const category = section ?? 'TV Shows'
-    for (const folder of await read(parent)) {
-      if (!folder.isDirectory() || (!section && categories.some(name => name === folder.name))) continue
+    const children = (await read(parent)).filter(folder =>
+      folder.isDirectory() && (section || !categories.some(name => name === folder.name)))
+    const contents = await readBatch(children, 16, async folder => {
       const dir = join(parent, folder.name)
-      const rows = await read(dir)
+      return { folder, dir, rows: await read(dir) }
+    })
+    for (const { folder, dir, rows } of contents) {
       const sub = section ? undefined : sources.get(folder.name)
       const nfo = rows.find(file => file.isFile() && file.name.toLowerCase() === (category === 'Movies' ? 'movie.nfo' : 'tvshow.nfo'))
       if (nfo && !sub) visited.add(join(dir, nfo.name))
@@ -204,6 +123,7 @@ const details = new Map<string, { rows: Rows; episodes: Episode[]; files: Map<st
 export function invalidateLibrary(folder?: string) {
   expires = 0
   if (folder) {
+    const mediaRoot = getMediaRoot()
     directories.delete(mediaRoot)
     directories.delete(join(mediaRoot, folder))
   }
@@ -214,7 +134,7 @@ async function loadFolder(entry: ReturnType<typeof makeLibraryEntry>) {
   const cached = details.get(entry.folder)
   if (cached?.rows === rows) return cached
   const files = new Map<string, string>()
-  const episodes = parseFolderDetail(entry, rows.filter(row => row.isFile())).lines[0].episodes
+  const episodes = folderEpisodes(entry, rows.filter(row => row.isFile()))
   const prefix = '/api/media/' + entry.source.id.toString(16).padStart(8, '0')
   for (const episode of episodes) {
     const file = episode.url
@@ -229,7 +149,7 @@ async function loadFolder(entry: ReturnType<typeof makeLibraryEntry>) {
 }
 
 async function serveFile(req: Request, path: string, headers: Headers) {
-  if (realpathSync(path) !== path) return new Response(null, { status: 404, headers })
+  if (await realpath(path) !== path) return new Response(null, { status: 404, headers })
   const info = await stat(path)
   if (!info.isFile() || !info.size) return new Response(null, { status: 404, headers })
   const file = Bun.file(path)
@@ -262,8 +182,8 @@ export async function libraryResponse(req: Request, path: string, namespace: str
   const headers = new Headers({ 'Cache-Control': 'private, no-store', 'Cross-Origin-Resource-Policy': 'same-origin' })
   if (req.method !== 'GET' && req.method !== 'HEAD') return new Response(null, { status: 405, headers })
   if (!index || (path === '/api/library' && Date.now() >= expires)) {
-    if (!validateMediaDir(mediaRoot).ok) {
-      return path === '/api/library' ? Response.json([], { headers }) : new Response(null, { status: 404, headers })
+    if (!readableDirectory(getMediaRoot()).ok) {
+      return new Response(null, { status: 503, headers })
     }
     expires = Date.now() + productDefaults.shelfIndexTtlMs
     const pending: ReturnType<typeof scan> = scan(namespace, subscriptions()).catch(error => {

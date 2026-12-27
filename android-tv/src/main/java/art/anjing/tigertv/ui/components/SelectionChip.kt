@@ -1,6 +1,6 @@
 package art.anjing.tigertv.ui.components
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.ui.text.style.TextAlign
@@ -12,8 +12,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
-import androidx.tv.material3.Border
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.ProvideTextStyle
@@ -33,22 +31,21 @@ internal fun SelectionChip(
     content: @Composable () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
-    val focusBorder = Border(BorderStroke(UiMetrics.focusBorderWidth, colors.onSurface))
     Surface(
         selected = selected, onClick = onClick, onLongClick = onLongClick, modifier = modifier, enabled = enabled,
-        shape = SelectableSurfaceDefaults.shape(MaterialTheme.shapes.medium),
+        shape = SelectableSurfaceDefaults.shape(CircleShape),
         colors = SelectableSurfaceDefaults.colors(
             containerColor = colors.surfaceVariant, contentColor = colors.onSurface,
-            selectedContainerColor = colors.primaryContainer, selectedContentColor = colors.onPrimaryContainer,
-            focusedContainerColor = colors.surfaceVariant, focusedContentColor = colors.onSurface,
-            focusedSelectedContainerColor = colors.primaryContainer, focusedSelectedContentColor = colors.onPrimaryContainer,
+            selectedContainerColor = colors.primary, selectedContentColor = colors.onPrimary,
+            focusedContainerColor = colors.secondaryContainer, focusedContentColor = colors.onSurface,
+            focusedSelectedContainerColor = colors.primary, focusedSelectedContentColor = colors.onPrimary,
         ),
         border = SelectableSurfaceDefaults.border(
-            selectedBorder = Border(BorderStroke(1.5.dp, colors.border)),
-            focusedBorder = focusBorder,
-            focusedSelectedBorder = focusBorder,
+            focusedBorder = focusRing(),
+            focusedSelectedBorder = focusRing(),
         ),
-        scale = SelectableSurfaceDefaults.scale(focusedScale = focusedScale),
+        scale = SelectableSurfaceDefaults.scale(focusedScale = focusedScale, pressedScale = UiMetrics.pressedScale,
+            pressedSelectedScale = UiMetrics.pressedScale),
     ) {
         Box(Modifier.heightIn(min = UiMetrics.choiceHeight).padding(horizontal = UiSpacing.compact, vertical = verticalPadding),
             contentAlignment = Alignment.Center) {

@@ -18,12 +18,9 @@ export function fitsDanmaku(width: number, previous: number, incoming: number, e
 }
 
 function compactActive(active: Active[], cutoff: number) {
-  let write = 0
-  for (let read = 0; read < active.length; read++) {
-    const item = active[read]
-    if (item.comment.time > cutoff) active[write++] = item
-  }
-  active.length = write
+  let expired = 0
+  while (expired < active.length && active[expired].comment.time <= cutoff) expired++
+  if (expired) active.splice(0, expired)
 }
 
 export function drawComments(

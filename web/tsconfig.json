@@ -6,11 +6,12 @@
     "lib": ["ES2024", "DOM", "DOM.Iterable"],
     "types": ["vite/client", "bun"],
     "strict": true,
+    "allowJs": true,
     "isolatedModules": true,
     "resolveJsonModule": true,
     "allowImportingTsExtensions": true,
     "noEmit": true,
     "skipLibCheck": true
   },
-  "include": ["player/src/**/*.ts", "player/src/**/*.svelte", "player/vite.config.ts", "player/server/**/*.ts", "common/**/*.ts", "ui/**/*.svelte"]
+  "include": ["player/src/**/*.ts", "player/src/**/*.js", "player/vite.config.ts", "player/server/**/*.ts", "common/**/*.ts", "ui/**/*.js"]
 }

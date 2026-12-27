@@ -61,15 +61,21 @@ function similarity(left: string, right: string, threshold = selectionRules.matc
   const length = Math.min(left.length, right.length)
   if (length < selectionRules.minimumFuzzyLength || length < size * threshold ||
     (left.match(/[0-9]+/g) ?? []).join(',') !== (right.match(/[0-9]+/g) ?? []).join(',')) return 0
+  const limit = Math.ceil(size * (1 - threshold))
   const row = Array.from({ length: right.length + 1 }, (_, index) => index)
-  for (let i = 0; i < left.length; i++) {
-    let diagonal = row[0]
-    row[0] = i + 1
-    for (let j = 0; j < right.length; j++) {
-      const previous = row[j + 1]
-      row[j + 1] = Math.min(previous + 1, row[j] + 1, diagonal + Number(left[i] !== right[j]))
+  for (let i = 1; i <= left.length; i++) {
+    const start = Math.max(1, i - limit)
+    const end = Math.min(right.length, i + limit)
+    let diagonal = row[start - 1]
+    row[start - 1] = start === 1 ? i : limit + 1
+    let minimum = limit + 1
+    for (let j = start; j <= end; j++) {
+      const previous = row[j]
+      row[j] = Math.min(previous + 1, row[j - 1] + 1, diagonal + Number(left[i - 1] !== right[j - 1]))
+      minimum = Math.min(minimum, row[j])
       diagonal = previous
     }
+    if (minimum > limit) return 0
   }
   return 1 - row[right.length] / size
 }
@@ -80,8 +86,9 @@ function titleParts(raw: string) {
   const aliases = [...text.matchAll(aliasPattern)].map(match => match[1])
   const main = text.replace(aliasPattern, '').replace(yearPattern, '').replace(/[《》]/g, '').trim()
   const key = (name: string) => matchKey(name.replace(seasonStrip, ''))
-  const names = [main, ...aliases].map(key).filter(Boolean)
-  return { main, key: key(main), names, year: Number(year?.[1] ?? year?.[2]) || undefined, season: season(main) }
+  const primary = key(main)
+  const names = [primary, ...aliases.map(key)].filter(Boolean)
+  return { main, key: primary, names, year: Number(year?.[1] ?? year?.[2]) || undefined, season: season(main) }
 }
 
 export const danmakuSearchKeyword = (query: string) => titleParts(query).main
@@ -91,10 +98,12 @@ function titleMatch(expected: ReturnType<typeof titleParts>, actual: ReturnType<
   const expectedSeason = desiredSeason ?? expected.season
   if ((expectedYear && actual.year && expectedYear !== actual.year) ||
     (expectedSeason ?? 1) !== (actual.season ?? 1) || !actual.key) return
-  let score = 0
-  for (const left of expected.names) for (const right of actual.names) score = Math.max(score, similarity(left, right))
-  if (score < selectionRules.matchThreshold ||
-    special.exec(expected.main)?.[0].toLowerCase() !== special.exec(actual.main)?.[0].toLowerCase()) return
+  if (special.exec(expected.main)?.[0].toLowerCase() !== special.exec(actual.main)?.[0].toLowerCase()) return
+  let score = expected.names.some(name => actual.names.includes(name)) ? 1 : 0
+  if (!score) {
+    for (const left of expected.names) for (const right of actual.names) score = Math.max(score, similarity(left, right))
+    if (score < selectionRules.matchThreshold) return
+  }
   const rank = expected.key === actual.key ? expectedYear && expectedYear === actual.year ? 0 : 1 : score === 1 ? 2 : 3
   return { rank, score, identity: JSON.stringify([actual.key, actual.year, actual.season ?? 1]) }
 }
@@ -155,26 +164,43 @@ export function matchingEpisode(episodes: DanmakuEpisode[], name: string, workSe
   const target = label(name)
   if (!target || (target.season && workSeason && target.season !== workSeason)) return
   const expectedSeason = target.season ?? workSeason
-  const matches = episodes.flatMap(episode => {
+  const requiredGap = target.number || target.date ? 1 : selectionRules.ambiguityGap
+  const key = (text: string) => matchKey(fold(text).replace(metadata, '').replace(seasonStrip, ''))
+  const targetKey = target.number || target.date ? '' : key(name)
+  let hasExplicitNumber = false
+  let best: DanmakuEpisode | undefined
+  let bestScore = -1
+  let secondScore = -1
+  for (const episode of episodes) {
     const title = label(episode.title)
-    if (!title) return []
+    if (!title) continue
     const actualSeason = title.season ?? episode.season
-    if (actualSeason && actualSeason !== (expectedSeason ?? 1)) return []
-    if (target.variant !== title.variant || target.part !== title.part) return []
-    if (target.kind && title.kind && target.kind !== title.kind) return []
-    if (target.date && title.date && target.date !== title.date) return []
-    const dateAgrees = Boolean(target.date && target.date === title.date)
-    if (target.number && title.number && target.number !== title.number) return []
-    if (dateAgrees) return [{ episode, score: title.number === target.number ? 1 : .9 }]
-    const episodeNumber = title.number ?? number(episode.number.trim())
-    if (target.number && target.number === episodeNumber)
-      return [{ episode, score: !title.number ? .5 : target.date === title.date ? 1 : .8 }]
-    if (target.number || target.date || title.number || title.date) return []
-    const key = (text: string) => matchKey(fold(text).replace(metadata, '').replace(seasonStrip, ''))
-    const threshold = selectionRules.episodeMatchThreshold
-    const score = similarity(key(name), key(episode.title), threshold)
-    return score >= threshold ? [{ episode, score }] : []
-  }).sort((a, b) => b.score - a.score)
-  const [best, next] = matches
-  return best && (!next || best.score - next.score >= selectionRules.ambiguityGap) ? best.episode : undefined
+    if (actualSeason && actualSeason !== (expectedSeason ?? 1)) continue
+    if (target.variant !== title.variant || target.part !== title.part) continue
+    if (target.kind && title.kind && target.kind !== title.kind) continue
+    if (title.number) hasExplicitNumber = true
+    if (target.date && title.date && target.date !== title.date) continue
+    if (target.number && title.number && target.number !== title.number) continue
+    let score: number
+    if (target.date && target.date === title.date) {
+      score = title.number === target.number ? 4 : 3
+    } else if (target.number && target.number === title.number) {
+      score = target.date === title.date ? 4 : 2
+    } else if (target.number && !title.number && target.number === number(episode.number.trim())) {
+      score = 1
+    } else {
+      if (target.number || target.date || title.number || title.date) continue
+      score = similarity(targetKey, key(episode.title), selectionRules.episodeMatchThreshold)
+      if (score < selectionRules.episodeMatchThreshold) continue
+    }
+    if (score > bestScore) {
+      if (episode.id !== best?.id) secondScore = bestScore
+      bestScore = score
+      best = episode
+    } else if (episode.id !== best?.id && score > secondScore) {
+      secondScore = score
+    }
+  }
+  if (target.number && bestScore === 1 && hasExplicitNumber) return
+  return bestScore - secondScore >= requiredGap ? best : undefined
 }

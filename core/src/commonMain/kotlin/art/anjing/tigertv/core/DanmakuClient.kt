@@ -2,16 +2,11 @@ package art.anjing.tigertv.core
 
 import io.ktor.http.URLBuilder
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -19,14 +14,15 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import kotlin.coroutines.ContinuationInterceptor
 import kotlin.math.roundToLong
 
 @Serializable data class DanmakuTitle(val id: Long, val title: String, val source: String)
 @Serializable data class DanmakuEpisode(val id: Long, val title: String, val number: String, val season: Int? = null, val seasonId: String = "")
 @Serializable data class DanmakuChoice(val title: DanmakuTitle, val episode: DanmakuEpisode, val savedAt: Long = 0L)
 data class DanmakuComment(val timeMs: Long, val text: String, val mode: Int, val color: Int)
-data class DanmakuTrack(val referenceDurationMs: Long?, val comments: List<DanmakuComment>)
+data class DanmakuTrack(val referenceDurationMs: Long?, val comments: List<DanmakuComment>) {
+    internal val scrollingCount by lazy { comments.count { it.mode == 1 } }
+}
 
 private val danmakuJson = Json { ignoreUnknownKeys = true; isLenient = true }
 
@@ -205,112 +201,12 @@ internal class DanmakuTrackCache(
     private val directory: String? = null,
     private val log: suspend (String, Exception) -> Unit = { _, _ -> },
 ) {
-    private class LruMap<T>(
-        private val scope: CoroutineScope,
-        private val clock: () -> Long,
-        private val ttlMs: Long,
-        private val limit: Int,
-    ) {
-        private class InFlight<T>(val deferred: CompletableDeferred<T>, var job: Job? = null, var waiters: Int = 1)
-
-        private val lock = Mutex()
-        private val entries = TtlCache<String, T>(clock, ttlMs, limit)
-        private val generations = linkedMapOf<String, Int>()
-        private val inFlight = mutableMapOf<String, InFlight<T>>()
-
-        suspend fun peek(key: String): T? = lock.withLock { entries.get(key) }
-
-        suspend fun put(key: String, value: T) {
-            lock.withLock { entries.put(key, value) }
-        }
-
-        suspend fun dedupe(
-            key: String,
-            flightKey: String = key,
-            fresh: Boolean = false,
-            keep: (T) -> Boolean,
-            fetch: suspend () -> T,
-        ): T {
-            if (fresh) {
-                val generation = lock.withLock {
-                    inFlight.remove(flightKey)
-                    val next = (generations.remove(key) ?: 0) + 1
-                    generations[key] = next
-                    if (generations.size > limit * 4) generations.remove(generations.keys.first())
-                    next
-                }
-                return fetch().also { value ->
-                    if (keep(value)) {
-                        lock.withLock {
-                            if ((generations[key] ?: 0) == generation) entries.put(key, value)
-                        }
-                    }
-                }
-            }
-            val dispatcher = currentCoroutineContext()[ContinuationInterceptor] ?: Dispatchers.Default
-            var joined: InFlight<T>? = null
-            var created: InFlight<T>? = null
-            lock.withLock {
-                entries.get(key)?.let { return it }
-                val active = inFlight[flightKey]
-                if (active != null && active.job?.isCancelled != true && !active.deferred.isCompleted) {
-                    active.waiters++
-                    joined = active
-                } else {
-                    val generation = generations[key] ?: 0
-                    val deferred = CompletableDeferred<T>()
-                    val entry = InFlight(deferred)
-                    val job = scope.launch(dispatcher, start = CoroutineStart.LAZY) {
-                        try {
-                            val value = fetch()
-                            if (keep(value)) {
-                                lock.withLock {
-                                    if ((generations[key] ?: 0) == generation) entries.put(key, value)
-                                }
-                            }
-                            deferred.complete(value)
-                        } catch (error: Throwable) {
-                            deferred.completeExceptionally(error)
-                        } finally {
-                            withContext(NonCancellable) {
-                                lock.withLock {
-                                    if (inFlight[flightKey] === entry) inFlight.remove(flightKey)
-                                }
-                            }
-                        }
-                    }
-                    job.invokeOnCompletion { cause ->
-                        if (!deferred.isCompleted) deferred.completeExceptionally(cause ?: CancellationException("Cancelled"))
-                    }
-                    entry.job = job
-                    inFlight[flightKey] = entry
-                    created = entry
-                }
-            }
-            created?.job?.start()
-            val flight = joined ?: created!!
-            return try {
-                flight.deferred.await()
-            } finally {
-                withContext(NonCancellable) {
-                    var cancelJob: Job? = null
-                    lock.withLock {
-                        flight.waiters--
-                        if (flight.waiters <= 0) {
-                            if (inFlight[flightKey] === flight) inFlight.remove(flightKey)
-                            cancelJob = flight.job
-                        }
-                    }
-                    cancelJob?.cancel()
-                }
-            }
-        }
-    }
-
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val tracks = LruMap<DanmakuTrack>(scope, clock, ttlMillis, maxMemoryEntries)
-    private val searches = LruMap<List<DanmakuTitle>>(scope, clock, selectionRules.directoryTtlMs, selectionRules.directoryCacheEntries)
-    private val episodes = LruMap<List<DanmakuEpisode>>(scope, clock, selectionRules.directoryTtlMs, selectionRules.directoryCacheEntries)
+    private data class CachedTrack(val track: DanmakuTrack, val savedAt: Long)
+
+    private val tracks = RequestCache<CachedTrack>(scope, clock, ttlMillis, maxMemoryEntries) { it.savedAt }
+    private val searches = RequestCache<List<DanmakuTitle>>(scope, clock, selectionRules.directoryTtlMs, selectionRules.directoryCacheEntries)
+    private val episodes = RequestCache<List<DanmakuEpisode>>(scope, clock, selectionRules.directoryTtlMs, selectionRules.directoryCacheEntries)
     private val diskLock = Mutex()
     private var diskIndex: LinkedHashMap<String, StoredDanmakuSlot>? = null
     private val slotCount = selectionRules.diskCacheEntries
@@ -324,10 +220,10 @@ internal class DanmakuTrackCache(
     suspend fun peekEpisodes(url: String): List<DanmakuEpisode>? = episodes.peek(url)
 
     suspend fun peekTrack(url: String): DanmakuTrack? {
-        tracks.peek(url)?.let { return it }
+        tracks.peek(url)?.let { return it.track }
         val disk = readDisk(url) ?: return null
-        if (disk.comments.isNotEmpty()) tracks.put(url, disk)
-        return disk
+        tracks.put(url, disk)
+        return disk.track
     }
 
     suspend fun cachedOrFetchSearch(url: String, fresh: Boolean, fetch: suspend () -> List<DanmakuTitle>): List<DanmakuTitle> =
@@ -337,14 +233,14 @@ internal class DanmakuTrackCache(
         episodes.dedupe(url, fresh = false, keep = { it.isNotEmpty() }, fetch = fetch)
 
     suspend fun cachedOrFetchTrack(url: String, manual: Boolean, diskChecked: Boolean, fetch: suspend () -> DanmakuTrack): DanmakuTrack =
-        tracks.dedupe(url, flightKey = if (manual) "$url#manual" else url, fresh = false, keep = { it.comments.isNotEmpty() }) {
+        tracks.dedupe(url, flightKey = if (manual) "$url#manual" else url, fresh = false, keep = { it.track.comments.isNotEmpty() }) {
             if (!diskChecked) readDisk(url)?.let { return@dedupe it }
-            fetch().also { track ->
-                if (track.comments.isNotEmpty() && storage != null && directory != null) {
-                    scope.launch(Dispatchers.IO) { writeDisk(url, track) }
-                }
+            val cached = CachedTrack(fetch(), clock())
+            if (cached.track.comments.isNotEmpty() && storage != null && directory != null) {
+                scope.launch(Dispatchers.IO) { writeDisk(url, cached) }
             }
-        }
+            cached
+        }.track
 
     private fun loadDiskIndexLocked(store: Storage, dir: String): LinkedHashMap<String, StoredDanmakuSlot> {
         diskIndex?.let { return it }
@@ -360,7 +256,7 @@ internal class DanmakuTrackCache(
         return loaded
     }
 
-    private suspend fun readDisk(url: String): DanmakuTrack? {
+    private suspend fun readDisk(url: String): CachedTrack? {
         val store = storage ?: return null
         val dir = directory ?: return null
         val key = keyHash(url)
@@ -373,14 +269,16 @@ internal class DanmakuTrackCache(
                     if (now - entry.savedAt !in 0 until ttlMillis) return@withLock null
                     val stored = danmakuJson.decodeFromString<StoredDanmakuTrack>(store.read("$dir/slot-${entry.slot}.json") ?: return@withLock null)
                     if (stored.key != key) return@withLock null
+                    val count = stored.t.size
+                    if (count == 0 || stored.c.size != count || stored.x.size != count) return@withLock null
                     index.remove(key)
                     index[key] = entry
-                    val count = minOf(stored.t.size, stored.c.size, stored.x.size)
                     val comments = ArrayList<DanmakuComment>(count)
                     for (i in 0 until count) {
                         comments.add(DanmakuComment(stored.t[i], stored.x[i], 1, stored.c[i]))
                     }
-                    DanmakuTrack(stored.d, comments)
+                    if (clock() - entry.savedAt !in 0 until ttlMillis) return@withLock null
+                    CachedTrack(DanmakuTrack(stored.d, comments), entry.savedAt)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -391,7 +289,8 @@ internal class DanmakuTrackCache(
         }
     }
 
-    private suspend fun writeDisk(url: String, track: DanmakuTrack) {
+    private suspend fun writeDisk(url: String, cached: CachedTrack) {
+        val track = cached.track
         val store = storage ?: return
         val dir = directory ?: return
         val key = keyHash(url)
@@ -399,7 +298,11 @@ internal class DanmakuTrackCache(
             diskLock.withLock {
                 try {
                     val index = loadDiskIndexLocked(store, dir)
+                    val now = clock()
+                    if (now - cached.savedAt !in 0 until ttlMillis) return@withLock
+                    index.entries.removeAll { now - it.value.savedAt !in 0 until ttlMillis }
                     val existing = index[key]
+                    if (existing != null && existing.savedAt > cached.savedAt) return@withLock
                     val used = index.values.mapTo(mutableSetOf()) { it.slot }
                     val slot = existing?.slot
                         ?: (0 until slotCount).firstOrNull { it !in used }
@@ -418,7 +321,7 @@ internal class DanmakuTrackCache(
                     val encoded = StoredDanmakuTrack(key, d = track.referenceDurationMs, t = times, c = colors, x = texts)
                     store.writeAtomic("$dir/slot-$slot.json", danmakuJson.encodeToString(encoded))
                     index.entries.removeAll { it.key == key || it.value.slot == slot }
-                    index[key] = StoredDanmakuSlot(key, slot, clock())
+                    index[key] = StoredDanmakuSlot(key, slot, cached.savedAt)
                     store.writeAtomic("$dir/index.json", danmakuJson.encodeToString(StoredDanmakuIndex(index.values.toList())))
                 } catch (e: CancellationException) {
                     throw e

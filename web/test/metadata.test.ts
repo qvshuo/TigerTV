@@ -181,9 +181,10 @@ test('danmaku proxy validates DANMU_API_URL, hides upstream URL and allows only 
   expect(badRes.status).toBe(502)
   expect(badRes.headers.get('X-TigerTV-Error')).toBe('service')
 
-  const restrictedUpstream = createMetadata(sources, '', async () => new Response('denied', { status: 429 }), undefined, 'https://danmu.example.com/secret-token/')
+  const restrictedUpstream = createMetadata(sources, '', async () => new Response('denied', { status: 429, headers: { 'Retry-After': '3' } }), undefined, 'https://danmu.example.com/secret-token/')
   const restrictedRes = await restrictedUpstream(new Request('http://localhost' + metadataPrefix + 'danmaku/api/v2/bangumi/123'))
   expect(restrictedRes.status).toBe(429)
+  expect(restrictedRes.headers.get('Retry-After')).toBe('3')
   expect(restrictedRes.headers.get('X-TigerTV-Error')).toBe('restricted')
 
   const timeoutUpstream = createMetadata(sources, '', async () => { throw new DOMException('Timed out', 'TimeoutError') }, undefined, 'https://danmu.example.com/secret-token/')

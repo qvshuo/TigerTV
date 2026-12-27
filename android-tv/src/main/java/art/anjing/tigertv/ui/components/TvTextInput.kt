@@ -133,7 +133,7 @@ internal fun TvTextInput(
         onKeyboardAction = { handleAction() },
         decorator = { innerTextField ->
             Surface(
-                modifier = Modifier.fillMaxSize(), shape = MaterialTheme.shapes.extraLarge,
+                modifier = Modifier.fillMaxSize(), shape = MaterialTheme.shapes.small,
                 colors = SurfaceDefaults.colors(
                     containerColor = if (isError) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceVariant
                 ),
@@ -144,10 +144,10 @@ internal fun TvTextInput(
                         else -> MaterialTheme.colorScheme.border
                     }))
             ) {
-                Box(Modifier.fillMaxSize().padding(horizontal = 20.dp), contentAlignment = Alignment.CenterStart) {
+                Box(Modifier.fillMaxSize().padding(horizontal = UiSpacing.md), contentAlignment = Alignment.CenterStart) {
                     if (state.text.isEmpty()) {
                         Text(hint, style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f))
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     innerTextField()
                 }

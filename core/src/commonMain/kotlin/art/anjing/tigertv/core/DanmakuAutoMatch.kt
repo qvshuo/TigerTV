@@ -1,9 +1,7 @@
 package art.anjing.tigertv.core
 
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Deferred
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -45,9 +43,14 @@ private data class EpisodeMatch(val title: DanmakuTitle, val episodes: List<Danm
 
 private fun shouldReplaceDanmaku(
     current: DanmakuTrack?, currentPriority: Int,
-    incoming: DanmakuTrack, incomingPriority: Int,
+    incoming: DanmakuTrack, incomingPriority: Int, durationMs: Long,
 ): Boolean {
     if (current == null) return true
+    if (durationMs > 0) {
+        val aligned = compatibleDuration(current.referenceDurationMs, durationMs)
+        val incomingAligned = compatibleDuration(incoming.referenceDurationMs, durationMs)
+        if (aligned != incomingAligned) return incomingAligned
+    }
     if (shouldUpgradeDanmaku(current, incoming)) return true
     return incomingPriority < currentPriority && !shouldUpgradeDanmaku(incoming, current)
 }
@@ -59,6 +62,7 @@ suspend fun DanmakuClient.autoMatch(
     savedTitle: Long? = null,
     savedEpisode: DanmakuChoice? = null,
     savedAutoEpisode: DanmakuChoice? = null,
+    playbackDurationMs: () -> Long = { 0L },
     onPhase: (DanmakuPhase) -> Unit = {},
     onTitles: (List<DanmakuTitle>) -> Unit = {},
     onAutoMatch: (DanmakuChoice) -> Unit = {},
@@ -70,13 +74,12 @@ suspend fun DanmakuClient.autoMatch(
             var budget = selectionRules.requestBudget
             var lastError: Exception? = null
             var blocked = false
-            suspend fun takeBudget(): Boolean = stateLock.withLock {
-                if (budget <= 0 || blocked) return@withLock false
+            suspend fun takeBudget(allowBlocked: Boolean = false): Boolean = stateLock.withLock {
+                if (budget <= 0 || (blocked && !allowBlocked)) return@withLock false
                 budget--
                 true
             }
             suspend fun canContinue(): Boolean = stateLock.withLock { budget > 0 && !blocked }
-            suspend fun isBlocked(): Boolean = stateLock.withLock { blocked }
             suspend fun recordError(error: Exception) {
                 val kind = classifyDanmakuError(error)
                 stateLock.withLock {
@@ -111,9 +114,9 @@ suspend fun DanmakuClient.autoMatch(
                 val episode = matchingDanmakuEpisode(episodes, episodeLabel, season) ?: return null
                 return EpisodeMatch(title, episodes, episode)
             }
-            suspend fun readTrack(id: Long): DanmakuTrack? {
+            suspend fun readTrack(id: Long, allowBlocked: Boolean = false): DanmakuTrack? {
                 cachedComments(id)?.takeIf { it.comments.isNotEmpty() }?.let { return it }
-                if (!takeBudget()) return null
+                if (!takeBudget(allowBlocked)) return null
                 onPhase(DanmakuPhase.Track)
                 return attempt { commentsAfterCacheMiss(id) }?.takeIf { it.comments.isNotEmpty() }
             }
@@ -176,77 +179,28 @@ suspend fun DanmakuClient.autoMatch(
                 var best: DanmakuTrack? = null
                 var bestPriority = Int.MAX_VALUE
                 var index = 0
-                while (index < candidates.size && canContinue()) {
-                    val rank = candidates[index].first
-                    var downloads = 0
-                    val trackTasks = mutableListOf<Deferred<Unit>>()
-                    while (downloads < 2 && !isBlocked() && candidates.getOrNull(index)?.first == rank) {
-                        val cachedResolved = mutableListOf<EpisodeMatch?>()
-                        val networkWave = mutableListOf<DanmakuTitle>()
-                        while (cachedResolved.size + networkWave.size < 2 - downloads && candidates.getOrNull(index)?.first == rank) {
-                            val title = candidates[index].second
-                            val cached = cachedEpisodes(title.id)
-                            if (cached != null) {
-                                index++
-                                cachedResolved += matchingDanmakuEpisode(cached, episodeLabel, season)?.let {
-                                    EpisodeMatch(title, cached, it)
-                                }
-                            } else if (takeBudget()) {
-                                index++
-                                networkWave += title
-                            } else {
-                                break
+                suspend fun probe() {
+                    while (true) {
+                        val title = stateLock.withLock {
+                            if (blocked || budget <= 0 || index >= candidates.size) return
+                            candidates[index++].second
+                        }
+                        val match = resolve(title) ?: continue
+                        val track = readTrack(match.episode.id, stateLock.withLock { best == null }) ?: return
+                        val priority = danmakuProbePriority(title.source)
+                        stateLock.withLock {
+                            if (shouldReplaceDanmaku(best, bestPriority, track, priority, playbackDurationMs())) {
+                                best = track
+                                bestPriority = priority
+                                onAutoMatch(DanmakuChoice(title, match.episode))
+                                onMatch(match.withTrack(track))
                             }
                         }
-                        if (cachedResolved.isEmpty() && networkWave.isEmpty()) break
-                        if (networkWave.isNotEmpty()) onPhase(DanmakuPhase.Episodes)
-                        val resolved = cachedResolved + networkWave.map { title ->
-                            async {
-                                val episodeList = attempt { episodes(title.id) } ?: return@async null
-                                val episode = matchingDanmakuEpisode(episodeList, episodeLabel, season) ?: return@async null
-                                EpisodeMatch(title, episodeList, episode)
-                            }
-                        }.awaitAll()
-                        for (candidate in resolved) {
-                            if (candidate == null) continue
-                            val candidatePriority = danmakuProbePriority(candidate.title.source)
-                            val cachedTrack = cachedComments(candidate.episode.id)?.takeIf { it.comments.isNotEmpty() }
-                            if (cachedTrack != null) {
-                                downloads++
-                                stateLock.withLock {
-                                    if (shouldReplaceDanmaku(best, bestPriority, cachedTrack, candidatePriority)) {
-                                        best = cachedTrack
-                                        bestPriority = candidatePriority
-                                        onAutoMatch(DanmakuChoice(candidate.title, candidate.episode))
-                                        onMatch(candidate.withTrack(cachedTrack))
-                                    }
-                                }
-                                if (downloads >= 2) break
-                                continue
-                            }
-                            val shouldLaunch = stateLock.withLock {
-                                if (budget <= 0 || (blocked && (downloads > 0 || best != null))) return@withLock false
-                                budget--
-                                downloads++
-                                true
-                            }
-                            if (!shouldLaunch) continue
-                            onPhase(DanmakuPhase.Track)
-                            trackTasks += async {
-                                val track = attempt { commentsAfterCacheMiss(candidate.episode.id) }?.takeIf { it.comments.isNotEmpty() } ?: return@async
-                                stateLock.withLock {
-                                    if (shouldReplaceDanmaku(best, bestPriority, track, candidatePriority)) {
-                                        best = track
-                                        bestPriority = candidatePriority
-                                        onAutoMatch(DanmakuChoice(candidate.title, candidate.episode))
-                                        onMatch(candidate.withTrack(track))
-                                    }
-                                }
-                            }
-                            if (downloads >= 2) break
-                        }
+                        return
                     }
-                    trackTasks.awaitAll()
+                }
+                while (index < candidates.size && canContinue()) {
+                    coroutineScope { repeat(2) { launch { probe() } } }
                 }
                 if (stateLock.withLock { best != null }) return@coroutineScope
             }

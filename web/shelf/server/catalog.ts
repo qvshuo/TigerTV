@@ -1,3 +1,4 @@
+import { type Candidate, isMediaUrl } from './media.ts'
 import { searchSites } from '../../common/search.ts'
 import type { Work } from '../../common/shelf.ts'
 import { readFileSync } from 'node:fs'
@@ -5,6 +6,8 @@ import networkTimeouts from '../../../shared/network-timeouts.json' with { type:
 import { createInFlightDeduper } from '../../common/in-flight.ts'
 import {
   displaySourceName,
+  labelSources,
+  markAmbiguousSites,
   catalogUrl,
   parseLines,
   preferredLine,
@@ -16,7 +19,6 @@ import {
 import { parseJson, readText } from '../../common/http.ts'
 import { filterConfigSites, type RawCatalogSite } from '../../common/source-config.ts'
 
-export type Candidate = { url: string; preferred: boolean }
 export type CatalogDetail = {
   title: string
   year: string
@@ -62,25 +64,23 @@ async function getJson(url: string, signal: AbortSignal): Promise<unknown> {
   return parseJson(await readText(response))
 }
 
+const sites = markAmbiguousSites(configuredSites.map(site => ({ name: site.name, gateway: site.key, api: site.api })))
+
 export async function searchCatalog(query: string, signal: AbortSignal): Promise<Work[]> {
-  const sites = configuredSites.map(site => ({ name: site.name, gateway: site.key, api: site.api }))
-  const { works, failures } = await searchSites(sites, signal, (site, page, budget) => {
+  const { index: { works }, failures } = await searchSites(sites, signal, (site, page, budget) => {
     const url = catalogUrl(site.api, { keyword: query, page: String(page) }).href
     return getJson(url, budget)
   }, posterUrl)
-  if (!works.length && failures === sites.length) throw Error('search failed')
-  return works.map(({ id, display, sources }) => ({
-    id,
-    title: display.title,
-    poster: display.poster,
-    year: display.year,
-    sources: sources.map(item => ({
-      site: item.site.gateway!,
-      name: displaySourceName(item.site.name),
-      vod: item.id,
-      remarks: item.remarks,
-    })),
-  }))
+  if (!works.size && failures === sites.length) throw Error('search failed')
+  return Array.from(works.values(), ({ id, display, sources }) => {
+    const labels = labelSources(sources)
+    return {
+      id, title: display.title, poster: display.poster, year: display.year,
+      sources: sources.map((item, index) => ({
+        site: item.site.gateway!, name: labels[index], vod: item.id, remarks: item.remarks,
+      })),
+    }
+  })
 }
 
 const details = createInFlightDeduper<CatalogDetail>()
@@ -98,22 +98,26 @@ async function readDetail(siteKey: string, vodId: number, signal: AbortSignal): 
   const source = sourceFrom(site, row, posterUrl)
   const playLines = parseLines(scalar(row.vod_play_url), scalar(row.vod_play_from))
   const downloadLines = parseLines(scalar(row.vod_down_url), scalar(row.vod_down_from))
-  const lines = [...playLines, ...downloadLines]
+  const lines = [...playLines, ...downloadLines].map(line => ({
+    ...line, episodes: line.episodes.filter(item => item.name.trim() && isMediaUrl(item.url)),
+  })).filter(line => line.episodes.length)
   const preferred = preferredLine(lines)
   const episodesByName = new Map<string, Candidate[]>()
   for (const line of lines) {
     const isPreferred = line === preferred
+    const labels = new Map<string, string>()
     for (const episode of line.episodes) {
       const label = episode.name.trim()
-      if (!label) continue
-      const list = episodesByName.get(label)
-      const candidate: Candidate = { url: episode.url, preferred: isPreferred }
-      if (list) list.push(candidate)
-      else episodesByName.set(label, [candidate])
+      if (!episodesByName.has(label)) episodesByName.set(label, [])
+      const previous = labels.get(label)
+      labels.set(label, previous !== undefined && previous !== episode.url ? '' : episode.url)
+    }
+    for (const [label, url] of labels) {
+      if (url) episodesByName.get(label)!.push({ url, preferred: isPreferred })
     }
   }
   const title = source.title.trim()
-  if (!title || !episodesByName.size) throw new Error('source')
+  if (!title || ![...episodesByName.values()].some(candidates => candidates.length)) throw new Error('source')
   return {
     title,
     year: source.year,

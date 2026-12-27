@@ -7,6 +7,7 @@ plugins {
 
 val generateSharedConfig = tasks.register("generateSharedConfig") {
     val files = mapOf(
+        "catalogRulesJson" to "catalog-rules.json",
         "seasonsJson" to "seasons.json",
         "hlsHeuristicsJson" to "hls-heuristics.json",
         "danmakuSelectionJson" to "danmaku-selection.json",
@@ -29,7 +30,7 @@ val generateSharedConfig = tasks.register("generateSharedConfig") {
                 }
                 append('"')
             }
-            writeText("package art.anjing.tigertv.core\n" + files.entries.joinToString("\n", postfix = "\n") { (name, file) ->
+            writeText("package art.anjing.tigertv.shared\n" + files.entries.joinToString("\n", postfix = "\n") { (name, file) ->
                 "internal const val $name = ${literal(file.readText().trim())}"
             })
         }

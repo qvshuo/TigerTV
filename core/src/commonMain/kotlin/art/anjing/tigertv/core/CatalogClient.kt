@@ -2,6 +2,7 @@ package art.anjing.tigertv.core
 
 import art.anjing.tigertv.domain.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -13,25 +14,27 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 
 class CatalogClient internal constructor(
+    scope: CoroutineScope,
     private val configStore: SourceConfigStore,
     private val network: Network,
     private val clock: () -> Long,
     private val searchCacheTtlMillis: Long,
     private val log: suspend (String, Exception) -> Unit,
 ) {
+    private val resources = RequestCache<JsonObject?>(scope)
     private val searchCacheMutex = Mutex()
     private val searchCache = TtlCache<String, SearchResponse>(clock, searchCacheTtlMillis, productDefaults.searchCacheMaxEntries)
 
-    internal suspend fun list(site: SourceSite, parameters: Map<String, String>): List<JsonObject> =
-        parseVodList(network.get(apiUrl(site.api, parameters)))
-
     suspend fun search(
         keyword: String,
+        refresh: Boolean = false,
+        previous: SearchResponse? = null,
+        requireCompletedSite: Boolean = false,
         onUpdate: (suspend (SearchResponse) -> Unit)? = null,
     ): SearchResponse {
         val cached = searchCacheMutex.withLock {
             searchCache.evictExpired()
-            searchCache.get(keyword)
+            if (refresh) null else searchCache.get(keyword)
         }
         if (cached != null) return cached.also { onUpdate?.invoke(it) }
         val sites = configStore.load().apiSite.values
@@ -40,7 +43,19 @@ class CatalogClient internal constructor(
         val indexMutex = Mutex()
         val publishMutex = Mutex()
         val concurrency = Semaphore(networkTimeouts.searchConcurrency)
-        var successfulSites = 0
+        val completed = mutableSetOf<String>()
+        fun snapshot(): SearchResponse {
+            val fresh = index.snapshot()
+            if (previous == null) return SearchResponse(keyword, fresh)
+            val combined = fresh.associateByTo(linkedMapOf()) { it.id }
+            val ordered = previous.works.mapNotNull { work ->
+                val current = combined.remove(work.id)
+                val retained = work.sources.filter { it.siteId in sourceOrder && it.siteId !in completed && it.resourceId !in index }
+                if (retained.isEmpty()) current
+                else (current ?: work).copy(sources = (current?.sources.orEmpty() + retained).sortedBy { sourceOrder[it.siteId] })
+            }
+            return SearchResponse(keyword, ordered + combined.values)
+        }
         var snapshotVersion = 0L
         var publishedVersion = 0L
 
@@ -61,19 +76,19 @@ class CatalogClient internal constructor(
                         try {
                             val complete = withTimeoutOrNull(networkTimeouts.searchSiteMs) {
                                 searchSite(site, keyword) { page ->
-                                    val snapshot = indexMutex.withLock {
+                                    val update = indexMutex.withLock {
                                         val previousCount = index.sourceCount
                                         index.addPage(page)
                                         if (onUpdate != null && index.sourceCount > previousCount) {
-                                            ++snapshotVersion to SearchResponse(keyword, index.snapshot())
+                                            ++snapshotVersion to snapshot()
                                         } else null
                                     }
-                                    publish(snapshot)
+                                    publish(update)
                                 }
                                 true
                             }
                             check(complete == true) { "站点搜索超过 ${networkTimeouts.searchSiteMs / 1000} 秒" }
-                            indexMutex.withLock { successfulSites++ }
+                            indexMutex.withLock { completed.add(site.id) }
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
@@ -83,10 +98,10 @@ class CatalogClient internal constructor(
                 }
             }.awaitAll()
         }
-        check(successfulSites > 0 || index.sourceCount > 0) { "资源暂不可用" }
-        val response = SearchResponse(keyword, index.snapshot())
+        check(completed.isNotEmpty() || (!requireCompletedSite && index.sourceCount > 0)) { "资源暂不可用" }
+        val response = snapshot()
         searchCacheMutex.withLock {
-            if (searchCacheTtlMillis > 0 && successfulSites == sites.size && index.sourceCount <= productDefaults.searchCacheMaxResults) {
+            if (searchCacheTtlMillis > 0 && completed.size == sites.size && index.sourceCount <= productDefaults.searchCacheMaxResults) {
                 searchCache.put(keyword, response)
                 while (searchCache.size > 1 && searchCache.values.sumOf { entry ->
                     entry.works.sumOf { it.sources.size }
@@ -100,21 +115,23 @@ class CatalogClient internal constructor(
         site: SourceSite, keyword: String,
         onPage: suspend (List<SearchResult>) -> Unit,
     ) {
+        var incomplete = false
         var page = 1
         do {
             // detail supports wd too and supplies year/type/poster needed for safe aggregation.
             val raw = network.get(apiUrl(site.api, mapOf("ac" to "detail", "wd" to keyword, "pg" to page.toString(), "pagesize" to productDefaults.searchPageSize.toString())))
             val response = wireJson.decodeFromString<SearchPage>(raw)
-            val batch = response.results(site)
+            val batch = response.results(site) { incomplete = true }
             val pageCount = response.pageCount()
             if (batch.isNotEmpty()) onPage(batch)
-            if (batch.isEmpty() || page >= pageCount) break
+            if (response.list.isNullOrEmpty() || page >= pageCount) break
             page++
             check(page <= productDefaults.searchMaxPages) { "搜索分页超过 ${productDefaults.searchMaxPages} 页" }
         } while (true)
+        check(!incomplete) { "部分资源 ID 无效" }
     }
 
-    internal suspend fun resolveSite(source: SearchResult): SourceSite {
+    private suspend fun resolveSite(source: SearchResult): SourceSite {
         val apiSite = configStore.load().apiSite
         val site = if (source.siteKey != null) apiSite[source.siteKey]
         else apiSite.values.singleOrNull { it.name == source.site }
@@ -135,19 +152,21 @@ class CatalogClient internal constructor(
         return fetch(site, vodId)
     }
 
-    suspend fun fetch(source: SearchResult): FetchResponse = fetch(resolveSite(source), source.vodId)
+    suspend fun fetch(source: SearchResult, refresh: Boolean = false): FetchResponse = fetch(resolveSite(source), source.vodId, refresh)
 
     internal suspend fun cover(source: SearchResult): String? =
         resourceRow(resolveSite(source), source.vodId)?.text("vod_pic")?.trim()?.takeIf { it.isNotEmpty() }?.let(::normalizeUrl)
 
-    private suspend fun resourceRow(site: SourceSite, vodId: Int): JsonObject? {
+    private suspend fun resourceRow(site: SourceSite, vodId: Int, refresh: Boolean = false): JsonObject? {
         check(vodId > 0) { "vod_id 必须大于 0" }
-        return list(site, mapOf("ac" to "detail", "ids" to vodId.toString()))
-            .firstOrNull { runCatching { it.vodId() }.getOrNull() == vodId }
+        val url = apiUrl(site.api, mapOf("ac" to "detail", "ids" to vodId.toString()))
+        return resources.dedupe(url, fresh = refresh, keep = { false }) {
+            parseVodList(network.get(url)).firstOrNull { runCatching { it.vodId() }.getOrNull() == vodId }
+        }
     }
 
-    private suspend fun fetch(site: SourceSite, vodId: Int): FetchResponse {
-        val item = resourceRow(site, vodId) ?: error("未找到该视频: $vodId")
+    private suspend fun fetch(site: SourceSite, vodId: Int, refresh: Boolean = false): FetchResponse {
+        val item = resourceRow(site, vodId, refresh) ?: error("未找到该视频: $vodId")
         return FetchResponse(
             vodId, site.name,
             vodName = item.text("vod_name"), vodPic = item.text("vod_pic"), vodYear = item.text("vod_year"),

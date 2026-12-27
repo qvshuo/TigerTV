@@ -1,5 +1,6 @@
 package art.anjing.tigertv.core
 
+import art.anjing.tigertv.shared.danmakuSelectionJson
 import io.ktor.client.network.sockets.ConnectTimeoutException
 import io.ktor.client.network.sockets.SocketTimeoutException
 import io.ktor.client.plugins.HttpRequestTimeoutException
@@ -161,29 +162,22 @@ private val platformPriorityMap by lazy {
 fun danmakuProbePriority(source: String): Int =
     platformPriorityMap[source.lowercase()] ?: selectionRules.platformPriority.size
 
-private fun scrollingCommentCount(comments: List<DanmakuComment>): Int {
-    var count = 0
-    for (i in 0 until comments.size) {
-        if (comments[i].mode == 1) count++
-    }
-    return count
+internal fun compatibleDuration(left: Long?, right: Long?): Boolean {
+    if (left == null || right == null || left <= 0 || right <= 0) return false
+    val rules = selectionRules
+    val tolerance = (minOf(left, right) / rules.durationDivisor)
+        .coerceIn(rules.minimumToleranceMs, rules.maximumToleranceMs)
+    return kotlin.math.abs(left - right) <= tolerance
 }
 
-/** Compare counts only after title/episode matching; duration guards against different cuts. */
 fun shouldUpgradeDanmaku(
     current: DanmakuTrack,
     next: DanmakuTrack,
-    currentCount: Int = scrollingCommentCount(current.comments),
-    nextCount: Int = scrollingCommentCount(next.comments),
+    currentCount: Int = current.scrollingCount,
+    nextCount: Int = next.scrollingCount,
 ): Boolean {
-    val oldDuration = current.referenceDurationMs ?: return false
-    val newDuration = next.referenceDurationMs ?: return false
-    if (oldDuration <= 0 || newDuration <= 0 || currentCount <= 0) return false
-    val rules = selectionRules
-    val tolerance = (minOf(oldDuration, newDuration) / rules.durationDivisor)
-        .coerceIn(rules.minimumToleranceMs, rules.maximumToleranceMs)
-    if (kotlin.math.abs(oldDuration - newDuration) > tolerance) return false
-    return nextCount.toLong() >= currentCount.toLong() * rules.minimumCountRatio
+    return currentCount > 0 && compatibleDuration(current.referenceDurationMs, next.referenceDurationMs) &&
+        nextCount.toLong() >= currentCount.toLong() * selectionRules.minimumCountRatio
 }
 
 @Serializable

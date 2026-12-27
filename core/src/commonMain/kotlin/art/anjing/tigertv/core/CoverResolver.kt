@@ -2,15 +2,8 @@ package art.anjing.tigertv.core
 
 import art.anjing.tigertv.domain.SearchResult
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.sync.withPermit
-import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -24,10 +17,8 @@ class CoverResolver internal constructor(
     private val log: suspend (String, Exception) -> Unit,
 ) {
     private val mutex = Mutex()
-    private val semaphore = Semaphore(4)
     private val cachePath = "$directory/cover-fallback-cache.json"
     private val cache = linkedMapOf<String, StoredCover>()
-    private val inFlight = mutableMapOf<String, CompletableDeferred<String?>>()
     private var cacheLoaded = false
     private var dirty = false
     private var pendingWrites = 0
@@ -64,36 +55,20 @@ class CoverResolver internal constructor(
     }
 
     suspend fun resolve(source: SearchResult): String? {
-        val key = source.coverKey
-        lateinit var deferred: CompletableDeferred<String?>
-        while (true) {
-            var existing: CompletableDeferred<String?>? = null
-            mutex.withLock {
-                val now = clock()
-                if (!cacheLoaded) {
-                    loadDiskCache(now)
-                    cacheLoaded = true
-                }
-                cache[key]?.let { entry ->
-                    if (now - entry.fetchedAtMillis in 0 until TTL_MS) return entry.url
-                    cache.remove(key)
-                }
-                val pending = inFlight[key]
-                if (pending != null && !pending.isCancelled) {
-                    existing = pending
-                } else {
-                    deferred = CompletableDeferred<String?>().also { inFlight[key] = it }
-                }
+        val key = source.resourceId.key
+        mutex.withLock {
+            val now = clock()
+            if (!cacheLoaded) {
+                loadDiskCache(now)
+                cacheLoaded = true
             }
-            val waiter = existing ?: break
-            try {
-                return waiter.await()
-            } catch (_: CancellationException) {
-                currentCoroutineContext().ensureActive()
+            cache[key]?.let { entry ->
+                if (now - entry.fetchedAtMillis in 0 until TTL_MS) return entry.url
+                cache.remove(key)
             }
         }
-        try {
-            val url = semaphore.withPermit { catalog.cover(source) }
+        return try {
+            val url = catalog.cover(source)
             if (url != null) {
                 mutex.withLock {
                     val now = clock()
@@ -107,20 +82,12 @@ class CoverResolver internal constructor(
                     flushLocked(now)
                 }
             }
-            deferred.complete(url)
-            return url
+            url
         } catch (e: CancellationException) {
-            deferred.cancel(e)
             throw e
         } catch (e: Exception) {
-            deferred.complete(null)
             log(source.site, e)
-            return null
-        } finally {
-            if (!deferred.isCompleted) deferred.cancel()
-            withContext(NonCancellable) {
-                mutex.withLock { if (inFlight[key] === deferred) inFlight.remove(key) }
-            }
+            null
         }
     }
 

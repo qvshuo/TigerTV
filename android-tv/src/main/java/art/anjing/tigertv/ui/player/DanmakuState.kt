@@ -7,7 +7,7 @@ import kotlinx.coroutines.*
 internal class DanmakuState(
     private val scope: CoroutineScope,
     private val client: (String) -> DanmakuClient,
-    initialEnabled: Boolean = true,
+    initialEnabled: Boolean = productDefaults.danmakuEnabled,
     private val episodeLabel: String = "",
     private val rememberTitle: (String, Long) -> Unit = { _, _ -> },
     private val preferredTitle: (String) -> Long? = { null },
@@ -15,6 +15,7 @@ internal class DanmakuState(
     private val rememberEpisode: (String, DanmakuChoice) -> Unit = { _, _ -> },
     private val preferredEpisode: (String) -> DanmakuChoice? = { null },
     private val rememberAutoEpisode: (String, DanmakuChoice) -> Unit = { _, _ -> },
+    private val playbackDurationMs: () -> Long = { 0L },
     private val preferredAutoEpisode: (String) -> DanmakuChoice? = { null },
 ) {
     var enabled by mutableStateOf(initialEnabled); private set
@@ -28,56 +29,53 @@ internal class DanmakuState(
     val selectedEpisode get() = if (draft != null) draft?.episode else activeChoice?.episode
     val track get() = activeChoice?.track
     val hasComments get() = track?.comments?.isNotEmpty() == true
-    var loadingStep by mutableStateOf<DanmakuPhase?>(null); private set
-    val busy: Boolean get() = loadingStep != null
+    private class Request(val automatic: Boolean, initialStep: DanmakuPhase) {
+        var step by mutableStateOf(initialStep)
+        lateinit var job: Job
+    }
+    private var activeRequest by mutableStateOf<Request?>(null)
+    val loadingStep get() = activeRequest?.step
+    val busy get() = activeRequest != null
     var error by mutableStateOf<String?>(null); private set
-    private var job: Job? = null
     private var episodesHydrationJob: Job? = null
-    private enum class RequestMode { Automatic, Manual }
-    private var requestMode: RequestMode? = null
     private var workTitle = ""
     private var base by mutableStateOf("")
     private var configuredClient: DanmakuClient? = null
     val isConfigured: Boolean get() = base.isNotBlank()
-    private var generation = 0
 
     private fun cancelRequest() {
-        ++generation; job?.cancel(); job = null; requestMode = null; loadingStep = null
+        val pending = activeRequest
+        activeRequest = null
+        pending?.job?.cancel()
     }
 
     fun toggleEnabled() {
         enabled = !enabled
-        if (!enabled) {
-            if (requestMode == RequestMode.Automatic) cancelRequest()
-        }
+        if (!enabled && activeRequest?.automatic == true) cancelRequest()
     }
 
-    private fun request(step: DanmakuPhase, automatic: Boolean = false, block: suspend () -> Unit) {
+    private fun request(step: DanmakuPhase, automatic: Boolean = false, block: suspend (Request) -> Unit) {
         cancelRequest()
         if (!automatic) {
             episodesHydrationJob?.cancel()
             episodesHydrationJob = null
         }
-        val ticket = generation
-        requestMode = if (automatic) RequestMode.Automatic else RequestMode.Manual; loadingStep = step; error = null
-        job = scope.launch {
-            try { block() }
-            catch (e: CancellationException) {
-                if (e is TimeoutCancellationException) {
-                    val kind = classifyDanmakuError(e)
-                    if (ticket == generation && (!automatic || track == null)) error = kind.label
-                    android.util.Log.w("TigerTVDanmaku", "request timeout [${kind.name}]")
-                } else {
-                    throw e
-                }
-            }
-            catch (e: Exception) {
+        error = null
+        val request = Request(automatic, step)
+        request.job = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                block(request)
+            } catch (e: Exception) {
+                if (e is CancellationException && e !is TimeoutCancellationException) throw e
                 val kind = classifyDanmakuError(e)
-                if (ticket == generation && (!automatic || track == null)) error = kind.label
+                if (activeRequest === request && (!automatic || track == null)) error = kind.label
                 android.util.Log.w("TigerTVDanmaku", "request failed [${kind.name}]: ${e.javaClass.simpleName}")
+            } finally {
+                if (activeRequest === request) activeRequest = null
             }
-            finally { if (ticket == generation) { loadingStep = null; requestMode = null } }
         }
+        activeRequest = request
+        request.job.start()
     }
 
     fun configure(url: String) {
@@ -111,8 +109,7 @@ internal class DanmakuState(
         draft = null
         titles = emptyList()
         activeChoice = null
-        request(DanmakuPhase.Search, automatic = true) {
-            val ticket = generation
+        request(DanmakuPhase.Search, automatic = true) { ticket ->
             api.autoMatch(
                 query,
                 workYear,
@@ -120,17 +117,18 @@ internal class DanmakuState(
                 savedTitle = preferredTitle(base),
                 savedEpisode = preferredEpisode(base),
                 savedAutoEpisode = preferredAutoEpisode(base),
-                onPhase = { if (ticket == generation) loadingStep = it },
-                onTitles = { results -> if (ticket == generation) titles = (titles + results).distinctBy { it.id } },
-                onAutoMatch = { choice -> if (ticket == generation) rememberAutoEpisode(base, choice) },
-                onMatch = { match -> if (ticket == generation) activeChoice = match },
+                playbackDurationMs = playbackDurationMs,
+                onPhase = { if (activeRequest === ticket) ticket.step = it },
+                onTitles = { results -> if (activeRequest === ticket) titles = (titles + results).distinctBy { it.id } },
+                onAutoMatch = { choice -> if (activeRequest === ticket) rememberAutoEpisode(base, choice) },
+                onMatch = { match -> if (activeRequest === ticket) activeChoice = match },
             )
-            if (ticket == generation && track == null) error = DanmakuErrorKind.NotFound.label
+            if (activeRequest === ticket && track == null) error = DanmakuErrorKind.NotFound.label
         }
     }
 
     fun showCurrentChoice() {
-        if (requestMode == RequestMode.Manual) return
+        if (activeRequest?.automatic == false) return
         val match = activeChoice ?: return
         if (titles.none { it.id == match.title.id }) titles = listOf(match.title) + titles
         draft = Draft(match.title, match.episodes, match.episode)
@@ -190,15 +188,30 @@ internal class DanmakuState(
         }
     }
 
-    suspend fun prefetchNext(nextEpisodeLabel: String) {
+    suspend fun prefetchNext(nextEpisodeLabel: String, preferences: DanmakuPreferences.Episode) {
         val api = configuredClient ?: return
         val match = activeChoice ?: return
         if (!enabled || nextEpisodeLabel.isBlank()) return
-        val nextSeason = danmakuSeason(workTitle) ?: danmakuSeason(nextEpisodeLabel)
+        val server = base
         try {
+            val preferred = preferences.preferredTitle(server)
+            val known = preferences.preferredEpisode(server) ?: preferences.preferredAutoEpisode(server)
+                ?.takeIf { preferred == null || it.title.id == preferred }
+            if (known != null) {
+                api.comments(known.episode.id)
+                return
+            }
+            if (preferred != null && preferred != match.title.id) return
+            val nextSeason = danmakuSeason(workTitle) ?: danmakuSeason(nextEpisodeLabel)
             val available = if (!match.episodesIncomplete) match.episodes else api.episodes(match.title.id)
             val nextEpisode = matchingDanmakuEpisode(available, nextEpisodeLabel, nextSeason) ?: return
-            if (nextEpisode.id != match.episode.id) api.comments(nextEpisode.id)
+            if (nextEpisode.id == match.episode.id) return
+            val track = api.comments(nextEpisode.id)
+            currentCoroutineContext().ensureActive()
+            if (track.comments.isNotEmpty() && activeChoice === match && base == server &&
+                preferences.preferredAutoEpisode(server) == null) {
+                preferences.rememberAutoEpisode(server, DanmakuChoice(match.title, nextEpisode))
+            }
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {

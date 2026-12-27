@@ -8,7 +8,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.tv.material3.MaterialTheme
@@ -24,12 +23,11 @@ internal fun WorkPoster(
     urls: List<String>,
     title: String,
     modifier: Modifier = Modifier,
-    shape: Shape = MaterialTheme.shapes.small,
     headers: Map<String, String> = emptyMap(),
     onShown: (String) -> Unit = {},
 ) {
     Box(
-        modifier = modifier.clip(shape).background(MaterialTheme.colorScheme.background),
+        modifier = modifier.clip(MaterialTheme.shapes.small).background(MaterialTheme.colorScheme.surfaceVariant),
         contentAlignment = Alignment.Center
     ) {
         val context = LocalContext.current.applicationContext
@@ -69,7 +67,7 @@ internal fun WorkPoster(
 @Composable
 private fun CoverPlaceholder(title: String) {
     Box(
-        modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
+        modifier = Modifier.fillMaxSize(),
         contentAlignment = Alignment.Center
     ) {
         Text(

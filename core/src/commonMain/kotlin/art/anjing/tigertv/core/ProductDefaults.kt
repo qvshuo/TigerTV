@@ -1,5 +1,6 @@
 package art.anjing.tigertv.core
 
+import art.anjing.tigertv.shared.productDefaultsJson
 import kotlinx.serialization.Serializable
 
 @Serializable

@@ -13,6 +13,24 @@ private fun aggregateWorks(results: List<SearchResult>): List<VideoWork> =
     WorkIndex(emptyMap()).apply { addPage(results) }.snapshot()
 
 class WorkDetailTest {
+    @Test fun shelfProgressFollowsTheResourceAcrossLibraryAndSearch() = runTest {
+        val history = HistoryStore("history", MemoryStorage(), { 1L }) { _, error -> throw error }
+        val source = SearchResult("TigerShelf", 7, "作品", siteKey = SHELF_SITE)
+        val key = source.resourceId.key
+        val line = PlaybackSource("library", "", listOf(EpisodeLink("第1集", "one")))
+        suspend fun play(id: String, position: Long) {
+            history.recordPlayback(id, source.site, line.id, "第1集", source, 0)
+            history.recordPlaybackPosition(id, source.site, line.id, "第1集", position, sourceKey = key, index = 0)
+        }
+        play(key, 12000L)
+        assertEquals(12000L, history.snapshot().position("work", source, line, 0))
+        play("work", 35000L)
+        assertEquals(35000L, history.snapshot().position(key, source, line, 0))
+        play(key, 42000L)
+        assertEquals(42000L, history.snapshot().position("work", source, line, 0))
+        assertEquals("work", history.snapshot().recent().single().workId)
+    }
+
     @Test fun searchPublishesFirstPageBeforeTheSecondPageSettles() = runTest {
         val store = MemoryStorage().apply { files["source"] = """{"api_site":{"a":{"name":"🎬甲","api":"https://site.test"}}}""" }
         val updates = mutableListOf<SearchResponse>()
@@ -70,7 +88,7 @@ class WorkDetailTest {
             assertFailsWith<IllegalStateException> { core.catalog.fetch(a.site, a.vodId) }
             assertEquals("乙", core.catalog.fetchBySiteKey("b", b.vodId).playSources.single().name)
             core.history.recordPlayback(work.id, a.site, "0", "第一集", a, index = 0)
-            core.history.recordPlaybackPosition(work.id, a.site, "0", "第一集", 12_345L, sourceKey = a.coverKey, index = 0)
+            core.history.recordPlaybackPosition(work.id, a.site, "0", "第一集", 12_345L, sourceKey = a.resourceId.key, index = 0)
             val line = PlaybackSource("0", "", listOf(EpisodeLink("第一集", "")))
             val saved = core.history.snapshot()
             assertEquals(PlaybackBookmark("0", "第一集", 0), saved.bookmark(work.id, a))
@@ -169,11 +187,11 @@ class WorkDetailTest {
         val core = CoreService("cache", storage = store)
         try {
             core.history.recordPlayback("work", "A", "0", episode.name, source, 0)
-            core.history.recordPlaybackPosition("work", "A", "0", episode.name, 1234, sourceKey = source.coverKey, index = 0)
+            core.history.recordPlaybackPosition("work", "A", "0", episode.name, 1234, sourceKey = source.resourceId.key, index = 0)
             val work = wireJson.parseToJsonElement(store.files.getValue("cache/last-played-sources.json"))
                 .jsonObject.getValue("byWork").jsonObject.getValue("work").jsonObject
-            assertEquals("", work.getValue("resources").jsonObject.getValue(source.coverKey).jsonObject.text("episode"))
-            assertEquals("1234", work.getValue("positions").jsonObject.getValue(source.coverKey).jsonObject
+            assertEquals("", work.getValue("resources").jsonObject.getValue(source.resourceId.key).jsonObject.text("episode"))
+            assertEquals("1234", work.getValue("positions").jsonObject.getValue(source.resourceId.key).jsonObject
                 .getValue("0").jsonObject.getValue("0::0").toString())
         } finally { core.close() }
     }
@@ -186,7 +204,7 @@ class WorkDetailTest {
         assertEquals(first, PlaybackHistory().preferredSource(work))
         assertEquals(second, PlaybackHistory(recentSite = second.site).preferredSource(work))
         assertEquals(third, PlaybackHistory(recentSite = third.site).preferredSource(work))
-        val history = PlaybackHistory(third.site, mapOf(work.id to WorkPlayback(first.site, emptyMap(), sourceKey = first.coverKey)))
+        val history = PlaybackHistory(third.site, mapOf(work.id to WorkPlayback(first.site, emptyMap(), sourceKey = first.resourceId.key)))
         assertEquals(first, history.preferredSource(work))
         assertEquals(third, history.preferredSource(work, listOf(second, third)))
     }
@@ -197,13 +215,19 @@ class WorkDetailTest {
         val line = PlaybackSource("line", "", listOf(EpisodeLink("", "a"), EpisodeLink("", "b"), EpisodeLink("唯一", "c")))
         val work = aggregateWorks(listOf(a, b)).single()
         val history = PlaybackHistory(byWork = mapOf(work.id to WorkPlayback(a.site,
-            resources = mapOf(a.coverKey to PlaybackBookmark("line", "", 1)),
-            positions = mapOf(a.coverKey to mapOf("line" to mapOf(episodePositionKey("", 0) to 11L, episodePositionKey("", 1) to 22L))),
-            sourceKey = b.coverKey,
+            resources = mapOf(a.resourceId.key to PlaybackBookmark("line", "", 1)),
+            positions = mapOf(a.resourceId.key to mapOf("line" to mapOf(episodePositionKey("", 0) to 11L, episodePositionKey("", 1) to 22L))),
+            sourceKey = b.resourceId.key,
         )))
         assertEquals(b, history.preferredSource(work))
         assertEquals(1, line.bookmarkedIndex(history.bookmark(work.id, a)))
         assertNull(line.bookmarkedIndex(PlaybackBookmark("line", "")))
+        val reordered = line.copy(episodes = line.episodes.drop(1))
+        assertNull(reordered.bookmarkedIndex(PlaybackBookmark("line", "", 1)))
+        assertNull(reordered.bookmarkedIndex(PlaybackBookmark("line", "唯一", 2, unique = false)))
+        assertEquals(1, reordered.bookmarkedIndex(PlaybackBookmark("line", "唯一", 2, unique = true)))
+        assertEquals(0L, reordered.position(mapOf(episodePositionKey("唯一", 2) to 42L), 1))
+        assertEquals(42L, reordered.position(mapOf(episodePositionKey("唯一", 2, unique = true) to 42L), 1))
         assertEquals(11L, history.position(work.id, a, line, 0))
         assertEquals(22L, history.position(work.id, a, line, 1))
         assertEquals(0L, history.position(work.id, b, line, 1))
@@ -232,28 +256,28 @@ class WorkDetailTest {
             assertNull(core.history.snapshot().work(unwatched.id)?.site)
             assertEquals("🎬B", core.history.snapshot().preferredSource(unwatched).site)
             core.history.recordPlayback(work.id, "🎬A", "2", "02", a, index = 1)
-            core.history.recordPlaybackPosition(work.id, "🎬A", "2", "02", 12000, sourceKey = a.coverKey, index = 1)
+            core.history.recordPlaybackPosition(work.id, "🎬A", "2", "02", 12000, sourceKey = a.resourceId.key, index = 1)
             core.history.recordPlayback(work.id, "🎬A", "2", "03", a, index = 2)
-            core.history.recordPlaybackPosition(work.id, "🎬A", "2", "03", 23000, sourceKey = a.coverKey, index = 2)
-            core.history.recordPlaybackPosition(work.id, "🎬A", "3", "02", 34000, sourceKey = a.coverKey, index = 1)
-            core.history.recordPlaybackPosition(work.id, "🎬B", "0", "第一集", 45000, sourceKey = b.coverKey, index = 0)
+            core.history.recordPlaybackPosition(work.id, "🎬A", "2", "03", 23000, sourceKey = a.resourceId.key, index = 2)
+            core.history.recordPlaybackPosition(work.id, "🎬A", "3", "02", 34000, sourceKey = a.resourceId.key, index = 1)
+            core.history.recordPlaybackPosition(work.id, "🎬B", "0", "第一集", 45000, sourceKey = b.resourceId.key, index = 0)
             val cached = core.catalog.search("同作").works.single()
-            assertEquals(mapOf(a.coverKey to PlaybackBookmark("2", "03", 2), b.coverKey to PlaybackBookmark("0", "第一集", 0)), core.history.snapshot().work(cached.id)?.resources)
+            assertEquals(mapOf(a.resourceId.key to PlaybackBookmark("2", "03", 2), b.resourceId.key to PlaybackBookmark("0", "第一集", 0)), core.history.snapshot().work(cached.id)?.resources)
             val saved = wireJson.parseToJsonElement(store.files.getValue("persistent/last-played-sources.json")).jsonObject
             assertEquals("🎬A", saved.text("recentSite"))
             assertEquals(1, saved["byWork"]!!.jsonObject.size)
             val persisted = saved["byWork"]!!.jsonObject.getValue(work.id).jsonObject
             assertEquals("🎬A", persisted.text("site"))
-            assertEquals(setOf(a.coverKey, b.coverKey), persisted.getValue("resources").jsonObject.keys)
+            assertEquals(setOf(a.resourceId.key, b.resourceId.key), persisted.getValue("resources").jsonObject.keys)
         } finally { core.close() }
         store.files.keys.filter { it.startsWith("cache/") }.forEach { store.files.remove(it) }
         val restarted = CoreService("cache", "source", store, client(), historyDirectory = "persistent")
         try {
             val restored = checkNotNull(restarted.history.snapshot().work(work.id))
             assertEquals("🎬A", restored.site)
-            assertEquals(mapOf(a.coverKey to PlaybackBookmark("2", "03", 2), b.coverKey to PlaybackBookmark("0", "第一集", 0)), restored.resources)
-            assertEquals(mapOf(a.coverKey to mapOf("2" to mapOf(episodePositionKey("02", 1) to 12000L, episodePositionKey("03", 2) to 23000L), "3" to mapOf(episodePositionKey("02", 1) to 34000L)),
-                b.coverKey to mapOf("0" to mapOf(episodePositionKey("第一集", 0) to 45000L))), restored.positions)
+            assertEquals(mapOf(a.resourceId.key to PlaybackBookmark("2", "03", 2), b.resourceId.key to PlaybackBookmark("0", "第一集", 0)), restored.resources)
+            assertEquals(mapOf(a.resourceId.key to mapOf("2" to mapOf(episodePositionKey("02", 1) to 12000L, episodePositionKey("03", 2) to 23000L), "3" to mapOf(episodePositionKey("02", 1) to 34000L)),
+                b.resourceId.key to mapOf("0" to mapOf(episodePositionKey("第一集", 0) to 45000L))), restored.positions)
         }
         finally { restarted.close() }
     }
@@ -264,19 +288,19 @@ class WorkDetailTest {
         val sourceA = SearchResult("A", 1, "work")
         val sourceB = SearchResult("B", 2, "other")
         try {
-            assertFailsWith<IllegalArgumentException> { core.history.recordPlaybackPosition("work", "A", "0", "一", -1, sourceKey = sourceA.coverKey, index = 0) }
-            assertFailsWith<IllegalArgumentException> { core.history.recordPlaybackPosition("work", "A", "", "一", 100, sourceKey = sourceA.coverKey, index = 0) }
-            core.history.recordPlaybackPosition("unplayed", "A", "0", "一", 100, sourceKey = sourceA.coverKey, index = 0)
+            assertFailsWith<IllegalArgumentException> { core.history.recordPlaybackPosition("work", "A", "0", "一", -1, sourceKey = sourceA.resourceId.key, index = 0) }
+            assertFailsWith<IllegalArgumentException> { core.history.recordPlaybackPosition("work", "A", "", "一", 100, sourceKey = sourceA.resourceId.key, index = 0) }
+            core.history.recordPlaybackPosition("unplayed", "A", "0", "一", 100, sourceKey = sourceA.resourceId.key, index = 0)
             assertNull(store.files["persistent/last-played-sources.json"])
             core.history.recordPlayback("work", "A", "0", "一", sourceA, 0)
-            core.history.recordPlaybackPosition("work", "A", "0", "一", 754000, sourceKey = sourceA.coverKey, index = 0)
-            core.history.recordPlaybackPosition("work", "A", "2", "一", 45000, sourceKey = sourceA.coverKey, index = 0)
+            core.history.recordPlaybackPosition("work", "A", "0", "一", 754000, sourceKey = sourceA.resourceId.key, index = 0)
+            core.history.recordPlaybackPosition("work", "A", "2", "一", 45000, sourceKey = sourceA.resourceId.key, index = 0)
             core.history.recordPlayback("other", "B", "0", "一", sourceB, 0)
-            core.history.recordPlaybackPosition("work", "A", "0", "一", 0, sourceKey = sourceA.coverKey, index = 0)
+            core.history.recordPlaybackPosition("work", "A", "0", "一", 0, sourceKey = sourceA.resourceId.key, index = 0)
             val saved = wireJson.parseToJsonElement(store.files.getValue("persistent/last-played-sources.json")).jsonObject
             assertEquals("B", saved.text("recentSite"))
             val works = saved.getValue("byWork").jsonObject
-            val positions = works.getValue("work").jsonObject.getValue("positions").jsonObject.getValue(sourceA.coverKey).jsonObject
+            val positions = works.getValue("work").jsonObject.getValue("positions").jsonObject.getValue(sourceA.resourceId.key).jsonObject
             assertEquals("0", positions.getValue("0").jsonObject.getValue("1:一:0").toString())
             assertEquals("45000", positions.getValue("2").jsonObject.getValue("1:一:0").toString())
             assertEquals("{}", works.getValue("other").jsonObject.getValue("positions").toString())
@@ -293,7 +317,7 @@ class WorkDetailTest {
         val source = SearchResult("A", 1, "work")
         try {
             assertFailsWith<kotlinx.coroutines.CancellationException> { core.history.recordPlayback("work", "A", "0", "one", source, 0) }
-            assertFailsWith<kotlinx.coroutines.CancellationException> { core.history.recordPlaybackPosition("work", "A", "0", "one", 1000, sourceKey = source.coverKey, index = 0) }
+            assertFailsWith<kotlinx.coroutines.CancellationException> { core.history.recordPlaybackPosition("work", "A", "0", "one", 1000, sourceKey = source.resourceId.key, index = 0) }
             assertEquals(0, writes)
         } finally { core.close() }
     }
@@ -317,16 +341,16 @@ class WorkDetailTest {
             core.history.recordPlayback("work", "A", "0", "one", source, 0)
             core.history.recordPlayback("work", "A", "0", "one", source, 0)
             assertEquals(1, writes)
-            core.history.recordPlaybackPosition("work", "A", "0", "one", 1234, sourceKey = source.coverKey, index = 0)
-            core.history.recordPlaybackPosition("work", "A", "0", "one", 1234, sourceKey = source.coverKey, index = 0)
+            core.history.recordPlaybackPosition("work", "A", "0", "one", 1234, sourceKey = source.resourceId.key, index = 0)
+            core.history.recordPlaybackPosition("work", "A", "0", "one", 1234, sourceKey = source.resourceId.key, index = 0)
             assertEquals(2, writes)
             val beforeFailure = files.toMap()
             failWrites = true
-            core.history.recordPlaybackPosition("work", "A", "0", "one", 2345, sourceKey = source.coverKey, index = 0)
+            core.history.recordPlaybackPosition("work", "A", "0", "one", 2345, sourceKey = source.resourceId.key, index = 0)
             assertEquals(beforeFailure, files)
             assertTrue(diagnostics.single().contains("disk unavailable"))
             failWrites = false
-            core.history.recordPlaybackPosition("work", "A", "0", "one", 2345, sourceKey = source.coverKey, index = 0)
+            core.history.recordPlaybackPosition("work", "A", "0", "one", 2345, sourceKey = source.resourceId.key, index = 0)
             assertEquals(3, writes)
             assertTrue(files.getValue("cache/last-played-sources.json").contains("2345"))
         } finally { core.close() }

@@ -1,3 +1,4 @@
+import rules from '../../shared/catalog-rules.json' with { type: 'json' }
 import productDefaults from '../../shared/product-defaults.json' with { type: 'json' }
 import { object } from './http.ts'
 import { foldWidth } from './text.ts'
@@ -18,7 +19,32 @@ export type Episode = { name: string; url: string }
 export type Line = { id: string; name: string; episodes: Episode[] }
 export type Detail = { source: Source; overview: string; lines: Line[] }
 
-export const displaySourceName = (name: string) => name.replaceAll('🎬', '').trim()
+export const displaySourceName = (name: string) => name.replaceAll(rules.sourceMarker, '').trim()
+
+function repeatedNames(sites: Site[]) {
+  const names = new Set<string>()
+  const repeated = new Set<string>()
+  for (const { name } of sites) {
+    if (names.has(name)) repeated.add(name)
+    names.add(name)
+  }
+  return repeated
+}
+
+export function markAmbiguousSites<T extends Site>(sites: T[]) {
+  const repeated = repeatedNames(sites)
+  return sites.map(site => repeated.has(site.name) ? { ...site, ambiguousName: true } : site)
+}
+
+export function labelSources(sources: Source[]) {
+  const repeated = repeatedNames(sources.map(source => source.site))
+  return sources.map(({ site, id }) => {
+    const label = displaySourceName(site.name)
+    if (site.ambiguousName) return `${label} · ${site.gateway} · ${id}`
+    return repeated.has(site.name) ? `${label} · ${id}` : label
+  })
+}
+
 export const sourceIdentity = (source: Pick<Source, 'site' | 'id'>) => [
   source.site.gateway ? 'site:' + source.site.gateway : source.site.name, source.id,
 ] as const
@@ -45,10 +71,15 @@ export function integer(raw: unknown): number {
   return result
 }
 
-export function sourceFrom(site: Site, value: unknown, normalizePoster: (raw: string) => string): Source {
-  const row = object(value)
+export function catalogId(row: Record<string, unknown>) {
   const id = integer(row.vod_id)
   if (id <= 0) throw new Error('来源没有有效 ID')
+  return id
+}
+
+export function sourceFrom(site: Site, value: unknown, normalizePoster: (raw: string) => string): Source {
+  const row = object(value)
+  const id = catalogId(row)
   return {
     site,
     id,
@@ -65,6 +96,10 @@ const resourceWorkId = ([site, id]: ReturnType<typeof sourceIdentity>) => JSON.s
 
 type WorkIdentity = Pick<Source, 'site' | 'id' | 'title' | 'year'>
 
+const taggedAlias = new RegExp(rules.taggedAlias, 'i')
+const taggedYear = new RegExp(rules.taggedYear)
+const yearWithUnit = new RegExp(rules.yearWithUnit)
+
 function workIdentity(title: string, year: string, source: WorkIdentity) {
   const text = title.replace(/[\s\u00a0\ufeff\u001c-\u001f]/gu, '').toLowerCase()
   return text && year ? JSON.stringify([text, year]) : resourceWorkId(sourceIdentity(source))
@@ -72,10 +107,10 @@ function workIdentity(title: string, year: string, source: WorkIdentity) {
 
 export function workId(source: WorkIdentity) {
   const title = foldWidth(source.title).trim()
-  const primary = title.replace(/[（(【](?:又名|别名|原名|英文名|aka)\s*[:：]\s*[^)）】]+[)）】]\s*$/i, '') || title
+  const primary = title.replace(taggedAlias, '').trimEnd() || title
   const rawYear = foldWidth(source.year).trim()
-  const year = /^((?:19|20)[0-9]{2})\s*年?$/.exec(rawYear)?.[1] ?? ''
-  const tag = /[（(【]((?:19|20)[0-9]{2})[)）】]\s*$/.exec(primary)
+  const year = yearWithUnit.exec(rawYear)?.[1] ?? ''
+  const tag = taggedYear.exec(primary)
   if (tag && (!year || tag[1] === year)) {
     const main = primary.slice(0, tag.index).trimEnd()
     if (main) return workIdentity(main, tag[1], source)
@@ -139,7 +174,10 @@ export function parseLines(raw: string, from: string): Line[] {
 export function preferredLine(lines: Line[], remembered?: string) {
   return lines.find(item => item.id === remembered) ??
     lines.find(item => item.episodes.length > 0 &&
-      item.episodes.every(episode => /\.(?:m3u8|mp4)$/i.test(episode.url.split(/[?#]/, 1)[0]))) ??
+      item.episodes.every(episode => {
+        const path = episode.url.split(/[?#]/, 1)[0].toLowerCase()
+        return rules.preferredMediaSuffixes.some(suffix => path.endsWith(suffix))
+      })) ??
     lines[0]
 }
 

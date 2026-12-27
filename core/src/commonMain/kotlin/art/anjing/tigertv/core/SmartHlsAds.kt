@@ -1,5 +1,6 @@
 package art.anjing.tigertv.core
 
+import art.anjing.tigertv.shared.hlsHeuristicsJson
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
 
@@ -111,8 +112,8 @@ private fun smartAdIndices(vod: HlsVod, playlistUrl: String): Set<Int> {
         accepted.addAll(start until end)
     }
 
-    val boundaries = segments.indices.filter { segments[it].discontinuity && it > 0 } + segments.size
-    if (boundaries.size < 2) return accepted
+    val boundaries = segments.indices.filter { it == 0 || segments[it].discontinuity } + segments.size
+    if (boundaries.size < 3) return accepted
     val dir = uriPath(playlistUrl).substringBeforeLast('/', "")
     val baseDirectory = if (dir.isEmpty()) "/" else if (dir.startsWith('/')) "$dir/" else "/$dir/"
     val paths = arrayOfNulls<String>(segments.size)
@@ -122,7 +123,8 @@ private fun smartAdIndices(vod: HlsVod, playlistUrl: String): Set<Int> {
     for (strategy in params.strategies) {
         val step = if (strategy.innerDiscontinuityOffsets.isEmpty()) 1 else 2
         val candidates = buildList {
-            for (index in 0 until boundaries.size - step) {
+            val first = if (strategy.repeated) 0 else 1
+            for (index in first until boundaries.size - step) {
                 val start = boundaries[index]
                 val end = boundaries[index + step]
                 val count = end - start
@@ -136,7 +138,8 @@ private fun smartAdIndices(vod: HlsVod, playlistUrl: String): Set<Int> {
                     val (min, max) = windows[it]
                     segments[start + it].micros !in min..max
                 })) continue
-                if (!strategy.contentSide(path(start - 1)) || end < segments.size && !strategy.contentSide(path(end))) continue
+                if (start > 0 && !strategy.contentSide(path(start - 1))) continue
+                if (end < segments.size && !strategy.contentSide(path(end))) continue
                 if ((start until end).all { !segments[it].encrypted && strategy.segmentPattern.matches(path(it)) }) {
                     add(start to end)
                 }

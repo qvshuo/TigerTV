@@ -1,6 +1,7 @@
 import { sourceKey, type Detail, type Episode, type Line, type Source, type Work } from '../../common/catalog.ts'
+import { rememberEntry } from './router.ts'
 import { episodeNumber } from '../../common/episode.ts'
-import type { PlaybackOptions, Selection } from './storage.ts'
+import type { Bookmark, PlaybackOptions, Selection } from './storage.ts'
 
 export type Playback = {
   selection: Selection
@@ -8,6 +9,14 @@ export type Playback = {
   options?: PlaybackOptions
   tried?: Set<string>
   resumeAt?: number
+}
+
+export function episodeIndex(items: Episode[], bookmark: Bookmark) {
+  if (typeof bookmark.episode !== 'string' || !Number.isInteger(bookmark.index) || bookmark.index < 0) return -1
+  if (items[bookmark.index]?.name === bookmark.episode) return bookmark.index
+  if (!bookmark.episode.trim() || bookmark.unique !== true) return -1
+  const first = items.findIndex(item => item.name === bookmark.episode)
+  return first === items.findLastIndex(item => item.name === bookmark.episode) ? first : -1
 }
 
 export function identifyEpisode(work: Work, source: Source, line: Pick<Line, 'id' | 'episodes'>, index: number): Selection {
@@ -54,5 +63,36 @@ export async function findAlternative(
     if (!match) continue
     const target = identifyEpisode(work, loaded.source, match.line, match.index)
     return { loaded, target, episodes: match.line.episodes, tried }
+  }
+}
+
+export function playbackHistory(changed: () => void) {
+  const entries = new Map<string, Playback>()
+
+  function start(id: string, attempt: Playback) {
+    rememberEntry(entries, id, attempt)
+    changed()
+  }
+
+  function select(id: string, index: number, options?: PlaybackOptions) {
+    const current = entries.get(id)
+    if (!current?.episodes[index]) return
+    const { selection, episodes } = current
+    const target = identifyEpisode(selection.work, selection.source, { id: selection.line, episodes }, index)
+    start(id, { episodes, options, selection: target })
+  }
+
+  return {
+    start, select,
+    get: (id: string) => entries.get(id),
+    leave(id: string) {
+      const current = entries.get(id)
+      if (current) entries.set(id, { selection: current.selection, episodes: current.episodes })
+    },
+    restart(id: string, current: Playback, position: number, options: PlaybackOptions) {
+      if (entries.get(id) !== current) return
+      const { selection, episodes } = current
+      start(id, { selection, episodes, options, resumeAt: position })
+    },
   }
 }

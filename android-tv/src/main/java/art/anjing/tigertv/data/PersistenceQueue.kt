@@ -18,15 +18,27 @@ internal class PersistenceQueue(
         }
     )
 ) {
+    private class Write(val key: Any?, var run: suspend () -> Unit)
+    private var tail: Write? = null
     private var pending: Job? = null
 
     @Synchronized
-    fun enqueue(write: suspend () -> Unit) {
+    fun enqueue(coalesce: Any? = null, write: suspend () -> Unit) {
+        val queued = tail
+        if (queued != null && coalesce != null && queued.key === coalesce) {
+            queued.run = write
+            return
+        }
+        val next = Write(coalesce, write)
+        tail = next
         val previous = pending
         pending = scope.launch {
             previous?.join()
+            synchronized(this@PersistenceQueue) {
+                if (tail === next) tail = null
+            }
             try {
-                write()
+                next.run()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

@@ -98,9 +98,16 @@ internal data class SearchPage(
     @SerialName("pagecount") val totalPages: JsonElement = JsonPrimitive(1),
     val list: List<SearchItem>? = emptyList()
 ) {
-    fun results(site: SourceSite): List<SearchResult> {
+    fun results(site: SourceSite, invalid: (Exception) -> Unit = { throw it }): List<SearchResult> {
         check(apiInt(code, "code") == 1) { "请求失败: code=$code, msg=${msg.scalarText()}" }
-        return list.orEmpty().map { it.result(site) }
+        return list.orEmpty().mapNotNull { item ->
+            try {
+                item.result(site)
+            } catch (error: IllegalStateException) {
+                invalid(error)
+                null
+            }
+        }
     }
     fun pageCount(): Int = apiInt(totalPages, "pagecount").coerceAtLeast(1)
 }

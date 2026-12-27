@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto'
 import { readdirSync, readFileSync } from 'node:fs'
 import { defineConfig, type Plugin } from 'vite'
-import { svelte, vitePreprocess } from '@sveltejs/vite-plugin-svelte'
 
 function developmentMetadata(): Plugin {
   return {
@@ -138,5 +137,5 @@ export default defineConfig({
   base: './',
   // The full HLS engine is loaded on demand and currently builds to 578 kB.
   build: { chunkSizeWarningLimit: 600 },
-  plugins: [svelte({ configFile: false, preprocess: vitePreprocess() }), trimVideoJsLocales(), appShell(), developmentMetadata()],
+  plugins: [trimVideoJsLocales(), appShell(), developmentMetadata()],
 })

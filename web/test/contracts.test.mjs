@@ -2,13 +2,13 @@ import { spyOn, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import Hls from 'hls.js'
-import { parseJson } from '../common/http.ts'
+import { HttpStatusError, parseJson } from '../common/http.ts'
 import { parseConfig, webUrl } from '../player/src/api.ts'
 import { integer, parseLines, workId } from '../common/catalog.ts'
 import { filterPlaylist, effectiveTime, originalTime, hlsVideoVariants } from '../common/hls.ts'
 import { createSourceHealth } from '../player/src/source-health.ts'
 import { isValidTsPacket, shouldRemoveInsertedWindow } from '../shelf/server/media.ts'
-import { normalizeMediaDir } from '../shelf/server/library.ts'
+import { normalizeMediaDir } from '../shelf/server/storage.ts'
 import { playlistLoader, rateAwareAbr } from '../player/src/hls-loader.ts'
 import { fragmentLoader } from '../player/src/hls-prefetch.ts'
 import { autoMatch, shouldUpgrade } from '../player/src/danmaku/selection.ts'
@@ -373,6 +373,23 @@ test('automatic danmaku uses a same-date fallback while the preferred track is p
   assert.deepEqual(received, [fallback])
 })
 
+test('a restricted candidate does not discard a parallel episode match', async () => {
+  const track = { duration: 60, comments: [{ mode: 1, time: 1, text: '正常', color: 0xffffff }] }
+  const client = {
+    cachedSearch: () => [{ id: 1, title: '作品', source: 'iqiyi' }, { id: 2, title: '作品', source: 'youku' }],
+    cachedEpisodes: () => undefined,
+    cachedTrack: async () => undefined,
+    episodes: async id => {
+      if (id === 1) throw new HttpStatusError(403)
+      return [{ id, title: '第1集', number: '1' }]
+    },
+    track: async () => track,
+  }
+  const received = []
+  await autoMatch(client, '作品', '', '第1集', {}, value => received.push(value), AbortSignal.timeout(1000))
+  assert.deepEqual(received, [track])
+})
+
 test('duplicate episode labels, separate positions and hashed danmaku server keys', () => {
   const store = new Map()
   const savedLocalStorage = globalThis.localStorage
@@ -452,16 +469,16 @@ test('lane collision checks entry and catch-up, and a seek redraws the active wi
 test('source health cools down repeated failures and recovers on success', () => {
   let now = 1000
   const health = createSourceHealth(() => now)
-  health.recordFailure('bad')
-  assert.equal(health.isCoolingDown('bad'), false)
-  health.recordFailure('bad')
-  assert.equal(health.isCoolingDown('bad'), true)
-  assert.deepEqual(health.orderCandidates(['bad', 'good'], id => id), ['good', 'bad'])
-  health.recordSuccess('bad', 250)
-  assert.equal(health.isCoolingDown('bad'), false)
-  assert.deepEqual(health.orderCandidates(['bad', 'good'], id => id), ['bad', 'good'])
+  const ordered = () => health.orderCandidates(['a', 'b', 'good'], id => id)
+  health.recordFailure('a')
+  health.recordFailure('b')
+  assert.deepEqual(ordered(), ['good', 'a', 'b'])
+  health.recordFailure('a')
+  assert.deepEqual(ordered(), ['good', 'b', 'a'])
+  health.recordSuccess('a')
+  assert.deepEqual(ordered(), ['a', 'good', 'b'])
   now += 1_000_000
-  assert.equal(health.isCoolingDown('bad'), false)
+  assert.deepEqual(ordered(), ['a', 'b', 'good'])
 })
 
 test('shelf validates TS sync bytes, stream-signature ad windows, and mediaDir paths', () => {

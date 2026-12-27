@@ -1,9 +1,9 @@
-import { object } from '../../../common/http.ts'
+import { HttpStatusError, object, parseJson, readText } from '../../../common/http.ts'
 import { dedupeRequest } from '../../../common/in-flight.ts'
 import selectionRules from '../../../../shared/danmaku-selection.json' with { type: 'json' }
-import { getJson } from '../api.ts'
+import { getResponse } from '../api.ts'
 import { scalar } from '../../../common/catalog.ts'
-import { cachedEpisodes, cachedSearch, cachedTrack, putEpisodes, putSearch, putTrackMemory, readStoredTrack, writeStoredTrack } from './cache.ts'
+import { cachedEpisodes, cachedSearch, cachedTrack, putEpisodes, putSearch, cacheTrack, readStoredTrack } from './cache.ts'
 import { season } from './matching.ts'
 import {
   classifyDanmakuError,
@@ -18,6 +18,16 @@ export type Title = { id: number; title: string; source: string }
 export type DanmakuEpisode = { id: number; title: string; number: string; season?: number; seasonId?: string }
 export type Comment = { time: number; mode: number; color: number; text: string }
 export type Track = { duration: number; comments: Comment[] }
+
+const counts = new WeakMap<Track, number>()
+export function scrollingCount(track: Track) {
+  let count = counts.get(track)
+  if (count === undefined) {
+    count = track.comments.reduce((n, item) => n + Number(item.mode === 1), 0)
+    counts.set(track, count)
+  }
+  return count
+}
 
 function rows(input: unknown) { return Array.isArray(input) ? input.map(object) : [] }
 function id(value: unknown) { const result = Number(scalar(value)); return Number.isSafeInteger(result) && result > 0 ? result : 0 }
@@ -42,41 +52,48 @@ function waitAbortable(ms: number, signal: AbortSignal): Promise<void> {
   })
 }
 
-async function withRetry<T>(route: string, signal: AbortSignal, fn: () => Promise<T>): Promise<T> {
-  const maxRetries = Math.max(0, selectionRules.retryAttempts)
-  let attempt = 0
-  for (;;) {
-    try {
-      return await fn()
-    } catch (error) {
-      if (signal.aborted) throw error
-      const kind = classifyDanmakuError(error, signal)
-      console.warn('[danmaku]', `${route}#${attempt + 1}`, kind)
-      if (attempt >= maxRetries || !isTransientDanmakuError(error, signal)) throw error
-      attempt++
-      await waitAbortable(selectionRules.retryDelayMs, signal)
-    }
-  }
-}
-
-const searchGenerations = new Map<string, number>()
-function nextSearchGeneration(url: string) {
-  const next = (searchGenerations.get(url) ?? 0) + 1
-  searchGenerations.delete(url)
-  searchGenerations.set(url, next)
-  if (searchGenerations.size > selectionRules.directoryCacheEntries * 4) {
-    searchGenerations.delete(searchGenerations.keys().next().value!)
-  }
-  return next
-}
-
 export class DanmakuClient {
   private base: string
   private signal: AbortSignal
+  private retriedLimit = false
+  private retryAt = 0
 
   constructor(base: string, signal: AbortSignal, private onPhase?: (phase: DanmakuPhase) => void, private priority?: RequestPriority) {
     this.base = base.trim().replace(/\/+$/, '')
     this.signal = signal
+  }
+  private async withRetry<T>(route: string, signal: AbortSignal, fn: () => Promise<T>): Promise<T> {
+    for (let attempt = 0; ; attempt++) {
+      while (this.retryAt > Date.now()) {
+        const remaining = this.retryAt - Date.now()
+        if (remaining > selectionRules.searchTimeoutMs) throw new HttpStatusError(429)
+        await waitAbortable(remaining, signal)
+      }
+      try {
+        return await fn()
+      } catch (error) {
+        signal.throwIfAborted()
+        console.warn('[danmaku]', `${route}#${attempt + 1}`, classifyDanmakuError(error, signal))
+        if (error instanceof HttpStatusError && error.status === 429) {
+          const delay = error.retryAfterMs ?? 3000
+          this.retryAt = Math.max(this.retryAt, Date.now() + delay)
+          if (attempt >= selectionRules.retryAttempts || this.priority === 'low' || this.retriedLimit) throw error
+          this.retriedLimit = true
+        } else {
+          if (attempt >= selectionRules.retryAttempts || !isTransientDanmakuError(error, signal)) throw error
+          await waitAbortable(selectionRules.retryDelayMs, signal)
+        }
+      }
+    }
+  }
+
+  private async request(url: string, signal: AbortSignal, timeout: number, parse: (text: string) => unknown = parseJson, headers?: HeadersInit) {
+    const response = await getResponse(url, signal, timeout, this.priority, headers)
+    const age = Number(response.headers.get('Age'))
+    const savedAt = Date.now() - (Number.isSafeInteger(age) && age > 0 ? age * 1000 : 0)
+    const raw = object(parse(await readText(response)))
+    signal.throwIfAborted()
+    return { raw, savedAt }
   }
   private searchUrl(keyword: string) {
     return `${this.base}/api/v2/search/anime?${new URLSearchParams({ keyword })}`
@@ -95,30 +112,24 @@ export class DanmakuClient {
   }
   async cachedTrack(episodeId: number): Promise<Track | undefined> {
     const url = this.trackUrl(episodeId)
-    return cachedTrack(url) ?? await readStoredTrack(url)
+    return cachedTrack(url) ?? readStoredTrack(url, this.signal)
   }
   async search(keyword: string, fresh = false) {
     this.onPhase?.('search')
     this.signal.throwIfAborted()
     const url = this.searchUrl(keyword)
-    const fetchSearch = async (shared: AbortSignal, generation: number, noCache = false) => {
+    const cached = fresh ? undefined : cachedSearch(url)
+    if (cached) return cached
+    return dedupeRequest('search:' + url, this.signal, async (shared, isCurrent) => {
       const sameOrigin = typeof location !== 'undefined' && new URL(url, location.href).origin === location.origin
-      const headers = noCache && sameOrigin ? { 'Cache-Control': 'no-cache' } : undefined
-      const raw = object(await withRetry('search', shared, () =>
-        getJson(url, shared, selectionRules.searchTimeoutMs, undefined, this.priority, headers)))
+      const headers = fresh && sameOrigin ? { 'Cache-Control': 'no-cache' } : undefined
+      const { raw, savedAt } = await this.withRetry('search', shared, () =>
+        this.request(url, shared, selectionRules.searchTimeoutMs, parseJson, headers))
       if (raw.success !== true) throw new DanmakuServiceError('弹幕搜索失败')
       const items = rows(raw.animes).map(item => ({ id: id(item.animeId), title: scalar(item.animeTitle), source: scalar(item.source) })).filter(item => item.id)
-      if ((searchGenerations.get(url) ?? 0) === generation) putSearch(url, items)
+      if (isCurrent()) putSearch(url, items, savedAt)
       return items
-    }
-    if (fresh) {
-      const generation = nextSearchGeneration(url)
-      return fetchSearch(this.signal, generation, true)
-    }
-    const cached = cachedSearch(url)
-    if (cached) return cached
-    const generation = searchGenerations.get(url) ?? 0
-    return dedupeRequest('search:' + url, this.signal, shared => fetchSearch(shared, generation))
+    }, fresh)
   }
   async episodes(titleId: number) {
     this.onPhase?.('episodes')
@@ -127,8 +138,8 @@ export class DanmakuClient {
     const cached = cachedEpisodes(url)
     if (cached) return cached
     return dedupeRequest('episodes:' + url, this.signal, async shared => {
-      const raw = object(await withRetry(`bangumi/${titleId}`, shared, () =>
-        getJson(url, shared, selectionRules.episodesTimeoutMs, undefined, this.priority)))
+      const { raw, savedAt } = await this.withRetry(`bangumi/${titleId}`, shared, () =>
+        this.request(url, shared, selectionRules.episodesTimeoutMs))
       if (raw.success !== true) throw new DanmakuServiceError('弹幕选集加载失败')
       const bangumi = object(raw.bangumi)
       const seasons = rows(bangumi.seasons)
@@ -144,7 +155,7 @@ export class DanmakuClient {
           season: seasonId ? seasonById.get(seasonId) : undefined,
         }
       }).filter(item => item.id)
-      putEpisodes(url, items)
+      putEpisodes(url, items, savedAt)
       return items
     })
   }
@@ -157,12 +168,12 @@ export class DanmakuClient {
     const flightKey = (manual ? 'track-manual:' : 'track:') + url
     return dedupeRequest(flightKey, this.signal, async shared => {
       if (!diskChecked) {
-        const stored = await readStoredTrack(url)
+        const stored = await readStoredTrack(url, shared)
         if (stored) return stored
       }
       shared.throwIfAborted()
-      const raw = object(await withRetry(`comment/${episodeId}`, shared, () =>
-        getJson(url, shared, timeout, JSON.parse, this.priority)))
+      const { raw, savedAt } = await this.withRetry(`comment/${episodeId}`, shared, () =>
+        this.request(url, shared, timeout, JSON.parse))
       shared.throwIfAborted()
       const comments: Comment[] = []
       let sorted = true
@@ -191,10 +202,8 @@ export class DanmakuClient {
       if (!sorted) comments.sort((a, b) => a.time - b.time)
       const duration = Number(raw.videoDuration)
       const track = { comments, duration: Number.isFinite(duration) && duration > 0 && duration <= 604800 ? duration : 0 }
-      if (comments.length) {
-        putTrackMemory(url, track)
-        void writeStoredTrack(url, track)
-      }
+      counts.set(track, comments.length)
+      void cacheTrack(url, track, savedAt)
       return track
     })
   }

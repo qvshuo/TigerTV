@@ -63,7 +63,7 @@ class WorkSelectionTest {
 
     private fun aggregateWorks(results: List<SearchResult>): List<VideoWork> =
         results.groupBy(::workId).map { (id, group) ->
-            VideoWork(id, group.first().vodName, group, group.first().coverKey)
+            VideoWork(id, group.first().vodName, group, group.first().resourceId.key)
         }
 
     private fun newCore(clockMillis: () -> Long = System::currentTimeMillis): CoreService = CoreService(
@@ -135,41 +135,41 @@ class WorkSelectionTest {
             if (host == "a.test") respond(detailPayload(id, playFrom = "页面${emptySep}直连", playUrl = "${page.name}\$${page.url}${emptySep}${backup.name}\$${backup.url}"))
             else respond(detailPayload(id))
         }
-        viewModel.selectResult(a)
+        viewModel.detail.selectResult(a)
         advanceUntilIdle()
-        assertEquals(listOf(backup), viewModel.episodes)
-        viewModel.openRecentPlayback(RecentPlayback("played", a, PlaybackBookmark("0", page.name, 0), emptyMap(), 0, 1))
+        assertEquals(listOf(backup), viewModel.detail.episodes)
+        viewModel.detail.openRecentPlayback(RecentPlayback("played", a, PlaybackBookmark("0", page.name, 0), emptyMap(), 0, 1))
         advanceUntilIdle()
-        assertEquals(listOf(page), viewModel.episodes)
-        assertEquals(0, viewModel.takeExactRecentEpisode())
+        assertEquals(listOf(page), viewModel.detail.episodes)
+        assertEquals(0, viewModel.detail.takeExactRecentEpisode())
     }
 
     @Test fun recentCardResumesOnlyItsExactResourceLineAndEpisode() = runTest(dispatcher) {
         val recent = RecentPlayback("played", b, PlaybackBookmark("0", second.name, 1), mapOf("0" to mapOf(episodePositionKey(second.name, 1) to 84_000L)), 12, 1)
-        viewModel.openRecentPlayback(recent)
+        viewModel.detail.openRecentPlayback(recent)
         advanceUntilIdle()
-        assertEquals(b, viewModel.selectedResult)
+        assertEquals(b, viewModel.detail.selectedResult)
         assertEquals(emptyList<VideoWork>(), viewModel.works)
-        assertEquals(1, viewModel.takeExactRecentEpisode())
-        viewModel.selectEpisode(1)
-        assertEquals(84_000L, viewModel.playbackSession?.positionMillis)
-        assertNull(viewModel.takeExactRecentEpisode())
+        assertEquals(1, viewModel.detail.takeExactRecentEpisode())
+        viewModel.detail.selectEpisode(1)
+        assertEquals(84_000L, viewModel.detail.playback.current?.positionMillis)
+        assertNull(viewModel.detail.takeExactRecentEpisode())
 
-        viewModel.leaveDetail()
-        viewModel.openRecentPlayback(recent.copy(bookmark = PlaybackBookmark("removed", second.name, 1)))
+        viewModel.detail.leaveDetail()
+        viewModel.detail.openRecentPlayback(recent.copy(bookmark = PlaybackBookmark("removed", second.name, 1)))
         advanceUntilIdle()
-        assertNull(viewModel.takeExactRecentEpisode())
-        assertNull(viewModel.playbackSession?.url)
-        assertEquals(listOf(first, second), viewModel.episodes)
+        assertNull(viewModel.detail.takeExactRecentEpisode())
+        assertNull(viewModel.detail.playback.current?.url)
+        assertEquals(listOf(first, second), viewModel.detail.episodes)
 
-        viewModel.leaveDetail()
+        viewModel.detail.leaveDetail()
         onDetail = { _, id ->
             respond(detailPayload(id, playFrom = "主线", playUrl = "${second.name}\$${second.url}#${second.name}\$${second.url}"))
         }
-        viewModel.openRecentPlayback(recent)
+        viewModel.detail.openRecentPlayback(recent)
         advanceUntilIdle()
-        assertEquals(1, viewModel.takeExactRecentEpisode())
-        assertNull(viewModel.playbackSession?.url)
+        assertEquals(1, viewModel.detail.takeExactRecentEpisode())
+        assertNull(viewModel.detail.playback.current?.url)
     }
 
 
@@ -177,19 +177,26 @@ class WorkSelectionTest {
         onDetail = { _, id ->
             respond(detailPayload(id, playUrl = "${first.name}\$${first.url}#${second.name}\$${second.url}${emptySep}${second.name}\$${backup.url}"))
         }
-        viewModel.openWork(aggregateWorks(listOf(a)).single())
+        viewModel.detail.openWork(aggregateWorks(listOf(a)).single())
         advanceUntilIdle()
-        viewModel.selectEpisode(1)
-        val primary = requireNotNull(viewModel.playbackSession)
+        viewModel.detail.selectEpisode(1)
+        val primary = requireNotNull(viewModel.detail.playback.current)
         assertEquals(second.url, primary.url)
-        viewModel.playbackDidFail(primary)
+        viewModel.detail.playback.failed(primary)
         advanceUntilIdle()
-        val alternate = requireNotNull(viewModel.playbackSession)
+        val alternate = requireNotNull(viewModel.detail.playback.current)
         assertEquals(backup.url, alternate.url)
         assertEquals(second.name, alternate.episode)
-        viewModel.playbackDidFail(alternate)
+        viewModel.detail.playback.failed(alternate)
         advanceUntilIdle()
-        assertNotNull(viewModel.playbackErrorMessage)
+        assertNotNull(viewModel.detail.playback.errorMessage)
+        viewModel.detail.playback.retry(alternate)
+        val retry = requireNotNull(viewModel.detail.playback.current)
+        viewModel.detail.playback.failed(alternate)
+        assertSame(retry, viewModel.detail.playback.current)
+        viewModel.detail.playback.failed(retry)
+        advanceUntilIdle()
+        assertEquals(second.url, viewModel.detail.playback.current?.url)
     }
 
     @Test fun leavingDetailCancelsFetchAndAllowsReopeningTheSameSource() = runTest(dispatcher) {
@@ -203,17 +210,17 @@ class WorkSelectionTest {
             }
             respond(detailPayload(id))
         }
-        viewModel.selectResult(a)
+        viewModel.detail.selectResult(a)
         runCurrent()
-        viewModel.leaveDetail()
+        viewModel.detail.leaveDetail()
         runCurrent()
         assertTrue(cancelled)
-        assertFalse(viewModel.isFetching)
-        assertNull(viewModel.fetchResponse)
+        assertFalse(viewModel.detail.isFetching)
+        assertNull(viewModel.detail.fetchResponse)
         shouldBlock = false
-        viewModel.selectResult(a)
+        viewModel.detail.selectResult(a)
         advanceUntilIdle()
-        assertEquals(first, viewModel.fetchResponse?.playSources?.first()?.episodes?.first())
+        assertEquals(first, viewModel.detail.fetchResponse?.playSources?.first()?.episodes?.first())
     }
 
     @Test fun switchingSitesDiscardsLateDetailAndUsesEachSitesId() = runTest(dispatcher) {
@@ -222,15 +229,15 @@ class WorkSelectionTest {
             if (host == "a.test") delayed.await()
             respond(detailPayload(id))
         }
-        viewModel.selectResult(a)
+        viewModel.detail.selectResult(a)
         runCurrent()
-        viewModel.selectResult(b)
+        viewModel.detail.selectResult(b)
         advanceUntilIdle()
         delayed.complete(Unit)
         advanceUntilIdle()
-        assertEquals("🎬B", viewModel.fetchResponse?.site)
-        assertEquals(99, viewModel.fetchResponse?.vodId)
-        assertFalse(viewModel.isFetching)
+        assertEquals("🎬B", viewModel.detail.fetchResponse?.site)
+        assertEquals(99, viewModel.detail.fetchResponse?.vodId)
+        assertFalse(viewModel.detail.isFetching)
         assertEquals(1, detailCalls["b.test:99"]?.get())
     }
 
@@ -238,16 +245,16 @@ class WorkSelectionTest {
         viewModel.onKeywordChange("逐玉")
         viewModel.search()
         advanceUntilIdle()
-        viewModel.selectResult(a)
+        viewModel.detail.selectResult(a)
         advanceUntilIdle()
-        assertEquals(listOf(a, b), viewModel.availableSources)
-        viewModel.selectEpisode(0)
+        assertEquals(listOf(a, b), viewModel.detail.availableSources)
+        viewModel.detail.selectEpisode(0)
         runCurrent()
-        viewModel.selectResult(b)
+        viewModel.detail.selectResult(b)
         advanceUntilIdle()
-        assertNull(viewModel.playbackSession?.url)
-        assertEquals(0, viewModel.selectedPlaybackSourceIndex)
-        assertEquals(-1, viewModel.selectedEpisodeIndex)
-        assertEquals(listOf(a, b), viewModel.availableSources)
+        assertNull(viewModel.detail.playback.current?.url)
+        assertEquals(0, viewModel.detail.selectedPlaybackSourceIndex)
+        assertEquals(-1, viewModel.detail.playback.selectedEpisodeIndex)
+        assertEquals(listOf(a, b), viewModel.detail.availableSources)
     }
 }

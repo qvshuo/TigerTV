@@ -69,15 +69,16 @@ class PlayerRemoteTest {
         val lineEpisodes = episodes + separator + episodes
         val response = """{"code":1,"list":[{"vod_id":1,"vod_name":"遥控器测试","vod_year":"2026","vod_play_from":"$lineNames","vod_play_url":"$lineEpisodes"}]}"""
         val core = CoreService("cache", "source", storage, configureClient(HttpClient(MockEngine { request ->
-            if (request.url.encodedPath.startsWith("/api/v2/")) {
+            val path = request.url.encodedPath
+            if (path.contains("/api/v2/")) {
                 if (BuildConfig.DEFAULT_DANMAKU_SERVER.isEmpty()) {
                     assertEquals("Only the saved API address may be used", "fixture.test", request.url.host)
                 }
             }
             if (request.url.host == "m.douban.com") respond("""{"subject_collection_items":[]}""")
-            else if (request.url.encodedPath == "/api/v2/search/anime") respond("""{"success":true,"animes":[{"animeId":101,"animeTitle":"遥控器测试(2026)【国产剧】","source":"test"},{"animeId":102,"animeTitle":"遥控器测试(2026)【国产剧】","source":"other"}]}""")
-            else if (request.url.encodedPath.startsWith("/api/v2/bangumi/")) respond("""{"success":true,"bangumi":{"episodes":[{"episodeId":11,"episodeNumber":"1","episodeTitle":"第1集：再见朋友！出发前…"},{"episodeId":12,"episodeNumber":"2"},{"episodeId":13,"episodeTitle":"抢鲜版：真心话抢先看"},{"episodeId":14,"episodeTitle":"加更版：张萌落泪马天宇拥抱"}]}}""")
-            else if (request.url.encodedPath.startsWith("/api/v2/comment/")) respond("""{"comments":[{"p":"300,1,16777215","m":"布局测试弹幕"}]}""")
+            else if (path.endsWith("/api/v2/search/anime")) respond("""{"success":true,"animes":[{"animeId":101,"animeTitle":"遥控器测试(2026)【国产剧】","source":"test"},{"animeId":102,"animeTitle":"遥控器测试(2026)【国产剧】","source":"other"}]}""")
+            else if (path.contains("/api/v2/bangumi/")) respond("""{"success":true,"bangumi":{"episodes":[{"episodeId":11,"episodeNumber":"1","episodeTitle":"第1集：再见朋友！出发前…"},{"episodeId":12,"episodeNumber":"2"},{"episodeId":13,"episodeTitle":"抢鲜版：真心话抢先看"},{"episodeId":14,"episodeTitle":"加更版：张萌落泪马天宇拥抱"}]}}""")
+            else if (path.contains("/api/v2/comment/")) respond("""{"comments":[{"p":"300,1,16777215","m":"布局测试弹幕"}]}""")
             else {
                 assertEquals("Ordinary playback must not probe through core", "fixture.test", request.url.host)
                 respond(response)
@@ -90,10 +91,10 @@ class PlayerRemoteTest {
             model.search()
         }
         compose.waitUntil(10_000) { model.works.isNotEmpty() && !model.isSearching }
-        compose.runOnIdle { model.selectResult(model.works.single().sources.first { it.site == "🎬测试" }) }
-        compose.waitUntil(10_000) { model.fetchResponse != null && !model.isFetching }
-        compose.runOnIdle { model.selectEpisode(0) }
-        compose.waitUntil(10_000) { model.playbackSession?.url != null }
+        compose.runOnIdle { model.detail.selectResult(model.works.single().sources.first { it.site == "🎬测试" }) }
+        compose.waitUntil(10_000) { model.detail.fetchResponse != null && !model.detail.isFetching }
+        compose.runOnIdle { model.detail.selectEpisode(0) }
+        compose.waitUntil(10_000) { model.detail.playback.current?.url != null }
         compose.setContent {
             TigerTVTheme {
                 Surface(Modifier.fillMaxSize()) {
@@ -107,7 +108,7 @@ class PlayerRemoteTest {
         compose.waitUntil(15_000) { model.viewingHistory?.work(model.works.single().id)?.resources?.isNotEmpty() == true }
         compose.waitForIdle()
         compose.runOnIdle {
-            assertEquals(model.playbackSession?.url, findPlayerView(rootView)?.player?.currentMediaItem?.localConfiguration?.uri.toString())
+            assertEquals(model.detail.playback.current?.url, findPlayerView(rootView)?.player?.currentMediaItem?.localConfiguration?.uri.toString())
         }
     }
 
@@ -132,13 +133,13 @@ class PlayerRemoteTest {
             player.setPlaybackSpeed(1.25f)
             player.seekTo(player.duration - 300)
         }
-        compose.waitUntil(10_000) { model.selectedEpisodeIndex == 1 }
+        compose.waitUntil(10_000) { model.detail.playback.selectedEpisodeIndex == 1 }
         compose.waitUntil(10_000) { model.viewingHistory?.work(model.works.single().id)?.resources?.values?.singleOrNull()?.episode == "第二集" }
         compose.runOnIdle {
             val player = findPlayerView(rootView)!!.player!!
             assertEquals(1.5f, player.playbackParameters.speed)
             prefs.edit().putBoolean("autoNext", false).putBoolean("rememberSpeed", false).apply()
-            model.selectEpisode(0)
+            model.detail.selectEpisode(0)
         }
         compose.waitUntil(10_000) { model.viewingHistory?.work(model.works.single().id)?.resources?.values?.singleOrNull()?.episode == "第一集" }
         compose.runOnIdle {
@@ -154,7 +155,7 @@ class PlayerRemoteTest {
             ended
         }
         compose.runOnIdle {
-            assertEquals(0, model.selectedEpisodeIndex)
+            assertEquals(0, model.detail.playback.selectedEpisodeIndex)
             val recent = model.recentPlayback.single()
             assertEquals(0L, recent.positionMillis)
             assertEquals(100, recent.progressPercent)
@@ -164,17 +165,17 @@ class PlayerRemoteTest {
     private fun firstEpisodePosition(): Long {
         val work = model.works.single()
         val source = work.sources.first { it.site == "🎬测试" }
-        return model.viewingHistory?.work(work.id)?.positions?.get(source.coverKey)?.get("0")?.get(episodePositionKey("第一集", 0)) ?: 0
+        return model.viewingHistory?.work(work.id)?.positions?.get(source.resourceId.key)?.get("0")?.get(episodePositionKey("第一集", 0, unique = true)) ?: 0
     }
 
     @Test fun playbackFailureShowsErrorAndRemoteBackExits() {
-        val first = compose.runOnIdle { requireNotNull(model.playbackSession) }
-        compose.runOnIdle { model.playbackDidFail(first) }
-        compose.waitUntil(5_000) { model.playbackSession?.line != first.line }
+        val first = compose.runOnIdle { requireNotNull(model.detail.playback.current) }
+        compose.runOnIdle { model.detail.playback.failed(first) }
+        compose.waitUntil(5_000) { model.detail.playback.current?.line != first.line }
         compose.runOnIdle {
-            val fallback = requireNotNull(model.playbackSession)
+            val fallback = requireNotNull(model.detail.playback.current)
             assertEquals(first.episode, fallback.episode)
-            model.playbackDidFail(fallback)
+            model.detail.playback.failed(fallback)
         }
         compose.waitUntil(5_000) {
             compose.onAllNodes(hasText("无法播放")).fetchSemanticsNodes().isNotEmpty()

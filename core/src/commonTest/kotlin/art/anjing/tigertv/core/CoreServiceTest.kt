@@ -93,14 +93,14 @@ class CoreServiceTest {
             assertEquals(listOf("丙", "乙"), first.history.searchHistory())
             listOf(async(Dispatchers.Default) { first.history.recordPlayback("work", "A", "0", "一", sourceA, 0) },
                 async(Dispatchers.Default) { second.history.recordPlayback("work", "B", "2", "二", sourceB, 1) }).awaitAll()
-            listOf(async(Dispatchers.Default) { first.history.recordPlaybackPosition("work", "A", "0", "一", 1234, sourceKey = sourceA.coverKey, index = 0) },
-                async(Dispatchers.Default) { second.history.recordPlaybackPosition("work", "B", "2", "二", 5678, sourceKey = sourceB.coverKey, index = 1) }).awaitAll()
+            listOf(async(Dispatchers.Default) { first.history.recordPlaybackPosition("work", "A", "0", "一", 1234, sourceKey = sourceA.resourceId.key, index = 0) },
+                async(Dispatchers.Default) { second.history.recordPlaybackPosition("work", "B", "2", "二", 5678, sourceKey = sourceB.resourceId.key, index = 1) }).awaitAll()
             val work = wireJson.parseToJsonElement(store.files.getValue("data/last-played-sources.json"))
                 .jsonObject.getValue("byWork").jsonObject.getValue("work").jsonObject
-            assertEquals(setOf(sourceA.coverKey, sourceB.coverKey), work.getValue("resources").jsonObject.keys)
+            assertEquals(setOf(sourceA.resourceId.key, sourceB.resourceId.key), work.getValue("resources").jsonObject.keys)
             val positions = work.getValue("positions").jsonObject
-            assertEquals(1234L, positions.getValue(sourceA.coverKey).jsonObject.getValue("0").jsonObject.getValue("1:一:0").jsonPrimitive.long)
-            assertEquals(5678L, positions.getValue(sourceB.coverKey).jsonObject.getValue("2").jsonObject.getValue("1:二:1").jsonPrimitive.long)
+            assertEquals(1234L, positions.getValue(sourceA.resourceId.key).jsonObject.getValue("0").jsonObject.getValue("1:一:0").jsonPrimitive.long)
+            assertEquals(5678L, positions.getValue(sourceB.resourceId.key).jsonObject.getValue("2").jsonObject.getValue("1:二:1").jsonPrimitive.long)
             second.history.clearSearchHistory()
             assertTrue(first.history.searchHistory().isEmpty())
         } finally { first.close(); second.close() }
@@ -114,13 +114,13 @@ class CoreServiceTest {
         try {
             assertTrue(core.history.snapshot().recent().isEmpty())
             core.history.recordPlayback("one", "A", "0", "首集", source, 0, source, "https://a.test/display-poster")
-            core.history.recordPlaybackPosition("one", "A", "0", "首集", 800, 20, source.coverKey, 0)
+            core.history.recordPlaybackPosition("one", "A", "0", "首集", 800, 20, source.resourceId.key, 0)
             core.history.recordPlayback("two", "A", "0", "首集", source.copy(vodId = 43), 0)
-            core.history.recordPlaybackPosition("one", "A", "0", "首集", 900, 25, source.coverKey, 0)
+            core.history.recordPlaybackPosition("one", "A", "0", "首集", 900, 25, source.resourceId.key, 0)
             assertEquals(listOf("two", "one"), core.history.snapshot().recent().map { it.workId })
             val otherSource = source.copy(site = "B", vodId = 7)
             core.history.recordPlayback("one", "B", "2", "第二集", otherSource, 1)
-            core.history.recordPlaybackPosition("one", "A", "0", "首集", 1_000, 30, source.coverKey, 0)
+            core.history.recordPlaybackPosition("one", "A", "0", "首集", 1_000, 30, source.resourceId.key, 0)
             val resumed = core.history.snapshot().recent().first()
             assertEquals(otherSource, resumed.source)
             assertEquals(source, resumed.cardSource)
@@ -128,8 +128,8 @@ class CoreServiceTest {
             assertEquals(0L, resumed.positionMillis)
             assertNull(resumed.progressPercent)
             assertEquals(listOf("one", "two"), core.history.snapshot().recent().map { it.workId })
-            core.history.recordPlaybackPosition("one", "B", "2", "第二集", 23_000, 40, otherSource.coverKey, 1)
-            core.history.recordPlaybackPosition("one", "B", "2", "第二集", 0, 100, otherSource.coverKey, 1)
+            core.history.recordPlaybackPosition("one", "B", "2", "第二集", 23_000, 40, otherSource.resourceId.key, 1)
+            core.history.recordPlaybackPosition("one", "B", "2", "第二集", 0, 100, otherSource.resourceId.key, 1)
             val completed = core.history.snapshot().recent().first()
             assertEquals(0L, completed.positionMillis)
             assertEquals(100, completed.progressPercent)
@@ -340,6 +340,31 @@ class CoreServiceTest {
             assertEquals(1, core.config.load().apiSite.size)
             assertEquals(2, requests)
             assertTrue(store.files.getValue("cache/source-config-cache.json").contains("disabled"))
+        } finally { core.close() }
+    }
+
+    @Test fun coverAndDetailShareOnlyAnActiveRequest() = runTest {
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        var requests = 0
+        val store = MemoryStorage().apply { files["source"] = config }
+        val core = CoreService("cache", "source", store, configureClient(HttpClient(testEngine {
+            requests++
+            started.complete(Unit)
+            release.await()
+            respond("""{"code":1,"list":[{"vod_id":1,"vod_pic":"https://pic.test/a.jpg"}]}""")
+        })))
+        try {
+            val source = SearchResult("🎬一", 1, "")
+            val cover = async { core.covers.resolve(source) }
+            started.await()
+            val detail = async(start = CoroutineStart.UNDISPATCHED) { core.catalog.fetch(source) }
+            cover.cancelAndJoin()
+            release.complete(Unit)
+            assertEquals("https://pic.test/a.jpg", detail.await().vodPic)
+            assertEquals(1, requests)
+            core.catalog.fetch(source)
+            assertEquals(2, requests)
         } finally { core.close() }
     }
 

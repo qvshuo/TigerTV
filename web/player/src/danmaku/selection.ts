@@ -1,5 +1,5 @@
 import selectionRules from '../../../../shared/danmaku-selection.json' with { type: 'json' }
-import { classifyDanmakuError, type DanmakuClient, type DanmakuEpisode, type DanmakuErrorKind, type Title, type Track } from './client.ts'
+import { classifyDanmakuError, scrollingCount, type DanmakuClient, type DanmakuEpisode, type DanmakuErrorKind, type Title, type Track } from './client.ts'
 import { danmakuSearchKeyword, matchingEpisode, season, titleCandidates } from './matching.ts'
 
 export type DanmakuMatch = { title: Title; episode: DanmakuEpisode; episodes: DanmakuEpisode[]; episodesIncomplete?: boolean }
@@ -10,7 +10,6 @@ const priority = (source: string) => {
   const index = platformPriority.findIndex(group => group.includes(source.toLowerCase()))
   return index < 0 ? platformPriority.length : index
 }
-const scrollingCount = (track: Track) => track.comments.reduce((count, item) => count + Number(item.mode === 1), 0)
 const errorSeverity = (kind: DanmakuErrorKind) => {
   switch (kind) {
     case 'restricted': return 4
@@ -21,18 +20,26 @@ const errorSeverity = (kind: DanmakuErrorKind) => {
   }
 }
 
-export function shouldUpgrade(current: Track, next: Track) {
-  const currentCount = scrollingCount(current)
-  const currentMs = Math.round(current.duration * 1000)
-  const nextMs = Math.round(next.duration * 1000)
+function compatible(a: number, b: number) {
+  const left = Math.round(a * 1000)
+  const right = Math.round(b * 1000)
   const tolerance = Math.min(maximumToleranceMs,
-    Math.max(minimumToleranceMs, Math.floor(Math.min(currentMs, nextMs) / durationDivisor)))
-  return currentCount > 0 && currentMs > 0 && nextMs > 0 &&
-    Math.abs(currentMs - nextMs) <= tolerance && scrollingCount(next) >= currentCount * minimumCountRatio
+    Math.max(minimumToleranceMs, Math.floor(Math.min(left, right) / durationDivisor)))
+  return left > 0 && right > 0 && Math.abs(left - right) <= tolerance
 }
 
-export function shouldReplace(current: Track | undefined, currentPriority: number, incoming: Track, incomingPriority: number) {
+export function shouldUpgrade(current: Track, next: Track) {
+  const count = scrollingCount(current)
+  return count > 0 && compatible(current.duration, next.duration) && scrollingCount(next) >= count * minimumCountRatio
+}
+
+export function shouldReplace(current: Track | undefined, currentPriority: number, incoming: Track, incomingPriority: number, duration = 0) {
   if (!current) return true
+  if (duration > 0) {
+    const aligned = compatible(current.duration, duration)
+    const incomingAligned = compatible(incoming.duration, duration)
+    if (aligned !== incomingAligned) return incomingAligned
+  }
   if (shouldUpgrade(current, incoming)) return true
   return incomingPriority < currentPriority && !shouldUpgrade(incoming, current)
 }
@@ -47,6 +54,7 @@ export async function autoMatch(
   signal: AbortSignal,
   onTitles?: (titles: Title[]) => void,
   onAutoMatch?: (choice: SavedDanmakuEpisode) => void,
+  playbackDuration?: () => number,
 ) {
   let budget = selectionRules.requestBudget
   let loadError: unknown
@@ -76,11 +84,11 @@ export async function autoMatch(
       failed(error)
     }
   }
-  async function loadTrack(episodeId: number) {
+  async function loadTrack(episodeId: number, finishProbe = false) {
     try {
       const cached = await client.cachedTrack(episodeId)
       if (cached && scrollingCount(cached)) return cached
-      if (!budget || blocked) return undefined
+      if (!budget || (blocked && !finishProbe)) return undefined
       budget--
       const track = await client.track(episodeId, undefined, false, true)
       if (scrollingCount(track)) return track
@@ -141,79 +149,28 @@ export async function autoMatch(
     }), year, expectedSeason).sort((a, b) => a.rank - b.rank || priority(a.item.source) - priority(b.item.source))
     let best: Track | undefined
     let bestPriority = Number.POSITIVE_INFINITY
-    let bestRank: number | undefined
     let index = 0
-    while (index < candidates.length && budget && !blocked) {
-      const { rank } = candidates[index]
-      if (bestRank !== undefined && rank > bestRank) break
-      const tasks: Promise<void>[] = []
-      let downloads = 0
-      while (downloads < 2 && !blocked && candidates[index]?.rank === rank) {
-        const cachedWave: { candidate: (typeof candidates)[number]; match: DanmakuMatch | undefined }[] = []
-        const networkWave: typeof candidates = []
-        while (cachedWave.length + networkWave.length < 2 - downloads && candidates[index]?.rank === rank) {
-          const item = candidates[index]
-          const cached = client.cachedEpisodes(item.item.id)
-          if (cached) {
-            index++
-            const episode = matchingEpisode(cached, episodeName, expectedSeason)
-            cachedWave.push({
-              candidate: item,
-              match: episode ? { title: item.item, episode, episodes: cached } satisfies DanmakuMatch : undefined,
-            })
-          } else if (budget) {
-            budget--
-            index++
-            networkWave.push(item)
-          } else {
-            break
-          }
-        }
-        if (!cachedWave.length && !networkWave.length) break
-        const networkResolved = await Promise.all(networkWave.map(async candidate => ({
-          candidate,
-          match: await client.episodes(candidate.item.id).then(episodes => {
-            const episode = matchingEpisode(episodes, episodeName, expectedSeason)
-            return episode ? { title: candidate.item, episode, episodes } satisfies DanmakuMatch : undefined
-          }).catch(error => {
-            failed(error)
-            return undefined
-          }),
-        })))
+    async function probe() {
+      while (index < candidates.length && budget && !blocked) {
         signal.throwIfAborted()
-        for (const { candidate, match } of [...cachedWave, ...networkResolved]) {
-          if (!match) continue
-          const candidatePriority = priority(candidate.item.source)
-          const cachedTrack = await client.cachedTrack(match.episode.id)
-          if (cachedTrack && scrollingCount(cachedTrack)) {
-            downloads++
-            if (!signal.aborted && shouldReplace(best, bestPriority, cachedTrack, candidatePriority)) {
-              best = cachedTrack
-              bestPriority = candidatePriority
-              bestRank = rank
-              onAutoMatch?.({ title: match.title.id, id: match.episode.id, titleItem: match.title, episodeItem: match.episode })
-              publish(cachedTrack, match)
-            }
-            if (downloads >= 2) break
-            continue
-          }
-          if (!budget || (blocked && (downloads > 0 || best !== undefined))) continue
-          budget--
-          downloads++
-          tasks.push(client.track(match.episode.id, undefined, false, true).then(track => {
-            if (!signal.aborted && scrollingCount(track) && shouldReplace(best, bestPriority, track, candidatePriority)) {
-              best = track
-              bestPriority = candidatePriority
-              bestRank = rank
-              onAutoMatch?.({ title: match.title.id, id: match.episode.id, titleItem: match.title, episodeItem: match.episode })
-              publish(track, match)
-            }
-          }).catch(failed))
-          if (downloads >= 2) break
+        const { item } = candidates[index++]
+        const match = await resolveEpisode(item)
+        if (!match) continue
+        signal.throwIfAborted()
+        const track = await loadTrack(match.episode.id, !best)
+        signal.throwIfAborted()
+        const candidatePriority = priority(item.source)
+        if (track && shouldReplace(best, bestPriority, track, candidatePriority, playbackDuration?.())) {
+          best = track
+          bestPriority = candidatePriority
+          onAutoMatch?.({ title: item.id, id: match.episode.id, titleItem: item, episodeItem: match.episode })
+          publish(track, match)
         }
+        return
       }
-      await Promise.allSettled(tasks)
-      signal.throwIfAborted()
+    }
+    while (index < candidates.length && budget && !blocked) {
+      await Promise.all([probe(), probe()])
     }
     if (best) return
   }

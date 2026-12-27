@@ -1,5 +1,7 @@
 {
   "titleCases": [
+    { "query": "abcdefghijklmnopqrst", "candidate": "defghijklmnopqrst", "year": "", "rank": 3 },
+    { "query": "abcdefghijklmnopqrst", "candidate": "abcdwxyzijklmnopqrst", "year": "", "rank": null },
     {
       "query": "逐玉",
       "candidate": "逐玉(2026)【国产剧】from tencent",
@@ -164,6 +166,29 @@
     }
   ],
   "localEpisodeCases": [
+    {
+      "label": "第3集",
+      "episodes": [
+        { "id": 51, "title": "第2集", "number": "2", "seasonId": "" },
+        { "id": 52, "title": "探班1", "number": "3", "seasonId": "" }
+      ],
+      "id": null
+    },
+    {
+      "label": "第3集",
+      "episodes": [
+        { "id": 53, "title": "正片", "number": "3", "seasonId": "" }
+      ],
+      "id": 53
+    },
+    {
+      "label": "第2集",
+      "episodes": [
+        { "id": 31, "title": "第2集", "number": "2", "seasonId": "" },
+        { "id": 31, "title": "EP02", "number": "2", "seasonId": "" }
+      ],
+      "id": 31
+    },
     {
       "label": "第０１话",
       "episodes": [

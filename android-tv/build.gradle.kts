@@ -1,4 +1,6 @@
+import java.io.StringReader
 import java.net.URI
+import java.util.Properties
 
 plugins {
     alias(libs.plugins.android.application)
@@ -27,7 +29,12 @@ android {
             abiFilters += listOf("armeabi-v7a", "arm64-v8a")
         }
 
-        val defaultDanmakuServer = System.getenv("DANMU_API_URL")?.trim()?.trimEnd('/').orEmpty()
+        val localDanmakuServer = providers.fileContents(layout.projectDirectory.file("local.properties")).asText.orNull
+            ?.let { text -> Properties().apply { load(StringReader(text)) }.getProperty("DANMU_API_URL") }
+        val defaultDanmakuServer = (
+            providers.environmentVariable("DANMU_API_URL").orNull?.takeIf { it.isNotBlank() }
+                ?: localDanmakuServer
+        )?.trim()?.trimEnd('/').orEmpty()
         if (defaultDanmakuServer.isNotEmpty()) {
             val uri = runCatching { URI(defaultDanmakuServer) }.getOrNull()
             require(

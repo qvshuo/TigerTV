@@ -162,9 +162,9 @@ function smartAdIndices(segments: HlsSegment[], playlistUrl: string) {
 
   const path = uriPath(playlistUrl)
   const baseDirectory = path.slice(0, path.lastIndexOf('/') + 1) || '/'
-  const spliceBoundaries: number[] = []
+  const spliceBoundaries = [0]
   for (let index = 1; index < segments.length; index++) if (segments[index].discontinuity) spliceBoundaries.push(index)
-  if (!spliceBoundaries.length) return accepted
+  if (spliceBoundaries.length === 1) return accepted
   spliceBoundaries.push(segments.length)
   const paths: string[] = []
   const pathAt = (index: number) => paths[index] ??= segmentPath(segments[index].uri, baseDirectory)
@@ -176,7 +176,7 @@ function smartAdIndices(segments: HlsSegment[], playlistUrl: string) {
     const boundaryStep = innerOffsets?.length ? 2 : 1
     const grouped = strategy.repeated ? new Map<string, [number, number][]>() : undefined
     const runs: [number, number][] = []
-    for (let index = 0; index + boundaryStep < spliceBoundaries.length; index++) {
+    for (let index = strategy.repeated ? 0 : 1; index + boundaryStep < spliceBoundaries.length; index++) {
       const start = spliceBoundaries[index]
       const end = spliceBoundaries[index + boundaryStep]
       if (innerOffsets?.length && !innerOffsets.includes(spliceBoundaries[index + 1] - start)) continue
@@ -187,7 +187,8 @@ function smartAdIndices(segments: HlsSegment[], playlistUrl: string) {
       const windows = strategy.durationWindowsMicros
       if (durationIndex < 0 && !(windows?.length === count && windows.every(([min, max], offset) =>
         segments[start + offset].micros >= min && segments[start + offset].micros <= max))) continue
-      if (!contentSide(pathAt(start - 1)) || end < segments.length && !contentSide(pathAt(end))) continue
+      if (start > 0 && !contentSide(pathAt(start - 1))) continue
+      if (end < segments.length && !contentSide(pathAt(end))) continue
       let candidate = start
       while (candidate < end && !isEncryptedSegment(segments[candidate]) && segmentPattern.test(pathAt(candidate))) candidate++
       if (candidate < end) continue

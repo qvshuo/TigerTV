@@ -5,11 +5,11 @@
 | 模块 | 职责与依赖 |
 |---|---|
 | `core/` | Kotlin Domain 保存领域模型。Core 使用 Domain 实现来源、搜索、匹配及业务策略，CoreService 提供公共入口。HistoryStore 拥有搜索历史、书签和播放进度，目录查询独立于用户记录。搜索、配置、热门推荐和封面缓存各按自己的生命周期管理。 |
-| `android-tv/` | Compose TV 和 Media3 依赖 Core。ViewModel 拥有当前搜索、详情选择及播放尝试，DetailRequests 拥有详情缓存和在途请求。Media3Controller 接收引擎事件并管理媒体预热，DanmakuState 持有当前分集的匹配、轨道和手动选择。 |
+| `android-tv/` | Compose TV 和 Media3 依赖 Core。ViewModel 管理搜索和媒体库，DetailSession 管理当前详情与返回焦点，PlaybackSession 管理播放尝试与恢复，DetailRequests 管理详情缓存和在途请求。Media3Controller 接收引擎事件并管理媒体预热，DanmakuState 持有当前分集的匹配、轨道和手动选择。 |
 | `cli/` | Kotlin/Native 搜索、详情和日志命令，依赖 Core。 |
 | `web/player/` | 浏览器历史记录导航身份和返回焦点，搜索会话拥有结果和来源进度，详情访问拥有当前选择，详情请求缓存可复用在途请求。播放控制器拥有媒体、时钟和尝试的原始位置，弹幕会话拥有请求、轨道和选择，storage 持久化用户状态。`web/common/` 保存浏览器、Gateway 与 Shelf 共用的纯工具与契约。Bun Gateway 提供静态 Web、白名单元数据及可选的白名单只读弹幕代理，媒体直连。 |
 | `web/ui/` | 播放器与 TigerShelf 共用的组件和样式。 |
-| `web/shelf/` | 独立局域网单进程 Bun 追更服务，复用 `web/common/`，`server/subscriptions.ts` 管理订阅、选集与任务调度，`media.ts` 下载和封装，`library.ts` 提供目录与视频读取。管理页与服务端共用 `web/common/shelf.ts`。 |
+| `web/shelf/` | 独立局域网单进程 Bun 追更服务，复用 `web/common/`，`server/subscriptions.ts` 管理订阅与选集，`database.ts` 管理 SQLite，`queue.ts` 调度检查与保存，`storage.ts` 管理媒体目录与容量，`media.ts` 下载和封装，`library.ts` 提供目录与视频读取。管理页与服务端共用 `web/common/shelf.ts`。 |
 | `shared/` | 手动维护的来源配置，以及分类、默认值、HLS、弹幕及超时的权威 JSON 定义。数据行为见[跨端契约](contract.md)及[夹具](fixtures/)。 |
 
 活跃产品为 Android TV、Web/PWA、CLI 和独立局域网追更服务 TigerShelf。桌面和移动端使用 Web/PWA。CLI 支持 macOS arm64 和 Linux x86_64、arm64。

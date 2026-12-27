@@ -15,11 +15,16 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.tv.material3.MaterialTheme
-import androidx.tv.material3.Surface
+import art.anjing.tigertv.domain.NextEpisode
+import art.anjing.tigertv.ui.viewmodel.PlaybackSession.NextLookup
+import art.anjing.tigertv.ui.theme.FloatingPanel
 import art.anjing.tigertv.ui.components.EpisodeCard
 import art.anjing.tigertv.ui.components.SectionHeading
+import art.anjing.tigertv.ui.components.UiMetrics
 import art.anjing.tigertv.ui.components.UiSpacing
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -43,19 +48,19 @@ import art.anjing.tigertv.ui.components.ErrorMessage
 import art.anjing.tigertv.ui.components.LoadingOverlay
 import art.anjing.tigertv.ui.requestFocusSafely
 import art.anjing.tigertv.ui.viewmodel.TigerTVViewModel
-import art.anjing.tigertv.ui.viewmodel.TigerTVViewModel.PlaybackSession
+import art.anjing.tigertv.ui.viewmodel.PlaybackTarget
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private data class DanmakuPreheat(val from: PlaybackSession, val server: String, val job: Job)
+private data class DanmakuPreheat(val from: PlaybackTarget, val server: String, val job: Job)
 
 @OptIn(UnstableApi::class)
 @Composable
 fun PlayerScreen(
     viewModel: TigerTVViewModel,
     onSettings: () -> Unit = {},
-    onExitCleanup: () -> Unit = viewModel::clearPlayback,
+    onExitCleanup: () -> Unit = viewModel.detail.playback::close,
     onChooseSource: (() -> Unit)? = null,
     onBack: () -> Unit,
 ) {
@@ -68,10 +73,11 @@ fun PlayerScreen(
     val playerScope = rememberCoroutineScope()
     var danmakuPreheat by remember { mutableStateOf<DanmakuPreheat?>(null) }
     val snapshot = controller.snapshot
-    val session = viewModel.playbackSession
+    val playback = viewModel.detail.playback
+    val session = playback.current
     val url = session?.url
-    val playbackError = viewModel.playbackErrorMessage
-    val blocked = playbackError != null || url == null || viewModel.isFallbackingPlayback
+    val playbackError = playback.errorMessage
+    val blocked = playbackError != null || url == null || playback.isResolving
     var controls by remember { mutableStateOf(PlaybackControlsState()) }
     var focusArea by remember { mutableStateOf(PlayerFocusArea.Surface) }
     var focusRequest by remember { mutableStateOf(PlayerFocusArea.Surface to 0) }
@@ -88,8 +94,8 @@ fun PlayerScreen(
     }
     val workTitle = session?.title.orEmpty()
     val workYear = session?.year.orEmpty()
-    val nextEpisode = session?.nextEpisode
-    val episodePreferences = remember(preferences, session?.workId, session?.sourceKey, session?.line, session?.episode, session?.index) {
+    val nextEpisode = (session?.next as? NextEpisode.Direct)?.episode
+    val episodePreferences = remember(preferences, session?.workId, session?.sourceKey, session?.line, session?.episode, session?.index, session?.uniqueEpisode) {
         preferences.forEpisode(session)
     }
     val initialDanmakuEnabled = if (episodePreferences.hasSavedEnabled()) {
@@ -105,6 +111,7 @@ fun PlayerScreen(
             rememberTitle = episodePreferences::rememberTitle,
             preferredTitle = episodePreferences::preferredTitle,
             workYear = workYear,
+            playbackDurationMs = { controller.snapshot.durationMillis },
             episodeLabel = session?.episode.orEmpty(),
             rememberEpisode = episodePreferences::rememberEpisode,
             preferredEpisode = episodePreferences::preferredEpisode,
@@ -142,19 +149,30 @@ fun PlayerScreen(
         if (commit) controller.seekTo(seek.targetMillis)
         if (seek.wasPlaying) controller.play() else controller.pause()
     }
-    fun exitPlayer() {
+    fun exitPlayer(chooseSource: Boolean = false) {
         if (exiting) return
         exiting = true
         finishSeek(false)
-        controller.pause()
-        onBack()
+        controller.unload()
+        if (chooseSource && onChooseSource != null) onChooseSource()
+        else {
+            onExitCleanup()
+            onBack()
+        }
     }
     fun switchEpisode(index: Int) {
         val active = session ?: return
         if (index !in active.episodes.indices) return
         finishSeek(false)
         controller.unload()
-        viewModel.switchEpisode(active, index, danmakuState.enabled)
+        playback.switchEpisode(active, index, danmakuState.enabled)
+    }
+    fun advance() {
+        val active = session ?: return
+        if (active.next == null || playback.findingNext) return
+        finishSeek(false)
+        controller.savePosition(force = true)
+        playback.advance(active, danmakuState.enabled)
     }
     fun togglePlayback() {
         if (controls.seek != null) {
@@ -235,28 +253,27 @@ fun PlayerScreen(
         onDispose {
             activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             controller.close()
-            if (exiting) onExitCleanup()
         }
     }
     val endAction by rememberUpdatedState({
         if (session != null && controls.seek == null) {
             val advance = playbackSettings.autoNext && !exiting
-            viewModel.playbackDidEnd(session, advance, danmakuState.enabled)
-            if (!exiting && viewModel.playbackSession === session) showControls(PlayerFocusArea.Actions)
+            playback.ended(session, advance, danmakuState.enabled)
+            if (!exiting && playback.current === session) showControls(PlayerFocusArea.Actions)
         }
     })
     DisposableEffect(url, session?.attempt) {
-        val position = session?.let(viewModel::playbackPosition)
+        val position = session?.let(playback::position)
         if (session != null && position != null) {
             val title = listOf(session.title, session.episode).filter { it.isNotBlank() }.joinToString(" · ")
             controller.load(session.url, position, title,
-                onStarted = { viewModel.playbackDidStart(session) },
-                onPosition = { pos, force -> viewModel.savePlaybackPosition(session, pos, controller.playbackProgressPercent(pos), force = force) },
-                onError = { viewModel.playbackDidFail(session) },
+                onStarted = { playback.started(session) },
+                onPosition = { pos, force -> playback.savePosition(session, pos, controller.playbackProgressPercent(pos), force = force) },
+                onError = { playback.failed(session) },
                 speed = playbackPreferences.speed(session.workId),
-                onEnded = { if (viewModel.playbackSession === session) endAction() },
-                onResumed = { viewModel.playbackDidResume(session) },
-                onReplay = { viewModel.replayPlayback(session) })
+                onEnded = { if (playback.current === session) endAction() },
+                onResumed = { playback.resumed(session) },
+                onReplay = { playback.replay(session) })
             controller.play()
         }
         onDispose { controller.unload() }
@@ -293,7 +310,8 @@ fun PlayerScreen(
             !playbackSettings.autoNext || nextEpisode == null) return@LaunchedEffect
         delay(5_000)
         danmakuPreheat?.job?.cancel()
-        val job = playerScope.launch { danmakuState.prefetchNext(nextEpisode.name) }
+        val nextPreferences = preferences.forEpisode(session.copy(index = session.index + 1))
+        val job = playerScope.launch { danmakuState.prefetchNext(nextEpisode.name, nextPreferences) }
         danmakuPreheat = DanmakuPreheat(session, configuredServer, job)
     }
     val cancelSeekOnBackground by rememberUpdatedState({ finishSeek(false) })
@@ -342,7 +360,7 @@ fun PlayerScreen(
                 controller.refresh()
                 val current = controller.snapshot
                 if (current.seekable) {
-                    controls = controls.adjustSeek(seekDirection, current.positionMillis, current.durationMillis,
+                    controls = controls.adjustSeek(seekDirection, controller.livePositionMillis, current.durationMillis,
                         current.playWhenReady, code, SystemClock.elapsedRealtime(), key.repeatCount > 0)
                     if (key.repeatCount > 0 && controller.player.playWhenReady) controller.pause()
                 }
@@ -368,7 +386,9 @@ fun PlayerScreen(
                 true
             }
             KeyEvent.KEYCODE_MEDIA_NEXT, KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
-                if (down && key.repeatCount == 0) switchEpisode(session.index + if (code == KeyEvent.KEYCODE_MEDIA_NEXT) 1 else -1)
+                if (down && key.repeatCount == 0) {
+                    if (code == KeyEvent.KEYCODE_MEDIA_NEXT) advance() else switchEpisode(session.index - 1)
+                }
                 true
             }
             KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> {
@@ -450,7 +470,7 @@ fun PlayerScreen(
                     controls = controls.copy(overlay = PlayerOverlay.EpisodePicker)
                 }) else null,
                 canPrevious = session.index > 0,
-                canNext = nextEpisode != null,
+                canNext = session.next != null && !playback.findingNext,
                 onFocus = { area ->
                     focusArea = area
                     if (controls.seek != null && area != PlayerFocusArea.Timeline) finishSeek(false)
@@ -458,7 +478,7 @@ fun PlayerScreen(
                         (controls.danmakuQuickOpen && area != PlayerFocusArea.DanmakuOption && area != PlayerFocusArea.Danmaku)) {
                         controls = controls.returnToControls(SystemClock.elapsedRealtime())
                     }
-                }, onPrevious = { switchEpisode(session.index - 1) }, onNext = { switchEpisode(session.index + 1) },
+                }, onPrevious = { switchEpisode(session.index - 1) }, onNext = ::advance,
                 onTogglePlayback = ::togglePlayback,
                 onSpeedMenu = {
                     finishSeek(false)
@@ -473,44 +493,47 @@ fun PlayerScreen(
                 }, onSeekTo = { controller.seekTo(it); interact() }
             )
         }
-        if (viewModel.isFallbackingPlayback) {
+        if (playback.isResolving) {
             LoadingOverlay("正在切换资源…")
+        } else if (playback.findingNext) {
+            LoadingOverlay("正在查找下一集…")
+        } else if (playback.nextLookup == NextLookup.Unavailable && controls.visible) {
+            androidx.tv.material3.Text("未找到下一集", Modifier.align(Alignment.Center))
         } else if (showBuffering) {
             LoadingOverlay("缓冲中…")
         }
         playbackError?.let { error ->
             ErrorMessage(error, Modifier.background(Color.Black.copy(alpha = 0.9f)),
-                onRetry = session?.let { active -> { viewModel.retryPlayback(active) } },
+                onRetry = session?.let { active -> { playback.retry(active) } },
                 extraAction = {
-                    ActionButton(onClick = {
-                        if (onChooseSource == null) exitPlayer()
-                        else {
-                            controller.unload()
-                            onChooseSource()
-                        }
-                    }) { Text("返回选源") }
+                    ActionButton(onClick = { exitPlayer(chooseSource = true) }) { Text("返回选源") }
                 })
         }
     }
 }
 
 @Composable
-private fun EpisodePicker(session: PlaybackSession, onClose: () -> Unit, onSelect: (Int) -> Unit) {
-    Dialog(onDismissRequest = onClose) {
+private fun EpisodePicker(session: PlaybackTarget, onClose: () -> Unit, onSelect: (Int) -> Unit) {
+    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         val current = remember { FocusRequester() }
         val grid = rememberLazyGridState(initialFirstVisibleItemIndex = session.index)
         LaunchedEffect(Unit) { requestFocusSafely(current) }
-        Surface(shape = MaterialTheme.shapes.extraLarge) {
-            Column(Modifier.padding(UiSpacing.lg)) {
-                SectionHeading("选集")
-                LazyVerticalGrid(columns = GridCells.Fixed(4), state = grid,
-                    contentPadding = PaddingValues(vertical = UiSpacing.compact, horizontal = UiSpacing.xs),
-                    verticalArrangement = Arrangement.spacedBy(UiSpacing.xs),
-                    horizontalArrangement = Arrangement.spacedBy(UiSpacing.xs)) {
-                    itemsIndexed(session.episodes) { index, episode ->
-                        val selected = index == session.index
-                        EpisodeCard(episode.name.ifBlank { "第 ${index + 1} 集" }, selected,
-                            if (selected) Modifier.focusRequester(current) else Modifier) { onSelect(index) }
+        Box(
+            Modifier.fillMaxSize().padding(horizontal = UiMetrics.pageHorizontalPadding, vertical = UiMetrics.pageVerticalPadding),
+            contentAlignment = Alignment.Center,
+        ) {
+            FloatingPanel(Modifier.widthIn(max = UiMetrics.dialogMaxWidth).fillMaxWidth()) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = UiMetrics.dialogPadding, vertical = UiSpacing.lg)) {
+                    SectionHeading("选集")
+                    LazyVerticalGrid(columns = GridCells.Fixed(4), state = grid,
+                        contentPadding = PaddingValues(vertical = UiSpacing.compact, horizontal = UiSpacing.xs),
+                        verticalArrangement = Arrangement.spacedBy(UiSpacing.xs),
+                        horizontalArrangement = Arrangement.spacedBy(UiSpacing.xs)) {
+                        itemsIndexed(session.episodes) { index, episode ->
+                            val selected = index == session.index
+                            EpisodeCard(episode.name.ifBlank { "第 ${index + 1} 集" }, selected,
+                                if (selected) Modifier.focusRequester(current) else Modifier) { onSelect(index) }
+                        }
                     }
                 }
             }

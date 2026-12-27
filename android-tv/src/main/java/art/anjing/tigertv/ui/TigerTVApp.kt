@@ -1,9 +1,16 @@
 package art.anjing.tigertv.ui
 
 import art.anjing.tigertv.TigerTVApplication
+import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.navigation.compose.currentBackStackEntryAsState
+import art.anjing.tigertv.update.UpdateDialog
+import art.anjing.tigertv.update.UpdateTrigger
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.ui.platform.LocalContext
@@ -50,6 +57,8 @@ fun TigerTVApp(
 
 @Composable
 internal fun TigerTVNavHost(viewModel: TigerTVViewModel, navController: NavHostController) {
+    var updateRequest by remember { mutableStateOf<UpdateTrigger?>(UpdateTrigger.Startup) }
+    val entry by navController.currentBackStackEntryAsState()
     NavHost(
         navController = navController,
         startDestination = Screen.Home.route,
@@ -62,16 +71,20 @@ internal fun TigerTVNavHost(viewModel: TigerTVViewModel, navController: NavHostC
                 onSettings = { navController.navigateSingle(Screen.Settings.route) },
                 onResults = { navController.navigateSingle(Screen.Results.route) },
                 onRecent = {
-                    viewModel.openRecentPlayback(it)
+                    viewModel.detail.openRecentPlayback(it)
                     navController.navigateSingle(Screen.Episodes.route)
                 })
         }
         composable(Screen.Search.route) {
+            BackHandler {
+                viewModel.clearResults()
+                navController.popBackStack()
+            }
             SearchScreen(viewModel, onResults = { navController.navigateSingle(Screen.Results.route) })
         }
         // This destination covers the viewport and keeps any current player session alive underneath.
         dialog(Screen.Settings.route, dialogProperties = DialogProperties(usePlatformDefaultWidth = false)) {
-            SettingsScreen(viewModel = viewModel)
+            SettingsScreen(viewModel = viewModel, onCheckUpdate = { updateRequest = UpdateTrigger.Manual })
         }
         dialog(Screen.DanmakuSettings.route, dialogProperties = DialogProperties(usePlatformDefaultWidth = false)) {
             SettingsScreen(focusDanmaku = true)
@@ -84,7 +97,7 @@ internal fun TigerTVNavHost(viewModel: TigerTVViewModel, navController: NavHostC
             ResultsScreen(
                 viewModel = viewModel,
                 onSearch = {
-                    viewModel.clearResults()
+                    viewModel.clearResults(keepCompleted = true)
                     navController.popBackStack()
                     if (navController.currentDestination?.route != Screen.Search.route) {
                         navController.navigateSingle(Screen.Search.route)
@@ -92,22 +105,22 @@ internal fun TigerTVNavHost(viewModel: TigerTVViewModel, navController: NavHostC
                 },
                 onBack = {
                     navController.popBackStack()
-                    viewModel.clearResults()
+                    viewModel.clearResults(keepCompleted = navController.currentDestination?.route == Screen.Search.route)
                 },
                 onSelectResult = { result ->
-                    viewModel.openWork(result)
+                    viewModel.detail.openWork(result)
                     navController.navigateSingle(Screen.Episodes.route)
                 }
             )
         }
         composable(Screen.Episodes.route) { entry ->
-            if (viewModel.selectedResult == null) {
+            if (viewModel.detail.selectedResult == null) {
                 RecoverHome(navController, entry)
                 return@composable
             }
-            val exactEpisode = viewModel.exactRecentEpisode
+            val exactEpisode = viewModel.detail.exactRecentEpisode
             LaunchedEffect(exactEpisode) {
-                if (exactEpisode != null && viewModel.startRecentPlayback()) {
+                if (exactEpisode != null && viewModel.detail.startRecentPlayback()) {
                     navController.navigate(Screen.Player.route) {
                         popUpTo(Screen.Episodes.route) { inclusive = true }
                     }
@@ -117,17 +130,17 @@ internal fun TigerTVNavHost(viewModel: TigerTVViewModel, navController: NavHostC
             DetailScreen(
                 viewModel = viewModel,
                 onBack = {
-                    viewModel.leaveDetail()
+                    viewModel.detail.leaveDetail()
                     navController.popBackStack()
                 },
                 onPlay = { index ->
-                    viewModel.selectEpisode(index)
+                    viewModel.detail.selectEpisode(index)
                     navController.navigateSingle(Screen.Player.route)
                 }
             )
         }
         composable(Screen.Player.route) { entry ->
-            val session = viewModel.playbackSession
+            val session = viewModel.detail.playback.current
             if (session == null) {
                 RecoverHome(navController, entry)
                 return@composable
@@ -136,11 +149,11 @@ internal fun TigerTVNavHost(viewModel: TigerTVViewModel, navController: NavHostC
                 viewModel = viewModel,
                 onSettings = { navController.navigateSingle(Screen.DanmakuSettings.route) },
                 onExitCleanup = {
-                    if (session.returnHome) viewModel.leaveDetail()
-                    else viewModel.returnFromPlayback(viewModel.selectedEpisodeIndex.takeIf { it >= 0 })
+                    if (session.returnHome) viewModel.detail.leaveDetail()
+                    else viewModel.detail.returnFromPlayback()
                 },
                 onChooseSource = {
-                    viewModel.chooseSourceAfterPlayback()
+                    viewModel.detail.chooseSourceAfterPlayback()
                     if (session.returnHome) {
                         navController.navigate(Screen.Episodes.route) {
                             popUpTo(Screen.Player.route) { inclusive = true }
@@ -150,6 +163,9 @@ internal fun TigerTVNavHost(viewModel: TigerTVViewModel, navController: NavHostC
                 onBack = { navController.popBackStack() }
             )
         }
+    }
+    updateRequest?.let { trigger ->
+        UpdateDialog(trigger, entry?.destination?.route == Screen.Home.route) { updateRequest = null }
     }
 }
 

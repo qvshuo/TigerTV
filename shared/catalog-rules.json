@@ -1,0 +1,11 @@
+{
+  "sourceMarker": "🎬",
+  "excludedMarker": "🔞",
+  "taggedAlias": "[（(【](?:又名|别名|原名|英文名|aka)\\s*[:：]\\s*[^)）】]+[)）】]\\s*$",
+  "taggedYear": "[（(【]((?:19|20)[0-9]{2})[)）】]\\s*$",
+  "yearWithUnit": "^((?:19|20)[0-9]{2})\\s*年?$",
+  "preferredMediaSuffixes": [
+    ".m3u8",
+    ".mp4"
+  ]
+}

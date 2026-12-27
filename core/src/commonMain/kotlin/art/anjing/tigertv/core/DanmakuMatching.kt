@@ -1,6 +1,7 @@
 package art.anjing.tigertv.core
 
 import art.anjing.tigertv.domain.foldWidth as folded
+import kotlin.math.ceil
 
 private fun chineseNumber(value: String): Int? {
     if (value.isEmpty()) return null
@@ -71,15 +72,21 @@ private fun similarity(left: String, right: String, threshold: Double = selectio
     if (minOf(left.length, right.length) < rules.minimumFuzzyLength ||
         minOf(left.length, right.length) < size * threshold ||
         numericRun.findAll(left).map { it.value }.toList() != numericRun.findAll(right).map { it.value }.toList()) return 0.0
+    val limit = ceil(size * (1 - threshold)).toInt()
     val row = IntArray(right.length + 1) { it }
-    for (i in left.indices) {
-        var diagonal = row[0]
-        row[0] = i + 1
-        for (j in right.indices) {
-            val previous = row[j + 1]
-            row[j + 1] = minOf(previous + 1, row[j] + 1, diagonal + if (left[i] == right[j]) 0 else 1)
+    for (i in 1..left.length) {
+        val start = maxOf(1, i - limit)
+        val end = minOf(right.length, i + limit)
+        var diagonal = row[start - 1]
+        row[start - 1] = if (start == 1) i else limit + 1
+        var minimum = limit + 1
+        for (j in start..end) {
+            val previous = row[j]
+            row[j] = minOf(previous + 1, row[j - 1] + 1, diagonal + if (left[i - 1] == right[j - 1]) 0 else 1)
+            minimum = minOf(minimum, row[j])
             diagonal = previous
         }
+        if (minimum > limit) return 0.0
     }
     return 1.0 - row.last().toDouble() / size
 }
@@ -92,8 +99,9 @@ private fun workTitle(raw: String): WorkTitle {
     val aliases = aliasTag.findAll(text).map { it.groupValues[1] }
     val main = yearTag.replace(aliasTag.replace(text, ""), "").filterNot { it == '《' || it == '》' }.trim()
     fun key(name: String) = matchKey(seasonPattern.replace(name, ""))
+    val primary = key(main)
     return WorkTitle(
-        main, key(main), (sequenceOf(main) + aliases).map(::key).filter { it.isNotEmpty() }.toSet(),
+        main, primary, (sequenceOf(primary) + aliases.map(::key)).filter { it.isNotEmpty() }.toSet(),
         year, parseSeason(main), specialEpisode.find(main)?.value?.lowercase(),
     )
 }
@@ -105,7 +113,8 @@ private fun titleMatch(expected: WorkTitle, actual: WorkTitle, expectedYear: Int
     if (expectedYear != null && actual.year != null && expectedYear != actual.year) return null
     if (expectedSeason != (actual.season ?: 1) || actual.key.isEmpty()) return null
     if (expected.specialTag != actual.specialTag) return null
-    val score = expected.names.maxOfOrNull { left -> actual.names.maxOf { similarity(left, it) } } ?: return null
+    val score = if (expected.names.any { it in actual.names }) 1.0
+        else expected.names.maxOfOrNull { left -> actual.names.maxOf { similarity(left, it) } } ?: return null
     if (score < selectionRules.matchThreshold) return null
     val rank = when {
         expected.key == actual.key && expectedYear != null && expectedYear == actual.year -> 0
@@ -199,6 +208,8 @@ fun matchingDanmakuEpisode(episodes: List<DanmakuEpisode>, label: String, season
     val expectedSeason = (target.season ?: season) ?: 1
     val targetKey by lazy(LazyThreadSafetyMode.NONE) { episodeKey(label) }
     val threshold = selectionRules.episodeMatchThreshold
+    val requiredGap = if (target.number != null || target.date != null) 1.0 else selectionRules.ambiguityGap
+    var hasExplicitNumber = false
     var bestEpisode: DanmakuEpisode? = null
     var bestScore = -1.0
     var secondScore = -1.0
@@ -208,23 +219,25 @@ fun matchingDanmakuEpisode(episodes: List<DanmakuEpisode>, label: String, season
         if (actualSeason != null && actualSeason != expectedSeason) continue
         if (target.variant != title.variant || target.part != title.part) continue
         if (target.kind != null && title.kind != null && target.kind != title.kind) continue
+        if (title.number != null) hasExplicitNumber = true
         if (target.date != null && title.date != null && target.date != title.date) continue
         val score = when {
             target.number != null && title.number != null && target.number != title.number -> continue
-            target.date != null && target.date == title.date -> if (title.number == target.number) 1.0 else 0.9
-            target.number != null && target.number == (title.number ?: chineseNumber(episode.number.trim())) ->
-                if (title.number == null) 0.5 else if (target.date == title.date) 1.0 else 0.8
+            target.date != null && target.date == title.date -> if (title.number == target.number) 4.0 else 3.0
+            target.number != null && target.number == title.number -> if (target.date == title.date) 4.0 else 2.0
+            target.number != null && title.number == null && target.number == chineseNumber(episode.number.trim()) -> 1.0
             target.number != null || target.date != null || title.number != null || title.date != null -> continue
             else -> similarity(targetKey, episodeKey(episode.title), threshold).takeIf { it >= threshold } ?: continue
         }
         if (score > bestScore) {
-            secondScore = bestScore
+            if (episode.id != bestEpisode?.id) secondScore = bestScore
             bestScore = score
             bestEpisode = episode
-        } else if (score > secondScore) {
+        } else if (episode.id != bestEpisode?.id && score > secondScore) {
             secondScore = score
         }
     }
+    if (target.number != null && bestScore == 1.0 && hasExplicitNumber) return null
     val match = bestEpisode ?: return null
-    return match.takeIf { secondScore < 0.0 || bestScore - secondScore >= selectionRules.ambiguityGap }
+    return match.takeIf { secondScore < 0.0 || bestScore - secondScore >= requiredGap }
 }

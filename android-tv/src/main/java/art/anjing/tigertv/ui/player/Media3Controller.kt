@@ -37,9 +37,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 data class PlayerSnapshot(
-    val positionMillis: Long = 0,
     val durationMillis: Long = 0,
-    val bufferedMillis: Long = 0,
     val playWhenReady: Boolean = false,
     val ready: Boolean = false,
     val buffering: Boolean = false,
@@ -268,14 +266,10 @@ class Media3Controller(context: Context) {
 
     fun refresh() {
         if (closed) return
-        val position = player.currentPosition.coerceAtLeast(0)
-        val duration = player.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: 0
-        val buffered = player.bufferedPosition.coerceAtLeast(0)
-        livePositionMillis = position
-        liveBufferedMillis = buffered
+        val duration = player.duration.coerceAtLeast(0)
+        updateProgress()
         snapshot = PlayerSnapshot(
-            positionMillis = position, durationMillis = duration,
-            bufferedMillis = buffered, playWhenReady = player.playWhenReady && !ended,
+            durationMillis = duration, playWhenReady = player.playWhenReady && !ended,
             ready = player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_ENDED,
             buffering = player.playbackState == Player.STATE_BUFFERING || restoring,
             ended = ended, seekable = duration > 0 && player.isCurrentMediaItemSeekable,
@@ -285,11 +279,10 @@ class Media3Controller(context: Context) {
 
     fun refreshProgress() {
         if (closed) return
-        val duration = player.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: 0
-        if (duration != snapshot.durationMillis) {
-            refresh()
-            return
-        }
+        if (player.duration.coerceAtLeast(0) != snapshot.durationMillis) refresh() else updateProgress()
+    }
+
+    private fun updateProgress() {
         livePositionMillis = player.currentPosition.coerceAtLeast(0)
         liveBufferedMillis = player.bufferedPosition.coerceAtLeast(0)
     }
@@ -399,7 +392,7 @@ class Media3Controller(context: Context) {
     }
 
     fun unload() {
-        if (closed) return
+        if (closed || (listener == null && pendingLoad == null && hlsSession == null)) return
         pendingLoad = null
         savePosition(force = true)
         listener?.let {

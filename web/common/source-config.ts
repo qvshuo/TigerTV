@@ -1,6 +1,7 @@
+import rules from '../../shared/catalog-rules.json' with { type: 'json' }
 import { object } from './http.ts'
 
-export const isCatalogSource = (name: string) => name.includes('🎬') && !name.includes('🔞')
+export const isCatalogSource = (name: string) => name.includes(rules.sourceMarker) && !name.includes(rules.excludedMarker)
 
 export type RawCatalogSite = { key: string; name: string; api: string }
 

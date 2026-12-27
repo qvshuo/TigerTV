@@ -26,6 +26,7 @@ export type PlaybackControllerCallbacks = {
   onMediaChange: (media: Media | undefined) => void
   onDuration: (duration: number) => void
   onVolume: (volume: number, muted: boolean) => void
+  onStarted: () => void
   onFirstFrame: (ready: boolean) => void
   onBuffering: (buffering: boolean) => void
   onWakeDanmaku: (reset?: boolean) => void
@@ -43,21 +44,19 @@ export function startPlaybackController(cb: PlaybackControllerCallbacks) {
   const url = webUrl(episode.url)
   cb.onDuration(0)
   let livePosition = cb.resumePosition ?? getPosition(selection)
-  if (!url) {
-    cb.onFail(livePosition)
-    return { close: () => livePosition }
-  }
-
   let speed = getSpeed(selection.work.id, settings.rememberSpeed)
   const volumeSettings = priorOptions ?? getVolume(settings.rememberVolume)
   let volume = volumeSettings.volume
   let muted = volumeSettings.muted
   cb.onVolume(volume, muted)
+  if (!url) {
+    cb.onFail(livePosition)
+    return { close: () => livePosition }
+  }
 
   const hls = /\.m3u8$/i.test(new URL(url).pathname)
   let nativeFallback = false
   const lifetime = new AbortController()
-  let attemptedPlay = false
   let phase: 'preparing' | 'playing' | 'ended' | 'failed' = 'preparing'
   let advanceHandled = false
   let recordedStart = false
@@ -107,7 +106,7 @@ export function startPlaybackController(cb: PlaybackControllerCallbacks) {
 
     function tick() {
       save()
-      if (!cb.autoNextEnabled()) {
+      if (document.hidden || el.paused || !cb.autoNextEnabled()) {
         cb.onCancelNextPreheat()
         return
       }
@@ -185,6 +184,7 @@ export function startPlaybackController(cb: PlaybackControllerCallbacks) {
     }
     for (const event of ['pause', 'ratechange', 'ended', 'loadeddata']) on(event, () => cb.onWakeDanmaku())
 
+    let attemptedPlay = false
     let boundFilter = false
     let restoring = false
     let clampPrestarted = false
@@ -232,7 +232,11 @@ export function startPlaybackController(cb: PlaybackControllerCallbacks) {
       cb.onWakeDanmaku()
       cb.onAutoplayBlocked(false)
       if (phase === 'preparing') phase = 'playing'
-      if (!recordedStart) { recordedStart = true; recordStarted(selection) }
+      if (!recordedStart) {
+        recordedStart = true
+        recordStarted(selection)
+        cb.onStarted()
+      }
     })
     on('pause', save)
     on('seeked', () => {
@@ -280,7 +284,6 @@ export function startPlaybackController(cb: PlaybackControllerCallbacks) {
         document.createElement('video').canPlayType('application/vnd.apple.mpegurl')) {
         cleanupMedia?.()
         nativeFallback = true
-        attemptedPlay = false
         phase = 'preparing'
         removed = []
         install()

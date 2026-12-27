@@ -7,7 +7,7 @@ import art.anjing.tigertv.BuildConfig
 import art.anjing.tigertv.core.DanmakuChoice
 import art.anjing.tigertv.core.danmakuTrackTtlMs
 import art.anjing.tigertv.core.productDefaults
-import art.anjing.tigertv.ui.viewmodel.TigerTVViewModel.PlaybackSession
+import art.anjing.tigertv.ui.viewmodel.PlaybackTarget
 import kotlinx.serialization.json.Json
 
 internal val DEFAULT_DANMAKU_SERVER: String = BuildConfig.DEFAULT_DANMAKU_SERVER
@@ -65,7 +65,7 @@ internal class DanmakuPreferences(context: Context) {
         return { store.unregisterOnSharedPreferenceChangeListener(listener) }
     }
 
-    fun forEpisode(session: PlaybackSession?) = Episode(store, session, this)
+    fun forEpisode(session: PlaybackTarget?) = Episode(store, session, this)
 
     private fun readAutoMatchesLocked(): LinkedHashMap<String, DanmakuChoice> {
         autoMatchesCache?.let { return it }
@@ -84,21 +84,25 @@ internal class DanmakuPreferences(context: Context) {
 
     class Episode(
         private val store: SharedPreferences,
-        session: PlaybackSession?,
+        session: PlaybackTarget?,
         private val owner: DanmakuPreferences,
     ) {
         private val workId = session?.workId.orEmpty()
         private val sourceKey = session?.sourceKey.orEmpty()
         private val line = session?.line.orEmpty()
         private val name = session?.episode.orEmpty()
-        private val index = session?.index.toString()
-        private val enabledKey = "enabled:" + listOf(workId, sourceKey, line, name, index)
+        private val originalIndex = session?.index.toString()
+        private val index = if (session?.uniqueEpisode == true) "" else originalIndex
+        private fun enabledKey(at: String) = "enabled:" + listOf(workId, sourceKey, line, name, at)
             .joinToString("") { "${it.length}:$it" }
 
-        fun hasSavedEnabled(): Boolean = store.contains(enabledKey)
+        private val enabledKey = enabledKey(index)
+        private fun savedEnabledKey() = if (store.contains(enabledKey)) enabledKey else enabledKey(originalIndex)
+
+        fun hasSavedEnabled(): Boolean = store.contains(savedEnabledKey())
 
         var enabled: Boolean
-            get() = store.getBoolean(enabledKey, productDefaults.danmakuEnabled)
+            get() = store.getBoolean(savedEnabledKey(), productDefaults.danmakuEnabled)
             set(value) {
                 store.edit {
                     putBoolean(enabledKey, value)
@@ -107,7 +111,7 @@ internal class DanmakuPreferences(context: Context) {
             }
 
         private fun titleKey(server: String) = danmakuPreferenceKey(server, workId, sourceKey)
-        private fun episodeKey(server: String) = danmakuPreferenceKey(server, workId, sourceKey, line, name, index)
+        private fun episodeKey(server: String, at: String = index) = danmakuPreferenceKey(server, workId, sourceKey, line, name, at)
 
         fun rememberTitle(server: String, id: Long) {
             val key = titleKey(server)
@@ -129,12 +133,13 @@ internal class DanmakuPreferences(context: Context) {
         }
 
         fun preferredEpisode(server: String): DanmakuChoice? {
-            val saved = store.getString(episodeKey(server), null) ?: return null
+            val saved = store.getString(episodeKey(server), null)
+                ?: store.getString(episodeKey(server, originalIndex), null) ?: return null
             return runCatching { danmakuPrefsJson.decodeFromString<DanmakuChoice>(saved) }.getOrNull()
         }
 
-        private fun autoEpisodeHash(server: String) =
-            danmakuIdentityHash(server, workId, sourceKey, line, name, index)
+        private fun autoEpisodeHash(server: String, at: String = index) =
+            danmakuIdentityHash(server, workId, sourceKey, line, name, at)
 
         fun rememberAutoEpisode(server: String, choice: DanmakuChoice) {
             if (server.isBlank()) return
@@ -157,9 +162,9 @@ internal class DanmakuPreferences(context: Context) {
         fun preferredAutoEpisode(server: String): DanmakuChoice? {
             if (server.isBlank()) return null
             val now = System.currentTimeMillis()
-            val key = autoEpisodeHash(server)
             synchronized(owner.autoMatchesLock) {
                 val entries = owner.readAutoMatchesLocked()
+                val key = autoEpisodeHash(server).takeIf { it in entries } ?: autoEpisodeHash(server, originalIndex)
                 val existing = entries[key] ?: return null
                 if (existing.savedAt <= 0L || now - existing.savedAt !in 0 until danmakuTrackTtlMs) {
                     entries.remove(key)

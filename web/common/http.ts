@@ -6,13 +6,15 @@ export class HttpStatusError extends Error {
   readonly status: number
   readonly errorKind?: string
   readonly retryable?: boolean
+  readonly retryAfterMs?: number
 
-  constructor(status: number, errorKind?: string, retryable?: boolean) {
+  constructor(status: number, errorKind?: string, retryable?: boolean, retryAfterMs?: number) {
     super(`HTTP ${status}`)
     this.name = 'HttpStatusError'
     this.status = status
     this.errorKind = errorKind
     this.retryable = retryable
+    this.retryAfterMs = retryAfterMs
   }
 }
 
@@ -25,13 +27,22 @@ export function parseJson(text: string, fields = integerFields): unknown {
     typeof value === 'number' && fields.has(key) && context?.source ? context.source : value)
 }
 
-async function readBounded<T>(response: Response, limit: number, consume: (bytes: Uint8Array) => void, result: (size: number) => T): Promise<T> {
+function retryAfterMs(response: Response) {
+  const value = response.headers.get('Retry-After')
+  if (!value) return
+  if (/^\d+$/.test(value)) return Number(value) * 1000
+  const time = Date.parse(value)
+  if (Number.isFinite(time)) return Math.max(0, time - Date.now())
+}
+
+export async function readBounded<T>(response: Response, limit: number, consume: (bytes: Uint8Array) => void | Promise<void>, result: (size: number) => T): Promise<T> {
   if (!response.ok || Number(response.headers.get('Content-Length')) > limit) {
     void response.body?.cancel().catch(() => {})
     if (!response.ok) throw new HttpStatusError(
       response.status,
       response.headers.get('X-TigerTV-Error') ?? undefined,
       response.headers.get('X-TigerTV-Retryable') === '1',
+      response.status === 429 ? retryAfterMs(response) : undefined,
     )
     throw new Error('响应过大')
   }
@@ -44,7 +55,8 @@ async function readBounded<T>(response: Response, limit: number, consume: (bytes
       if (done) break
       bytes += value.byteLength
       if (bytes > limit) throw new Error('响应过大')
-      consume(value)
+      const pending = consume(value)
+      if (pending) await pending
     }
     return result(bytes)
   } finally {

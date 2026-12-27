@@ -65,14 +65,17 @@ class HistoryStore internal constructor(
     suspend fun recordPlayback(
         workId: String, site: String, line: String, episode: String,
         source: SearchResult, index: Int,
-        cardSource: SearchResult = source, cardPoster: String? = null, uniqueEpisode: Boolean = false,
+        cardSource: SearchResult = source, cardPoster: String? = null, uniqueEpisode: Boolean? = null,
     ) = playbackMutex.withLock {
         require(workId.isNotBlank() && site.isNotBlank() && line.isNotBlank() && source.site == site)
         val saved = readPlayedSources(checkDisk = false).stored
-        val sourceKey = source.coverKey
-        val work = saved.byWork[workId]
-        val bookmark = PlaybackBookmark(line, episode, index)
-        val resources = work?.resources.orEmpty() + (sourceKey to bookmark)
+        val sourceKey = source.resourceId.key
+        val owner = saved.ownerId(workId, sourceKey)
+        val standalone = if (source.siteKey == SHELF_SITE && sourceKey != owner) saved.byWork[sourceKey] else null
+        val work = saved.byWork[owner] ?: standalone
+        val bookmark = PlaybackBookmark(line, episode, index, uniqueEpisode)
+        val resources = if (work?.resources?.get(sourceKey) == bookmark) work.resources
+            else work?.resources.orEmpty() + (sourceKey to bookmark)
         val previous = work?.recent?.takeIf { work.site == site && work.sourceKey == sourceKey }
         val progress = previous?.progressPercent?.takeIf { work.resources[sourceKey] == bookmark }
         val recent = RecentPlaybackMetadata(
@@ -82,18 +85,18 @@ class HistoryStore internal constructor(
             cardSource = work?.recent?.cardSource ?: cardSource,
             cardPoster = cardPoster ?: work?.recent?.cardPoster,
         )
-        var positions = work?.positions.orEmpty()
-        if (uniqueEpisode) {
-            val lines = positions[sourceKey].orEmpty()
-            val entries = lines[line].orEmpty()
-            val previousPosition = entries.uniquePosition(episode)
-            val key = episodePositionKey(episode, index)
-            if (previousPosition != null && previousPosition.key != key) {
-                val moved = entries - previousPosition.key + (key to previousPosition.value)
-                positions = positions + (sourceKey to (lines + (line to moved)))
+        val positions = work?.positions.orEmpty().toMutableMap()
+        val records = saved.byWork.toMutableMap()
+        if (standalone != null) {
+            records.remove(sourceKey)
+            val local = standalone.positions[sourceKey].orEmpty()
+            val merged = positions[sourceKey].orEmpty()
+            positions[sourceKey] = (local.keys + merged.keys).associateWith { name ->
+                local[name].orEmpty() + merged[name].orEmpty()
             }
         }
-        val byWork = pruneWorks(saved.byWork + (workId to WorkPlayback(site, resources, positions, recent, sourceKey)))
+        records[owner] = WorkPlayback(site, resources, positions, recent, sourceKey)
+        val byWork = pruneWorks(records)
         val updated = saved.copy(recentSite = site, recentSiteKey = source.siteKey, byWork = byWork)
         if (updated != saved) savePlayedSources(updated)
     }
@@ -104,31 +107,28 @@ class HistoryStore internal constructor(
     ) = playbackMutex.withLock {
         require(workId.isNotBlank() && site.isNotBlank() && line.isNotBlank() && sourceKey.isNotBlank() && positionMillis >= 0)
         val saved = readPlayedSources(checkDisk = false).stored
-        val work = saved.byWork[workId] ?: return@withLock
-        val positionKey = episodePositionKey(episode, index)
+        val owner = saved.ownerId(workId, sourceKey)
+        val work = saved.byWork[owner] ?: return@withLock
+        val bookmark = work.resources[sourceKey]?.takeIf { it.line == line && it.episode == episode && it.index == index }
+        val positionKey = episodePositionKey(episode, index, bookmark?.unique)
         val sitePositions = work.positions[sourceKey].orEmpty()
         val priorPosition = sitePositions[line]?.get(positionKey)
-        val recent = work.recent?.let {
-            if (work.site == site && work.sourceKey == sourceKey && work.resources[sourceKey] == PlaybackBookmark(line, episode, index)) {
-                it.copy(progressPercent = progressPercent ?: it.progressPercent.takeIf { positionMillis == priorPosition })
-            } else it
-        }
-        if (priorPosition == positionMillis && recent == work.recent) return@withLock
+        val recent = work.recent
+        val updateProgress = recent != null && work.site == site && work.sourceKey == sourceKey && bookmark != null
+        val progress = if (updateProgress) progressPercent ?: recent.progressPercent.takeIf { positionMillis == priorPosition }
+            else recent?.progressPercent
+        if (priorPosition == positionMillis && progress == recent?.progressPercent) return@withLock
         val currentEpisodes = sitePositions[line].orEmpty()
-        val episodes = if (currentEpisodes.size < productDefaults.maxEpisodePositions || positionKey in currentEpisodes) {
-            currentEpisodes + (positionKey to positionMillis)
-        } else {
-            val trimmed = LinkedHashMap<String, Long>(productDefaults.maxEpisodePositions + 2)
-            var skip = currentEpisodes.size - productDefaults.maxEpisodePositions + 1
-            for ((k, v) in currentEpisodes) {
-                if (skip > 0) skip-- else trimmed[k] = v
+        val positions = if (priorPosition == positionMillis) work.positions else {
+            val episodes = LinkedHashMap(currentEpisodes)
+            if (priorPosition == null) {
+                while (episodes.size >= productDefaults.maxEpisodePositions) episodes.remove(episodes.keys.first())
             }
-            trimmed[positionKey] = positionMillis
-            trimmed
+            episodes[positionKey] = positionMillis
+            work.positions + (sourceKey to (sitePositions + (line to episodes)))
         }
-        val positions = work.positions + (sourceKey to (sitePositions + (line to episodes)))
-        val updated = saved.copy(byWork = saved.byWork + (workId to work.copy(positions = positions, recent = recent)))
-        savePlayedSources(updated)
+        val updated = work.copy(positions = positions, recent = recent?.copy(progressPercent = progress))
+        savePlayedSources(saved.copy(byWork = saved.byWork + (owner to updated)))
     }
 
     private fun pruneWorks(byWork: Map<String, WorkPlayback>): Map<String, WorkPlayback> {
@@ -200,22 +200,23 @@ data class PlaybackHistory internal constructor(
     internal val byWork: Map<String, WorkPlayback> = emptyMap(),
     internal val recentSiteKey: String? = null,
 ) {
-    fun bookmark(workId: String, source: SearchResult): PlaybackBookmark? =
-        byWork[workId]?.resources?.get(source.coverKey)
-
-    fun position(workId: String, source: SearchResult, line: PlaybackSource, index: Int): Long {
-        return line.position(byWork[workId]?.positions?.get(source.coverKey)?.get(line.id), index)
+    internal fun ownerId(workId: String, sourceKey: String): String {
+        if (workId != sourceKey) return workId
+        return byWork.entries.singleOrNull { it.key != workId && sourceKey in it.value.resources }?.key ?: workId
     }
 
-    fun preferredSource(work: VideoWork, available: List<SearchResult> = work.sources): SearchResult {
-        val saved = byWork[work.id]
-        val savedSiteKey = saved?.recent?.source?.siteKey
-        return available.firstOrNull {
-            saved?.sourceKey != null && it.coverKey == saved.sourceKey &&
-                (savedSiteKey == null || savedSiteKey == it.siteKey)
-        } ?: available.firstOrNull {
-            if (recentSiteKey != null) it.siteKey == recentSiteKey else !it.ambiguousSiteName && it.site == recentSite
-        } ?: available.firstOrNull() ?: work.sources.first()
+    private fun record(workId: String, source: SearchResult): WorkPlayback? {
+        val key = source.resourceId.key
+        val work = byWork[ownerId(workId, key)]
+        if (source.siteKey != SHELF_SITE || work?.resources?.containsKey(key) == true) return work
+        return byWork[key]
+    }
+
+    fun bookmark(workId: String, source: SearchResult): PlaybackBookmark? =
+        record(workId, source)?.resources?.get(source.resourceId.key)
+
+    fun position(workId: String, source: SearchResult, line: PlaybackSource, index: Int): Long {
+        return line.position(record(workId, source)?.positions?.get(source.resourceId.key)?.get(line.id), index)
     }
 
     fun cardSource(workId: String): SearchResult? = byWork[workId]?.recent?.cardSource

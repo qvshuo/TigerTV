@@ -4,20 +4,30 @@ import { sourceFrom, vodPage, workId, type Site, type Source, type Work } from '
 
 type GatewaySite = Site & { gateway: string }
 
+export type SearchIndex = {
+  works: Map<string, Work>
+  order: Map<string, number>
+  completed: Set<string>
+  seen: Map<string, Set<number>>
+}
+
 export async function searchSites<T extends GatewaySite>(
   config: T[],
   signal: AbortSignal,
   getPage: (site: T, page: number, signal: AbortSignal) => Promise<unknown>,
   normalizePoster: (value: string) => string,
-  changed?: (works: Map<string, Work>, completed: Set<string>) => void,
+  changed?: (index: SearchIndex) => void,
 ) {
   const order = new Map(config.map((site, index) => [site.gateway, index]))
   const completed = new Set<string>()
   const works = new Map<string, Work>()
+  const seen = new Map<string, Set<number>>()
+  const index = { works, order, completed, seen }
   let sourceCount = 0
   async function searchSite(site: T, siteIndex: number) {
     const budget = AbortSignal.any([signal, AbortSignal.timeout(networkTimeouts.searchSiteMs)])
     const resourceIds = new Set<number>()
+    seen.set(site.gateway, resourceIds)
     let complete = true
     try {
       for (let page = 1; page <= productDefaults.searchMaxPages; page++) {
@@ -45,7 +55,7 @@ export async function searchSites<T extends GatewaySite>(
           }
           insert.sources.splice(insert.index++, 0, source)
         }
-        if (inserts.size) changed?.(works, completed)
+        if (inserts.size) changed?.(index)
         if (!rows.length || page >= pages) break
         if (page === productDefaults.searchMaxPages) throw new Error(`搜索分页超过 ${productDefaults.searchMaxPages} 页`)
       }
@@ -61,5 +71,5 @@ export async function searchSites<T extends GatewaySite>(
   }))
   signal.throwIfAborted()
   const failures = config.length - completed.size
-  return { works: [...works.values()], completed, failures, sourceCount }
+  return { index, failures, sourceCount }
 }

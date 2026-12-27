@@ -43,7 +43,7 @@ for name in files:
     path = Path(name)
     if not (root / path).is_file():
         continue
-    if not name.startswith(active) or path.suffix not in {".kt", ".kts", ".ts", ".svelte", ".mjs", ".yml", ".yaml"}:
+    if not name.startswith(active) or path.suffix not in {".kt", ".kts", ".ts", ".js", ".mjs", ".yml", ".yaml"}:
         continue
     if is_test_file(path):
         continue

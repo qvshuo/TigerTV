@@ -1,4 +1,4 @@
-type InFlightEntry<T> = { promise: Promise<T>; controller: AbortController; waiters: number }
+type InFlightEntry<T> = { promise: Promise<T>; controller: AbortController; waiters: number; fresh: boolean }
 
 export function createInFlightDeduper<T = unknown>() {
   const inFlight = new Map<string, InFlightEntry<unknown>>()
@@ -31,27 +31,31 @@ export function createInFlightDeduper<T = unknown>() {
     })
   }
 
-  return {
-    join<V = T>(key: string, signal: AbortSignal): Promise<V> | undefined {
-      const entry = inFlight.get(key) as InFlightEntry<V> | undefined
-      if (entry && !entry.controller.signal.aborted) return wait(key, entry, signal)
-    },
-    dedupe<V = T>(key: string, signal: AbortSignal, start: (shared: AbortSignal) => Promise<V>): Promise<V> {
-      if (signal.aborted) return Promise.reject(signal.reason)
-      const existing = inFlight.get(key) as InFlightEntry<V> | undefined
-      let entry = existing && !existing.controller.signal.aborted ? existing : undefined
-      if (!entry) {
-        const controller = new AbortController()
-        const promise = start(controller.signal).finally(() => {
-          if (inFlight.get(key) === entry) inFlight.delete(key)
-        })
-        promise.catch(() => {})
-        entry = { controller, waiters: 0, promise }
-        inFlight.set(key, entry as InFlightEntry<unknown>)
-      }
-      return wait(key, entry, signal)
-    },
+  function join<V = T>(key: string, signal: AbortSignal, fresh = false): Promise<V> | undefined {
+    const entry = inFlight.get(key) as InFlightEntry<V> | undefined
+    if (entry && (!fresh || entry.fresh) && !entry.controller.signal.aborted) return wait(key, entry, signal)
   }
+
+  function dedupe<V = T>(
+    key: string, signal: AbortSignal,
+    start: (shared: AbortSignal, isCurrent: () => boolean) => Promise<V>,
+    fresh = false,
+  ): Promise<V> {
+    if (signal.aborted) return Promise.reject(signal.reason)
+    const pending = join<V>(key, signal, fresh)
+    if (pending) return pending
+    const controller = new AbortController()
+    const isCurrent = () => inFlight.get(key)?.controller === controller
+    const promise = start(controller.signal, isCurrent).finally(() => {
+      if (isCurrent()) inFlight.delete(key)
+    })
+    promise.catch(() => {})
+    const entry = { controller, waiters: 0, promise, fresh }
+    inFlight.set(key, entry)
+    return wait(key, entry, signal)
+  }
+
+  return { join, dedupe }
 }
 
 export const { join: joinRequest, dedupe: dedupeRequest } = createInFlightDeduper()

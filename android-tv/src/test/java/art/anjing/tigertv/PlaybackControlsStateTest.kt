@@ -28,10 +28,8 @@ class PlaybackControlsStateTest {
         assertEquals(90_000L, controls.seek?.targetMillis)
         controls = controls.right(4_000, repeated = true)
         assertEquals(150_000L, controls.seek?.targetMillis)
-        assertEquals(60_000L, controls.seek?.stepMillis)
         controls = controls.adjustSeek(-1, 50_000, 3_600_000, true, 21, 4_200, repeated = true)
         assertEquals(140_000L, controls.seek?.targetMillis)
-        assertEquals(10_000L, controls.seek?.stepMillis)
         assertEquals(-1, controls.seek?.direction)
     }
 

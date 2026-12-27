@@ -1,4 +1,4 @@
-import { catalogUrl } from '../../common/catalog.ts'
+import { catalogId, catalogUrl, detailRow, vodPage } from '../../common/catalog.ts'
 import danmakuSelection from '../../../shared/danmaku-selection.json' with { type: 'json' }
 import doubanCategories from '../../../shared/douban-categories.json' with { type: 'json' }
 import networkTimeouts from '../../../shared/network-timeouts.json' with { type: 'json' }
@@ -6,9 +6,9 @@ import productDefaults from '../../../shared/product-defaults.json' with { type:
 import { isIP } from 'node:net'
 import { gzip } from 'node:zlib'
 import { promisify } from 'node:util'
-import { ByteLruCache, LruCache } from '../../common/lru.ts'
+import { WeightedLruCache, LruCache } from '../../common/lru.ts'
 import { classifyDanmakuUpstream, DanmakuServiceError } from '../../common/danmaku-errors.ts'
-import { object, parseJson, readBytes, readText } from '../../common/http.ts'
+import { HttpStatusError, object, parseJson, readBytes, readText } from '../../common/http.ts'
 import { createInFlightDeduper } from '../../common/in-flight.ts'
 import { hotLimit, posterRoute } from '../../common/douban.ts'
 import { filterConfigSites } from '../../common/source-config.ts'
@@ -70,6 +70,7 @@ const hotCacheTtlMs = 5 * 60_000
 const posterCacheTtlMs = 30 * 60_000
 
 type DanmakuCacheEntry = {
+  savedAt: number
   raw: Uint8Array<ArrayBuffer>
   gzip?: Uint8Array<ArrayBuffer>
   gzipPromise?: Promise<Uint8Array<ArrayBuffer>>
@@ -84,14 +85,15 @@ export function createMetadata(sites: Map<string, Site>, origin = '', requestUps
   const upstreamLimit = 20
   const backgroundLimit = 16
   let pending = 0
-  const danmakuCache = new ByteLruCache<DanmakuCacheEntry>(maxDanmakuCacheBytes)
+  const danmakuCache = new WeightedLruCache<DanmakuCacheEntry>(maxDanmakuCacheBytes)
   const metadataFlights = createInFlightDeduper<string | Uint8Array | null>()
-  const danmakuFlights = createInFlightDeduper<Uint8Array<ArrayBuffer>>()
+  const danmakuFlights = createInFlightDeduper<DanmakuCacheEntry>()
   const hotCache = new LruCache<string>(32, hotCacheTtlMs)
-  const posterCache = new ByteLruCache<BytesCacheEntry>(maxPosterCacheBytes, 128)
-  const catalogCache = new ByteLruCache<BytesCacheEntry>(maxCatalogCacheBytes, 256)
+  const posterCache = new WeightedLruCache<BytesCacheEntry>(maxPosterCacheBytes, 128)
+  const catalogCache = new WeightedLruCache<BytesCacheEntry>(maxCatalogCacheBytes, 256)
 
   async function serveDanmaku(key: string, entry: DanmakuCacheEntry, request: Request, headers: Headers) {
+    headers.set('Age', String(Math.max(0, Math.floor((Date.now() - entry.savedAt) / 1000))))
     headers.append('Vary', 'Accept-Encoding')
     headers.set('Content-Type', 'application/json; charset=utf-8')
     if (entry.raw.byteLength >= 1024 && request.headers.get('Accept-Encoding')?.toLowerCase().includes('gzip')) {
@@ -122,13 +124,14 @@ export function createMetadata(sites: Map<string, Site>, origin = '', requestUps
       headers.set('Vary', 'Origin')
       if (request.headers.get('Origin') === origin) {
         headers.set('Access-Control-Allow-Origin', origin)
-        headers.set('Access-Control-Expose-Headers', 'X-TigerTV-Error, X-TigerTV-Retryable')
+        headers.set('Access-Control-Expose-Headers', 'X-TigerTV-Error, X-TigerTV-Retryable, Retry-After, Age')
       }
     }
     const json = (value: unknown, status = 200) => Response.json(value, { status, headers })
     const fail = (status: number, error: string) => json({ error }, status)
     if (request.method !== 'GET') return fail(405, 'GET required')
     const inbound = new URL(request.url)
+    const refresh = request.headers.get('Cache-Control')?.includes('no-cache') === true
     const route = inbound.pathname.slice(metadataPrefix.length)
     if (route === 'config' && !inbound.search) return json({ api_site: catalog, defaultDanmaku: Boolean(danmakuBase) })
 
@@ -174,19 +177,18 @@ export function createMetadata(sites: Map<string, Site>, origin = '', requestUps
       } else return fail(404, 'Unknown metadata route')
 
       const cacheKey = target.href
-      const bypassCache = danmakuRoute === 'api/v2/search/anime' &&
-        request.headers.get('Cache-Control')?.includes('no-cache') === true
+      const bypassCache = danmakuRoute === 'api/v2/search/anime' && refresh
       const cached = bypassCache ? undefined : danmakuCache.get(cacheKey)
       if (cached) return serveDanmaku(cacheKey, cached, request, headers)
 
       if (request.signal.aborted) return fail(502, 'Upstream metadata unavailable')
-      let flight = bypassCache ? undefined : danmakuFlights.join(cacheKey, request.signal)
+      let flight = danmakuFlights.join(cacheKey, request.signal, bypassCache)
       if (!flight) {
         if (pending >= upstreamLimit) return fail(503, 'Metadata busy')
         const ttl = danmakuTtl
         const isTrack = danmakuTrack
         const requestTimeout = timeout ?? upstreamTimeout
-        const work = async (sharedSignal: AbortSignal) => {
+        const work = async (sharedSignal: AbortSignal, isCurrent: () => boolean) => {
           pending++
           try {
             const response = await requestUpstream(target, {
@@ -206,28 +208,26 @@ export function createMetadata(sites: Map<string, Site>, origin = '', requestUps
                     Array.isArray((record.bangumi as Record<string, unknown>).episodes) &&
                     ((record.bangumi as Record<string, unknown>).episodes as unknown[]).length > 0)
               )
-            if (eligible) {
-              danmakuCache.set(cacheKey, { raw, expiresAt: Date.now() + ttl, size: raw.byteLength })
-            }
-            return raw
+            const savedAt = Date.now()
+            const entry = { raw, savedAt, expiresAt: savedAt + ttl, size: raw.byteLength }
+            if (eligible && isCurrent()) danmakuCache.set(cacheKey, entry)
+            return entry
           } finally {
             pending--
           }
         }
-        flight = bypassCache
-          ? work(request.signal)
-          : danmakuFlights.dedupe(cacheKey, request.signal, work)
+        flight = danmakuFlights.dedupe(cacheKey, request.signal, work, bypassCache)
       }
       try {
-        const raw = await flight
-        const cachedEntry = danmakuCache.get(cacheKey)
-        const entry = cachedEntry?.raw === raw ? cachedEntry : { raw, expiresAt: 0, size: 0 }
-        return serveDanmaku(cacheKey, entry, request, headers)
+        return serveDanmaku(cacheKey, await flight, request, headers)
       } catch (error) {
         if (request.signal.aborted) return fail(502, 'Upstream metadata unavailable')
         const classified = classifyDanmakuUpstream(error)
         console.warn('[metadata:danmaku]', danmakuRoute, classified.reason)
         headers.set('X-TigerTV-Error', classified.kind)
+        if (error instanceof HttpStatusError && error.retryAfterMs !== undefined) {
+          headers.set('Retry-After', String(Math.ceil(error.retryAfterMs / 1000)))
+        }
         if (classified.retryable) headers.set('X-TigerTV-Retryable', '1')
         return fail(classified.status, classified.message)
       }
@@ -266,7 +266,7 @@ export function createMetadata(sites: Map<string, Site>, origin = '', requestUps
         target = catalogUrl(site.api, { id })
         fields = detailFields
       }
-      const cachedCatalog = catalogCache.get(target.href)
+      const cachedCatalog = refresh ? undefined : catalogCache.get(target.href)
       if (cachedCatalog) {
         headers.set('Content-Type', 'application/json; charset=utf-8')
         return new Response(cachedCatalog.raw as BodyInit, { headers })
@@ -274,7 +274,7 @@ export function createMetadata(sites: Map<string, Site>, origin = '', requestUps
     } else return fail(404, 'Unknown metadata route')
 
     const flightKey = operation + ':' + target.href
-    async function load(signal: AbortSignal) {
+    async function load(signal: AbortSignal, isCurrent: () => boolean) {
       const response = await requestUpstream(target, {
         headers: upstreamHeaders, redirect: 'error',
         signal: AbortSignal.any([signal, AbortSignal.timeout(timeout ?? upstreamTimeout)]),
@@ -299,14 +299,25 @@ export function createMetadata(sites: Map<string, Site>, origin = '', requestUps
         const list = rows.map(row => pick(object(row), fields!))
         const payload = operation === 'search' ? { code: data.code, pagecount: data.pagecount, list } : { code: data.code, list }
         const body = new TextEncoder().encode(JSON.stringify(payload))
-        if (list.length) catalogCache.set(target.href, { raw: body, expiresAt: Date.now() + catalogCacheTtlMs, size: body.byteLength })
+        if (list.length && isCurrent()) {
+          try {
+            if (operation === 'detail') detailRow(data, Number(inbound.searchParams.get('id')))
+            else {
+              vodPage(data)
+              for (const row of list) catalogId(row)
+            }
+          } catch {
+            return body
+          }
+          catalogCache.set(target.href, { raw: body, expiresAt: Date.now() + catalogCacheTtlMs, size: body.byteLength })
+        }
         return body
       }
       const { subject_collection_items: rows } = object(JSON.parse(text))
       if (!Array.isArray(rows)) throw new Error('Invalid recommendation response')
       const projected = rows.slice(0, hotLimit).map(value => {
         const row = object(value)
-        return { id: row.id, title: row.title, year: row.year, pic: { large: object(row.pic).large }, rating: { value: object(row.rating).value } }
+        return { id: row.id, title: row.title, year: row.year, episodes_info: row.episodes_info, pic: { large: object(row.pic).large }, rating: { value: object(row.rating).value } }
       })
       const body = JSON.stringify({ subject_collection_items: projected })
       if (projected.length) hotCache.set(target.href, body)
@@ -315,7 +326,7 @@ export function createMetadata(sites: Map<string, Site>, origin = '', requestUps
     if (pending >= (operation === 'detail' ? upstreamLimit : backgroundLimit)) return fail(503, 'Metadata busy')
     pending++
     try {
-      const body = await metadataFlights.dedupe(flightKey, request.signal, load)
+      const body = await metadataFlights.dedupe(flightKey, request.signal, load, !!fields && refresh)
       if (body === null) return fail(502, 'Upstream poster unavailable')
       headers.set('Content-Type', poster ? 'image/jpeg' : 'application/json; charset=utf-8')
       if (poster) headers.set('Cache-Control', 'public, max-age=86400')

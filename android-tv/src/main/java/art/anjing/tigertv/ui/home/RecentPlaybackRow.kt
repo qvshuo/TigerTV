@@ -73,7 +73,6 @@ internal fun RecentPlaybackRow(
             visible.forEach { item ->
                 key(item.workId) {
                     MediaCard(onClick = { onSelect(item) }, onLongClick = { onRemove(item) },
-                        outlined = true,
                         modifier = Modifier.weight(1f).semantics { onLongClick(label = "从继续观看移除", action = null) }
                         .then(if (restoreId == item.workId) Modifier.focusRequester(target) else Modifier)
                         .testTag("recent-card")) {

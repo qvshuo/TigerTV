@@ -19,17 +19,14 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.tv.material3.MaterialTheme
-import androidx.tv.material3.Surface
-import androidx.tv.material3.SurfaceDefaults
 import androidx.tv.material3.Text
+import art.anjing.tigertv.ui.theme.FloatingPanel
 import art.anjing.tigertv.core.danmakuRenderRules
 import art.anjing.tigertv.ui.components.ActionButton
 import art.anjing.tigertv.ui.components.SelectionChip
 import art.anjing.tigertv.ui.components.TvTextInput
 import art.anjing.tigertv.ui.components.UiMetrics
 import art.anjing.tigertv.ui.components.UiSpacing
-import art.anjing.tigertv.ui.components.primaryActionBorder
-import art.anjing.tigertv.ui.components.primaryActionColors
 import art.anjing.tigertv.ui.requestFocusSafely
 import kotlinx.coroutines.delay
 
@@ -73,8 +70,7 @@ internal fun DanmakuPlayback(
         LaunchedEffect(state.isConfigured) { requestFocusSafely(entry) }
         BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = UiMetrics.pageHorizontalPadding, vertical = 28.dp), contentAlignment = Alignment.Center) {
             val dialogHeight = maxHeight
-            Surface(modifier = Modifier.widthIn(max = UiMetrics.dialogMaxWidth).fillMaxWidth(), shape = MaterialTheme.shapes.extraLarge,
-                colors = SurfaceDefaults.colors(containerColor = MaterialTheme.colorScheme.surface)) {
+            FloatingPanel(Modifier.widthIn(max = UiMetrics.dialogMaxWidth).fillMaxWidth()) {
                 LazyColumn(Modifier.fillMaxWidth().heightIn(max = dialogHeight).testTag("danmaku-options")
                     .semantics { stateDescription = if (busy) "加载中" else "就绪" },
                     contentPadding = PaddingValues(horizontal = UiMetrics.dialogPadding, vertical = UiSpacing.lg),
@@ -84,8 +80,7 @@ internal fun DanmakuPlayback(
                         item { Text("未设置弹幕服务地址", style = MaterialTheme.typography.bodyMedium) }
                         item {
                             ActionButton(onClick = onSettings, height = UiMetrics.compactControlHeight,
-                                colors = primaryActionColors(),
-                                border = primaryActionBorder(),
+                                primary = true,
                                 modifier = Modifier.focusRequester(entry).testTag("danmaku-open-settings")) {
                                 Text("前往设置")
                             }
@@ -98,8 +93,7 @@ internal fun DanmakuPlayback(
                                     hint = "作品名称", height = UiMetrics.compactControlHeight)
                                 ActionButton(onClick = ::match, enabled = keyword.isNotBlank(),
                                     height = UiMetrics.compactControlHeight,
-                                    colors = primaryActionColors(),
-                                    border = primaryActionBorder(),
+                                    primary = true,
                                     modifier = Modifier.testTag("danmaku-search")) { Text("搜索") }
                             }
                         }

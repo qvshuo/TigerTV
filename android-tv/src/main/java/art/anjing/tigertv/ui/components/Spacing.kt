@@ -13,10 +13,11 @@ object UiSpacing {
 
 object UiMetrics {
     const val focusedScale = 1.05f
+    const val pressedScale = 0.95f
     const val cardFocusScale = 1.04f
     const val choiceFocusScale = 1.03f
     const val iconFocusScale = 1.08f
-    val choiceHeight = 36.dp
+    val choiceHeight = 40.dp
     val pageHorizontalPadding = 48.dp
     val pageVerticalPadding = 20.dp
     val cardGridHorizontalPadding = UiSpacing.compact
@@ -35,5 +36,4 @@ object UiMetrics {
     val dialogMaxWidth = 760.dp
     val dialogPadding = 32.dp
     val posterWidth = 128.dp
-    val posterHeight = 192.dp
 }

@@ -1,15 +1,14 @@
 import { webUrl } from './api.ts'
-import type PlayerComponent from './Player.svelte'
 
-export function playerWarmup() {
-  let Player = $state<typeof PlayerComponent>()
-  let playerLoadFailed = $state(false)
-  let playerModulePromise: Promise<typeof import('./Player.svelte')> | undefined
+export function playerWarmup(changed: () => void) {
+  let Player: typeof import('./player.js').default | undefined
+  let playerLoadFailed = false
+  let playerModulePromise: Promise<typeof import('./player.js')> | undefined
   const preconnectedOrigins = new Set<string>()
   let activeWarmup: { targetUrl: string; controller: AbortController } | undefined
 
   function preload() {
-    playerModulePromise ??= import('./Player.svelte').catch(error => {
+    playerModulePromise ??= import('./player.js').catch(error => {
       playerModulePromise = undefined
       throw error
     })
@@ -21,8 +20,11 @@ export function playerWarmup() {
     if (Player) return
     playerLoadFailed = false
     preload()
-    void playerModulePromise!.then(module => { Player = module.default }).catch(() => {
-      if (currentRouteId() === expectedId) playerLoadFailed = true
+    void playerModulePromise!.then(module => { Player = module.default; changed() }).catch(() => {
+      if (currentRouteId() === expectedId) {
+        playerLoadFailed = true
+        changed()
+      }
     })
   }
 
@@ -72,6 +74,5 @@ export function playerWarmup() {
     preload,
     load,
     sync,
-    stop,
   }
 }

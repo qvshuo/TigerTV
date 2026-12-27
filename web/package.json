@@ -7,22 +7,18 @@
     "build": "bun --bun vite build --config player/vite.config.ts",
     "build:shelf": "bun --bun vite build --config shelf/vite.config.ts",
     "start": "bun player/server/index.ts",
-    "check": "bun --bun svelte-check --tsconfig ./tsconfig.json",
-    "check:shelf": "bun --bun svelte-check --tsconfig ./shelf/tsconfig.json",
+    "check": "bun --bun tsc -p ./tsconfig.json && bun --bun tsc -p ./tsconfig.json --checkJs --noImplicitAny false",
+    "check:shelf": "bun --bun tsc -p ./shelf/tsconfig.json && bun --bun tsc -p ./shelf/tsconfig.json --checkJs --noImplicitAny false",
     "test": "bun test"
   },
   "dependencies": {
-    "@lucide/svelte": "1.96.0",
     "@videojs/hlsjs-video": "10.10.0",
     "@videojs/html": "10.10.0",
-    "hls.js": "1.7.4",
-    "svelte": "5.63.0"
+    "hls.js": "1.7.4"
   },
   "devDependencies": {
-    "@sveltejs/vite-plugin-svelte": "7.4.0",
     "@types/bun": "1.5.0",
     "@types/node": "26.6.12",
-    "svelte-check": "4.8.2",
     "typescript": "6.0.3",
     "vite": "8.4.6"
   },

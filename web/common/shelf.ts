@@ -12,6 +12,7 @@ export type SubscriptionRow = {
   name: string
   poster: string
   status: 'active' | 'ended'
+  latestEpisode: string | null
   lastNew: number
   checked: number
   due: number
@@ -19,12 +20,10 @@ export type SubscriptionRow = {
 }
 export type Subscription = SubscriptionRow & {
   workId: string
-  latest: number
-  saved: number
   pending: number
   missing: number
   retries: number
-  episodes: Episode[]
+  episodes?: Episode[]
 }
 export type Progress = {
   revision: string
@@ -36,13 +35,11 @@ export type ShelfSettings = {
   defaultMediaDir: string
 }
 export type StorageStatus = {
-  path: string
   writable: boolean
   lowSpace: boolean
   error: string
   totalBytes: number
   availableBytes: number
-  cacheBytes: number
   minFreeBytes: number
 }
 export type State = Progress & {
