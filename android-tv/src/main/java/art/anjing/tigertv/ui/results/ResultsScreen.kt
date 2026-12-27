@@ -116,7 +116,7 @@ fun ResultsScreen(
                 )
                 else -> ResultsGrid(
                     works = viewModel.works,
-                    headerFocused = headerFocused,
+                    keepHeaderFocus = viewModel.isLibraryBrowse && headerFocused,
                     viewModel = viewModel,
                     restoreWorkId = viewModel.detail.returnWorkId,
                     onFocusRestored = viewModel.detail::clearReturnWork,
@@ -135,7 +135,7 @@ fun ResultsScreen(
 private fun ResultsGrid(
     works: List<VideoWork>,
     viewModel: TigerTVViewModel,
-    headerFocused: Boolean,
+    keepHeaderFocus: Boolean,
     restoreWorkId: String?,
     onFocusRestored: () -> Unit,
     coverFallbacks: Map<String, String>,
@@ -153,21 +153,23 @@ private fun ResultsGrid(
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
 
     // Navigation must finish and the restored card must attach before requesting focus.
-    LaunchedEffect(lifecycleState, restoreWorkId, headerFocused) {
+    LaunchedEffect(lifecycleState, restoreWorkId, keepHeaderFocus, focusWorkId) {
         if (lifecycleState != Lifecycle.State.RESUMED) return@LaunchedEffect
-        val filtering = viewModel.isLibraryBrowse && viewModel.submittedKeyword.isNotEmpty()
-        if (headerFocused) initialFocusDone = true
-        if (!headerFocused && (restoreWorkId != null || (!initialFocusDone && !filtering))) {
-            if (gridState.layoutInfo.visibleItemsInfo.none { it.key == focusWorkId }) {
-                gridState.scrollToItem(focusIndex)
-            }
-            val visible = withTimeoutOrNull(2_000) {
-                snapshotFlow { gridState.layoutInfo.visibleItemsInfo.any { it.key == focusWorkId } }.first { it }
-            } == true
-            if (visible) requestFocusSafely(cardFocusRequester)
+        if (keepHeaderFocus) {
             initialFocusDone = true
-            if (restoreWorkId != null) onFocusRestored()
+            return@LaunchedEffect
         }
+        val filtering = viewModel.isLibraryBrowse && viewModel.submittedKeyword.isNotEmpty()
+        if (restoreWorkId == null && (initialFocusDone || filtering)) return@LaunchedEffect
+        if (gridState.layoutInfo.visibleItemsInfo.none { it.key == focusWorkId }) {
+            gridState.scrollToItem(focusIndex)
+        }
+        val visible = withTimeoutOrNull(2_000) {
+            snapshotFlow { gridState.layoutInfo.visibleItemsInfo.any { it.key == focusWorkId } }.first { it }
+        } == true
+        if (visible) requestFocusSafely(cardFocusRequester)
+        initialFocusDone = true
+        if (restoreWorkId != null) onFocusRestored()
     }
 
     CompositionLocalProvider(LocalBringIntoViewSpec provides CardFocusScroll) {

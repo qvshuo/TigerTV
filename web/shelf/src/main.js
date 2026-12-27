@@ -156,14 +156,17 @@ async function runSearchRequest(query) {
   const signal = beginRequest()
   search = { kind: 'loading', query }
   render()
+  document.getElementById('search-heading')?.focus({ preventScroll: true })
   try {
     const works = await api('search', { query }, signal)
     if (!signal.aborted) search = { kind: 'ready', query, works }
   } catch (error) {
     if (!signal.aborted) search = { kind: 'failed', query, error: error instanceof Error ? error.message : '搜索失败' }
-  } finally {
-    if (!signal.aborted) render()
   }
+  if (signal.aborted) return
+  const focusResults = document.querySelector('#search-heading:focus-visible')
+  render()
+  if (focusResults) main.querySelector('.poster-card')?.focus()
 }
 
 function applyRoute(next) {

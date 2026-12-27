@@ -70,6 +70,6 @@ export function searchCard(work, index, display, status, candidates, open, onSho
 }
 
 export function searchHeading(query) {
-  return el('h1', { class: 'catalog-lead search-results-title', 'data-page-focus': true, tabindex: -1 },
+  return el('h1', { id: 'search-heading', class: 'catalog-lead search-results-title', 'data-page-focus': true, tabindex: -1 },
     el('span', null, '“' + query + '”的搜索结果'))
 }

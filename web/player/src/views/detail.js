@@ -7,9 +7,10 @@ export function detailView(main, { play, chooseSource, retry, cached }) {
   const actions = el('div', 'page-actions', backButton())
   const synopsis = el('p', { id: 'synopsis', class: 'synopsis collapsed' })
   const description = section('synopsis-heading', '简介', synopsis)
-  const expand = button('text-action', '展开简介', () => {
+  const expandLabel = '展开全文'
+  const expand = button('text-action', expandLabel, () => {
     const collapsed = synopsis.classList.toggle('collapsed')
-    expand.textContent = collapsed ? '展开简介' : '收起'
+    expand.textContent = collapsed ? expandLabel : '收起'
     expand.setAttribute('aria-expanded', !collapsed)
   }, { 'aria-controls': 'synopsis', 'aria-expanded': false })
   const resize = new ResizeObserver(() => {
@@ -71,7 +72,7 @@ export function detailView(main, { play, chooseSource, retry, cached }) {
     if (overview !== synopsis.textContent) {
       synopsis.textContent = overview
       synopsis.classList.add('collapsed')
-      expand.textContent = '展开简介'
+      expand.textContent = expandLabel
       expand.setAttribute('aria-expanded', false)
       expand.remove()
     }

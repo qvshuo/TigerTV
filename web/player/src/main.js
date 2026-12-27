@@ -189,6 +189,7 @@ function startSearch(visit, retry = false) {
   if (entering || retry) details.clearFailed()
   if (!catalogReady) void refreshCatalog()
   if (entering) resultLimit = 16
+  if (retry) pendingFocus = ''
   searchSession.start(visit, retry)
   schedule()
 }
@@ -406,7 +407,10 @@ function render() {
       }
       view ??= searchView(main, route.query, { ...cards, metadata: cardMetadata, retry: () => startSearch(route, true), rememberLimit: value => { resultLimit = value } })
       view.update(state, resultLimit)
-      waiting = state.status === 'loading' && !!pendingFocus
+      if (keyboardMode && pendingFocus === '' && state.works.length) {
+        pendingFocus = 'result-' + state.works[0].id
+      }
+      waiting = state.status === 'loading' && (keyboardMode || !!pendingFocus)
       break
     }
     case 'detail':
