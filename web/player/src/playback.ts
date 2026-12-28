@@ -89,10 +89,5 @@ export function playbackHistory(changed: () => void) {
       const current = entries.get(id)
       if (current) entries.set(id, { selection: current.selection, episodes: current.episodes })
     },
-    restart(id: string, current: Playback, position: number, options: PlaybackOptions) {
-      if (entries.get(id) !== current) return
-      const { selection, episodes } = current
-      start(id, { selection, episodes, options, resumeAt: position })
-    },
   }
 }

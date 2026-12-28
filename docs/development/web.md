@@ -16,16 +16,21 @@ Web 默认读取仓库手动维护的 [LunaTV-config.json](../../shared/LunaTV-c
 
 ## Compose
 
-从仓库根目录运行：
+[Web Player](../../web/player/compose.yaml) 和 [TigerShelf](../../web/shelf/compose.yaml) 可独立部署。在各自的配置目录执行 `docker compose up -d --pull always`，默认拉取 GHCR 的 `latest`。要固定版本，在对应目录的 `.env` 中设置 `TIGERTV_IMAGE=ghcr.io/qvshuo/tigertv-web:v6.1.1` 或 `TIGERSHELF_IMAGE=ghcr.io/qvshuo/tigertv-shelf:v6.1.1`，将示例标签替换为目标 Release 标签。
+
+Web 默认监听 `0.0.0.0:4389`。可复制 [配置示例](../../web/player/.env.example) 为同目录的 `.env`，设置监听地址、端口、来源子集、跨域来源与弹幕服务。从旧目录升级时保留原 Compose 项目名和 `.env`。
+
+使用已有反代网络时，在 Web 配置目录放入 [compose.network.yaml](../../web/player/compose.network.yaml)，通过 `TIGERTV_PROXY_NETWORK` 指定网络并运行 `docker compose -f compose.yaml -f compose.network.yaml up -d --pull always`。反代访问 `tigertv:4389`，无需发布宿主机端口。子目录部署时反代剥离前缀，访问地址保留末尾斜杠。
+
+从源码调试时，在仓库根目录构建本地镜像并复用同一份配置。
 
 ```sh
-docker compose -f web/player/compose.yaml up -d --build
-docker compose -f web/player/compose.yaml -f web/player/compose.network.yaml up -d --build
+docker build -f web/player/Dockerfile -t tigertv-web:local .
+TIGERTV_IMAGE=tigertv-web:local docker compose -f web/player/compose.yaml up -d --pull never
+
+docker build -f web/shelf/Dockerfile -t tigertv-shelf:local .
+TIGERSHELF_IMAGE=tigertv-shelf:local docker compose -f web/shelf/compose.yaml up -d --pull never
 ```
-
-从旧目录升级时，将原 `web/.env` 移到 `web/player/.env`，保留原 Compose 项目名。
-
-第一种默认发布到 `0.0.0.0:4389`，可复制 `web/player/.env.example` 为 `web/player/.env`（或通过 `--env-file` / 环境变量）配置监听地址、端口、来源子集、`TIGERTV_WEB_ORIGIN` 与 `DANMU_API_URL`；`web/player/.env` 已被忽略，不会进入仓库或镜像。第二种使用 `TIGERTV_PROXY_NETWORK` 加入现有反代网络，反代访问 `tigertv:4390`，无需发布宿主机端口。域名和 HTTPS 由部署者管理。子目录部署时反代剥离前缀，访问地址保留末尾斜杠。用 `docker load -i <文件>` 导入发布归档，将 `TIGERTV_IMAGE` 设为导入的 `tigertv-web:<版本>`，再按相同配置运行 `up -d --no-build`。
 
 Gateway 限定上游来源、接口及公开豆瓣海报路径。配置响应只投影来源键和站名。元数据并发上限为 20，其中 4 个名额保留给详情，弹幕转发共享全部 20 个并发名额。可选的运行时环境变量 `DANMU_API_URL`（可在 `web/player/.env` 中配置）启用 `/api/metadata/danmaku/` 下 3 个只读弹幕接口的同源白名单转发，Gateway 为其提供 64 MiB 内存 LRU 缓存、并发请求合并（Singleflight）、按需 Gzip 响应压缩与 `X-TigerTV-Error` 上游异常分类透传，不在配置接口或前端暴露上游地址与令牌；用户在设置页填写了自定义弹幕地址时，优先直连自定义地址。豆瓣分页与缓存阈值以 [shared/product-defaults.json](../../shared/product-defaults.json) 为准。前端在详情页后台预加载播放器分块并预热目标集 HLS 清单（及自动连播尾声预热下一集清单与首片）。默认同源，`TIGERTV_WEB_ORIGIN` 只允许指定 Origin 的元数据客户端。浏览器直连媒体 CDN 和用户自定义的弹幕服务，由这些上游决定 TLS、授权、CORS 及播放兼容性。原生 HLS 在不能安全拦截清单时保留原流。
 

@@ -4,7 +4,7 @@ import { siteHeader } from '../../ui/header.js'
 import { homeView, searchView } from './views/catalog.js'
 import { detailView } from './views/detail.js'
 import { settingsView } from './views/settings.js'
-import { identifyEpisode, findAlternative, playbackHistory } from './playback.ts'
+import { episodeIndex, identifyEpisode, findAlternative, playbackHistory } from './playback.ts'
 import { createSourceHealth } from './source-health.ts'
 import { catalogDetails, matchesSource } from './catalog-details.ts'
 import { catalogSearch } from './catalog-search.ts'
@@ -121,7 +121,7 @@ function transition(next, historyMode = 'push', resume) {
   }
   if (next.page === 'settings' && !catalogReady) void refreshCatalog()
   const focus = returningToResources ? 'detail-resources-focus' : historyMode === 'restore' ? next.focus : undefined
-  pendingFocus = focus ?? ''
+  pendingFocus = focus ?? null
   if (!focus) window.scrollTo({ top: 0 })
   schedule()
 }
@@ -189,7 +189,7 @@ function startSearch(visit, retry = false) {
   if (entering || retry) details.clearFailed()
   if (!catalogReady) void refreshCatalog()
   if (entering) resultLimit = 16
-  if (retry) pendingFocus = ''
+  if (retry) pendingFocus = null
   searchSession.start(visit, retry)
   schedule()
 }
@@ -242,9 +242,29 @@ function choosePlaybackSource() {
   else back()
 }
 
-function restartPlayback(current, position, options) {
-  if (route.page !== 'play') return
-  playbacks.restart(route.id, current, position, options)
+function replay(current, options) {
+  if (currentPlayback() !== current) return
+  playbacks.start(route.id, { selection: current.selection, episodes: current.episodes, options, resumeAt: 0 })
+}
+
+async function retryPlayback(current) {
+  if (currentPlayback() !== current) return false
+  const { selection } = current
+  const visit = details.enter()
+  const loaded = await details.request(selection.source, visit, true).catch(() => undefined)
+  if (!loaded || visit.signal.aborted || currentPlayback() !== current) return false
+  const line = loaded.lines.find(item => item.id === selection.line)
+  if (!line) return false
+  const index = episodeIndex(line.episodes, selection)
+  if (index < 0) return false
+  const saved = view.closeAttempt()
+  if (!saved) return false
+  details.useLine(currentWork() ?? selection.work, loaded, line.id)
+  playbacks.start(route.id, {
+    selection: identifyEpisode(selection.work, loaded.source, line, index),
+    episodes: line.episodes, options: saved.options, resumeAt: saved.position,
+  })
+  return true
 }
 
 function advance(selection, options) {
@@ -341,7 +361,7 @@ function renderPlayer(playback) {
   if (warmup.Player) {
     view ??= warmup.Player(main, {
       onBack: back, onChooseSource: choosePlaybackSource, onSelectEpisode: play,
-      onAdvance: advance, onFallbackSource: fallbackSource, onRestart: restartPlayback,
+      onAdvance: advance, onFallbackSource: fallbackSource, onReplay: replay, onRetry: retryPlayback,
       onPlaybackStarted: selection => sourceHealth.recordSuccess(healthSiteKey(selection.source)),
       onSaveServer: applyServer,
     })
@@ -407,10 +427,7 @@ function render() {
       }
       view ??= searchView(main, route.query, { ...cards, metadata: cardMetadata, retry: () => startSearch(route, true), rememberLimit: value => { resultLimit = value } })
       view.update(state, resultLimit)
-      if (keyboardMode && pendingFocus === '' && state.works.length) {
-        pendingFocus = 'result-' + state.works[0].id
-      }
-      waiting = state.status === 'loading' && (keyboardMode || !!pendingFocus)
+      waiting = state.status === 'loading' && !!pendingFocus
       break
     }
     case 'detail':

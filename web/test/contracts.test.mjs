@@ -8,7 +8,7 @@ import { integer, parseLines, workId } from '../common/catalog.ts'
 import { filterPlaylist, effectiveTime, originalTime, hlsVideoVariants } from '../common/hls.ts'
 import { createSourceHealth } from '../player/src/source-health.ts'
 import { isValidTsPacket, shouldRemoveInsertedWindow } from '../shelf/server/media.ts'
-import { normalizeMediaDir } from '../shelf/server/storage.ts'
+import { normalizeMediaDir, requireSameWork } from '../shelf/server/storage.ts'
 import { playlistLoader, rateAwareAbr } from '../player/src/hls-loader.ts'
 import { fragmentLoader } from '../player/src/hls-prefetch.ts'
 import { autoMatch, shouldUpgrade } from '../player/src/danmaku/selection.ts'
@@ -503,4 +503,13 @@ test('shelf validates TS sync bytes, stream-signature ad windows, and mediaDir p
   assert.equal(normalizeMediaDir('/mnt/media/'), '/mnt/media')
   assert.equal(normalizeMediaDir('relative/path'), undefined)
   assert.equal(normalizeMediaDir('/media/../etc'), undefined)
+  for (const path of ['/', '//tmp/video', '/data', '/dev/shm', '/media/.shelf']) {
+    assert.equal(normalizeMediaDir(path), undefined)
+  }
+})
+
+test('Shelf 拒绝来源复用无年份作品的编号', () => {
+  const work = { title: 'Ａ 剧', year: '', site: 'site', vod: 1 }
+  requireSameWork(work, { title: 'a剧', year: '' })
+  assert.throws(() => requireSameWork(work, { title: '另一部剧', year: '' }), /work changed/)
 })

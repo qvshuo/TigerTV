@@ -13,7 +13,8 @@ export function storageSettings(initial, commit) {
   const usage = el('progress', { 'aria-label': '磁盘已用空间' })
   const disk = el('div', 'setting-row storage-space',
     el('div', 'storage-space-meta', el('span', null, '磁盘空间'), size), usage)
-  const root = settingsPage(section('storage-settings-heading', '存储', address.form, disk))
+  const hint = el('p', 'muted', '切换目录不会移动旧文件。媒体库只显示新目录中的视频，补存缺失会重新下载。')
+  const root = settingsPage(section('storage-settings-heading', '存储', address.form, hint, disk))
 
   function update({ settings, saving, storage }, action) {
     address.update({ label: '媒体保存目录', value: settings.mediaDir, fallback, busy: action === 'settings',

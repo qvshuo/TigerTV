@@ -5,7 +5,7 @@ import { fetchCatalogDetail } from './catalog.ts'
 import { db, getSubscription } from './database.ts'
 import { invalidateLibrary } from './library.ts'
 import { acquireVideo, verifyExistingVideo } from './media.ts'
-import { ensureWorkFolder, episodePath, filePresent, getCacheDir, inspectStorage, pathPart, requireSameWork } from './storage.ts'
+import { ensureWorkFolder, episodePath, filePresent, getCacheDir, getMediaRoot, inspectStorage, pathPart, readableDirectory, requireSameWork } from './storage.ts'
 
 export const hour = 3600
 const week = 7 * 24 * hour
@@ -150,6 +150,7 @@ export async function saveNext(): Promise<void> {
 }
 
 function clearTemporaryFiles(id: number) {
+  if (!readableDirectory(getMediaRoot()).ok) return
   const prefix = 'sub-' + id + '-'
   const dir = getCacheDir()
   try {

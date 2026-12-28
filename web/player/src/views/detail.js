@@ -7,7 +7,7 @@ export function detailView(main, { play, chooseSource, retry, cached }) {
   const actions = el('div', 'page-actions', backButton())
   const synopsis = el('p', { id: 'synopsis', class: 'synopsis collapsed' })
   const description = section('synopsis-heading', '简介', synopsis)
-  const expandLabel = '展开全文'
+  const expandLabel = '展开'
   const expand = button('text-action', expandLabel, () => {
     const collapsed = synopsis.classList.toggle('collapsed')
     expand.textContent = collapsed ? expandLabel : '收起'

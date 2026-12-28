@@ -47,7 +47,15 @@
 
 ### Web/PWA
 
-用浏览器打开 TigerTV。第一次搭建网页版，请先看 [Web 安装说明](docs/development/web.md#compose)，安装后在本机打开 [TigerTV](http://localhost:4389)。
+已有 TigerTV 地址，直接用浏览器打开即可。
+
+自己搭建时，安装 Docker 后，将 [compose.yaml](web/player/compose.yaml) 下载到单独的文件夹，在该目录运行以下命令。以后更新也使用同一条命令。
+
+```sh
+docker compose up -d --pull always
+```
+
+在本机打开 [TigerTV](http://localhost:4389)。用其他设备访问时，将 `localhost` 换成服务器地址。
 
 在浏览器菜单中选择「安装应用」或「添加到主屏幕」，下次就能从桌面直接打开。如需弹幕，可在「设置」中填写弹幕服务地址。
 
@@ -89,8 +97,8 @@ tigertv logs
 
 TigerShelf 是可选的家庭媒体库。订阅喜欢的剧集后，有新集时会自动保存到家里的设备上。你也可以在电视上观看自己收藏的电影和剧集。
 
-1. 按照 [TigerShelf 使用说明](web/shelf/README.md#运行) 启动服务，在浏览器中打开管理页。
-2. 搜索剧名，选好资源站，点击「订阅并保存全部」。也可以直接点击某一集，从这一集开始保存并追更。
+1. 将 [TigerShelf 的 compose.yaml](web/shelf/compose.yaml) 下载到另一个文件夹，按[使用说明](web/shelf/README.md#运行)选择保存目录。用上面的命令启动服务，打开 [管理页](http://localhost:4390)。
+2. 搜索剧名，选好资源站，点击「订阅并保存」。默认保存全部剧集，也可以先点选想从哪一集开始保存。
 3. 在 Android TV 的「设置 → TigerShelf」中填入管理页地址，保存后即可在电视上观看。
 
 电视会优先播放本地剧集。连播时如果缺了一集，会尝试从在线资源站接着播。移除订阅后，已保存的视频仍会保留。

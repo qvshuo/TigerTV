@@ -1,6 +1,14 @@
 @import "../../ui/base.css";
 
 .storage-alert { margin-bottom: var(--space-3); }
+.work-summary { align-self: start; }
+.subscription-actions {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-4);
+  margin-top: var(--space-4);
+}
+.subscription-actions .hero-action { margin-top: 0; }
+.episode-grid :where(.choice[aria-pressed="false"]) { color: var(--muted); background: transparent; }
+.episode-grid :where(.choice[aria-pressed="true"] ~ .choice) { color: var(--accent); background: var(--selected-fill); }
 .progress-summary {
   display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3);
   margin-bottom: var(--space-3); font-size: var(--control-font);
@@ -19,7 +27,7 @@
   color: var(--accent); background: var(--surface); font-weight: var(--label-weight);
 }
 .episode-status-item[data-status="saving"] { color: var(--accent); }
-.episode-status-item:is([data-status="missing"], [data-status="retry"]) small { color: var(--danger); }
+.episode-status-item small { color: var(--danger); }
 .save-progress {
   position: absolute; inset: 0; z-index: -1;
   width: 100%; height: 100%; margin: 0; border-radius: 0;

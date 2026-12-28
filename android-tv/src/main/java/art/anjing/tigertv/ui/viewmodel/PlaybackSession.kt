@@ -9,6 +9,7 @@ import art.anjing.tigertv.core.SourceHealthTracker
 import art.anjing.tigertv.data.PersistenceQueue
 import art.anjing.tigertv.domain.EpisodeLink
 import art.anjing.tigertv.domain.FetchResponse
+import art.anjing.tigertv.domain.PlaybackBookmark
 import art.anjing.tigertv.domain.PlaybackSource
 import art.anjing.tigertv.domain.ResourceId
 import art.anjing.tigertv.domain.SearchResult
@@ -50,6 +51,7 @@ internal class PlaybackSession(
     private val sourceHealth: SourceHealthTracker,
     private val detailRequests: DetailRequests,
     private val sources: () -> List<SearchResult>,
+    private val onlineSources: suspend (SearchResult) -> List<SearchResult>,
     private val workCover: (String) -> String?,
     private val selectLine: (SearchResult, FetchResponse, Int) -> Unit,
 ) {
@@ -176,14 +178,14 @@ internal class PlaybackSession(
         val candidates = (listOf(session.source) + others).distinctBy { it.resourceId }
         val ordered = if (next == null) candidates else candidates.sortedBy { it.siteKey != SHELF_SITE }
         fun isCurrent() = active === attempt && (if (next == null) isResolving else findingNext)
-        resolving = scope.launch {
-            for (candidate in ordered) {
-                if (!isCurrent()) return@launch
+        suspend fun trySources(items: List<SearchResult>): Boolean {
+            for (candidate in items) {
+                if (!isCurrent()) return false
                 val local = candidate.siteKey == SHELF_SITE
                 if (local && (candidate.resourceId to "library") in tried) continue
                 val cached = if (local) null else detailRequests.cachedDetail(candidate)
                 val detail = cached ?: detailRequests.requestDetail(candidate).await().getOrNull() ?: continue
-                if (!isCurrent()) return@launch
+                if (!isCurrent()) return false
                 val lines = detail.playSources.filterNot { (candidate.resourceId to it.id) in tried }
                 val (line, index) = findFallbackEpisode(next ?: session.episode, lines) ?: continue
                 val position = when {
@@ -196,9 +198,16 @@ internal class PlaybackSession(
                 start(session.copy(source = candidate, line = line.id, episodes = line.episodes,
                     title = detail.vodName.ifBlank { candidate.vodName }, year = detail.vodYear.ifBlank { candidate.vodYear },
                     index = index, positionMillis = position, inheritedDanmaku = danmaku ?: session.inheritedDanmaku), tried)
-                return@launch
+                return true
             }
-            if (!isCurrent()) return@launch
+            return false
+        }
+        resolving = scope.launch {
+            if (trySources(ordered) || !isCurrent()) return@launch
+            if (ordered.all { it.siteKey == SHELF_SITE }) {
+                val online = onlineSources(session.source)
+                if (trySources(sourceHealth.orderCandidates(online) { it.siteId }) || !isCurrent()) return@launch
+            }
             if (next == null) attempt.phase = PlaybackPhase.Failed
             else nextLookup = NextLookup.Unavailable
         }
@@ -222,7 +231,21 @@ internal class PlaybackSession(
 
     fun retry(session: PlaybackTarget) {
         val attempt = attemptFor(session) ?: return
-        start(session.copy(positionMillis = attempt.positionMillis))
+        if (attempt.phase != PlaybackPhase.Failed) return
+        attempt.phase = PlaybackPhase.Resolving
+        resolving = scope.launch {
+            val detail = detailRequests.requestDetail(session.source, refresh = true).await().getOrNull()
+            if (active !== attempt) return@launch
+            val line = detail?.playSources?.singleOrNull { it.id == session.line }
+            val bookmark = PlaybackBookmark(session.line, session.episode, session.index, session.uniqueEpisode)
+            val index = line?.bookmarkedIndex(bookmark)
+            if (detail == null || line == null || index == null) {
+                attempt.phase = PlaybackPhase.Failed
+                return@launch
+            }
+            selectLine(session.source, detail, detail.playSources.indexOf(line))
+            start(session.copy(episodes = line.episodes, index = index, positionMillis = attempt.positionMillis))
+        }
     }
 
     fun start(target: PlaybackTarget, tried: Set<Pair<ResourceId, String>> = emptySet()) {

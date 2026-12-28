@@ -182,11 +182,12 @@ input[type="checkbox"][role="switch"]:checked::before { background: var(--ink); 
   border-radius: var(--radius-card);
 }
 .search-panel:popover-open { display: flex; flex-direction: column; }
-.search-panel .search-form { flex: none; width: 100%; justify-content: flex-end; }
+.search-panel .form-row { flex: none; width: 100%; justify-content: flex-end; gap: var(--space-4); }
 .search-panel input[type="search"] { background: rgb(255 255 255 / .08); border-color: var(--line); }
-.search-panel .search-form button { flex: none; }
-.search-form { display: flex; align-items: stretch; gap: var(--space-2); width: min(100%, 34rem); }
-.search-form input { flex: 1; width: 0; min-width: 0; }
+.search-panel .form-row button { flex: none; }
+.search-panel .form-row .quiet { padding-inline: var(--space-2); min-width: var(--target-size); }
+.form-row { display: flex; align-items: stretch; gap: var(--space-2); width: min(100%, 34rem); }
+.form-row input { flex: 1; width: 0; min-width: 0; }
 .history-section { min-height: 0; display: flex; flex-direction: column; margin-top: var(--space-3); }
 .history-section h2 { color: var(--muted); font-size: var(--control-font); font-weight: 500; }
 .history-section .section-heading { align-items: center; margin-bottom: var(--space-1); }
@@ -214,6 +215,8 @@ input[type="checkbox"][role="switch"]:checked::before { background: var(--ink); 
   overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
 }
 .poster-card small { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: var(--meta-size); line-height: 1.45; }
+:is(.poster-card, .recent-card):focus-visible { outline: none; }
+:is(.poster-card, .recent-card):focus-visible strong { text-decoration: underline; text-underline-offset: .15em; }
 .poster { position: relative; display: grid; place-items: center; aspect-ratio: 2 / 3; width: 100%; overflow: hidden; isolation: isolate; border-radius: var(--radius-item); background: var(--surface-raised); transition: transform var(--motion), opacity var(--fast); }
 .poster-fallback { font-size: 2rem; color: color-mix(in srgb, var(--muted) 55%, transparent); font-weight: 500; }
 .poster img { position: absolute; width: 100%; height: 100%; object-fit: cover; inset: 0; }
@@ -264,9 +267,9 @@ label.setting-row { cursor: pointer; }
 .form-field > label { font-size: var(--control-font); font-weight: var(--label-weight); }
 .form-field input { width: 100%; min-width: 0; }
 .form-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
-.settings-form .search-form { width: 100%; max-width: none; flex-wrap: wrap; }
-.settings-form .search-form input { min-width: 12rem; }
-.settings-form .search-form button { flex: none; white-space: nowrap; }
+.settings-form .form-row { width: 100%; max-width: none; flex-wrap: wrap; }
+.settings-form .form-row input { min-width: 12rem; }
+.settings-form .form-row button { flex: none; white-space: nowrap; }
 dialog { border-radius: var(--radius-card); padding: var(--space-4); width: min(100% - var(--space-6), 34rem); margin: auto; }
 dialog:modal { max-height: calc(100dvh - max(env(safe-area-inset-top), var(--space-4)) - max(env(safe-area-inset-bottom), var(--space-4))); overflow: auto; overscroll-behavior: contain; }
 dialog::backdrop { background: var(--backdrop); overflow: hidden; overscroll-behavior: contain; }
@@ -305,8 +308,8 @@ dialog::backdrop { background: var(--backdrop); overflow: hidden; overscroll-beh
 @media (max-width: 21rem) {
   .poster-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .brand span { display: none; }
-  .search-panel .search-form { flex-wrap: wrap; }
-  .search-panel .search-form input { flex-basis: 100%; }
+  .search-panel .form-row { flex-wrap: wrap; }
+  .search-panel .form-row input { flex-basis: 100%; }
 }
 @media (max-width: 23rem) {
   .brand { font-size: var(--text-md); gap: var(--space-2); }

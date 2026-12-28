@@ -37,7 +37,6 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -153,7 +152,7 @@ private fun ResultsGrid(
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
 
     // Navigation must finish and the restored card must attach before requesting focus.
-    LaunchedEffect(lifecycleState, restoreWorkId, keepHeaderFocus, focusWorkId) {
+    LaunchedEffect(lifecycleState, restoreWorkId, keepHeaderFocus, focusWorkId, focusIndex) {
         if (lifecycleState != Lifecycle.State.RESUMED) return@LaunchedEffect
         if (keepHeaderFocus) {
             initialFocusDone = true
@@ -164,10 +163,8 @@ private fun ResultsGrid(
         if (gridState.layoutInfo.visibleItemsInfo.none { it.key == focusWorkId }) {
             gridState.scrollToItem(focusIndex)
         }
-        val visible = withTimeoutOrNull(2_000) {
-            snapshotFlow { gridState.layoutInfo.visibleItemsInfo.any { it.key == focusWorkId } }.first { it }
-        } == true
-        if (visible) requestFocusSafely(cardFocusRequester)
+        snapshotFlow { gridState.layoutInfo.visibleItemsInfo.any { it.key == focusWorkId } }.first { it }
+        if (!requestFocusSafely(cardFocusRequester)) return@LaunchedEffect
         initialFocusDone = true
         if (restoreWorkId != null) onFocusRestored()
     }

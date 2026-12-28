@@ -3,7 +3,7 @@ import { fetchCatalogDetail } from './catalog.ts'
 import { db, getSubscription, listSubscriptions } from './database.ts'
 import { changeMediaRoot, invalidateLibrary, reservedFolder } from './library.ts'
 import { cancelSubscription, checkSubscription, hour, isSaving, now, progress, saveNext } from './queue.ts'
-import { folderOwner, identity, markExistingFolder, readBatch, checkFile, defaultMediaDir, episodePath, filePresent, getMediaRoot, inspectStorage, normalizeMediaDir, pathPart, validateMediaDir } from './storage.ts'
+import { folderOwner, identity, readBatch, checkFile, defaultMediaDir, episodePath, filePresent, getMediaRoot, inspectStorage, normalizeMediaDir, pathPart, validateMediaDir } from './storage.ts'
 
 type EpisodeRow = {
   name: string
@@ -13,31 +13,7 @@ type EpisodeRow = {
 }
 
 const savedMediaDir = db.query<{ value: string }, []>("SELECT value FROM settings WHERE key='media_dir'").get()?.value
-changeMediaRoot((savedMediaDir && normalizeMediaDir(savedMediaDir)) || defaultMediaDir)
-function markSubscribedFolders() {
-  const saved = db.query<{ value: string }, []>("SELECT value FROM settings WHERE key='folder_migration'").get()
-  if (saved?.value === 'done') return
-  const root = getMediaRoot()
-  const rows = listSubscriptions.all()
-  const pending: { root: string; ids: number[] } = saved
-    ? JSON.parse(saved.value)
-    : { root, ids: rows.map(row => row.id) }
-  if (pending.root !== root) return
-  const ids = new Set(pending.ids)
-  const failed: number[] = []
-  for (const row of rows) {
-    if (!ids.has(row.id)) continue
-    try {
-      markExistingFolder(row)
-    } catch {
-      failed.push(row.id)
-    }
-  }
-  const value = failed.length ? JSON.stringify({ root, ids: failed }) : 'done'
-  db.run("INSERT OR REPLACE INTO settings(key, value) VALUES('folder_migration', ?)", [value])
-}
-
-markSubscribedFolders()
+changeMediaRoot(savedMediaDir || defaultMediaDir)
 
 const pendingCounts = db.query<{ subscription: number; pending: number; retries: number }, []>(
   `SELECT subscription, count(*) AS pending, sum(attempts > 0) AS retries
@@ -96,6 +72,7 @@ async function readState(current: ReturnType<typeof progress>, id?: number, chan
     subscriptions: [],
   }
   const items = id === undefined ? listSubscriptions.all() : [getSubscription.get(id)]
+  const checks: { item: Subscription; episodes: (EpisodeRow | { name: string; status?: undefined })[] }[] = []
   const summaries = new Map<number, Subscription>()
   for (const row of items) {
     if (!row) continue
@@ -111,10 +88,25 @@ async function readState(current: ReturnType<typeof progress>, id?: number, chan
         continue
       }
     }
-    const episodes: (EpisodeRow | { name: string; status?: undefined })[] = detail ? listEpisodes.all(item.id) : savedEpisodes.all(item.id)
+    const episodes = detail ? listEpisodes.all(item.id) : savedEpisodes.all(item.id)
+    checks.push({ item, episodes })
+  }
+  if (summaries.size) {
+    for (const row of pendingCounts.iterate()) {
+      const item = summaries.get(row.subscription)
+      if (!item) continue
+      item.pending = row.pending
+      item.retries = row.retries
+    }
+    const saving = snapshot.saving
+    const active = saving && summaries.get(saving.id)
+    if (active?.retries && saving && db.query(
+      "SELECT 1 FROM episodes WHERE subscription=? AND name=? AND status='pending' AND attempts>0",
+    ).get(active.id, saving.episode)) active.retries--
+  }
+  for (const { item, episodes } of checks) {
     const present = await readBatch(episodes, 64, episode =>
-      !episode.status || episode.status === 'saved' ? checkFile(episodePath(item.folder, episode.name)) : Promise.resolve(false))
-    if (snapshot.settings.mediaDir !== getMediaRoot()) return state(id, changed)
+      !episode.status || episode.status === 'saved' ? checkFile(episodePath(item.folder, episode.name, snapshot.settings.mediaDir)) : Promise.resolve(false))
     for (const [index, episode] of episodes.entries()) {
       let status: EpisodeStatus = episode.status ?? 'saved'
       if (status === 'saved' && !present[index]) {
@@ -130,20 +122,10 @@ async function readState(current: ReturnType<typeof progress>, id?: number, chan
       }
       if (episode.status) item.episodes?.push({ name: episode.name, status, lastError: episode.last_error })
     }
-    missingFiles.set(item.id, { checked: now(), count: item.missing })
   }
-  if (summaries.size) {
-    for (const row of pendingCounts.iterate()) {
-      const item = summaries.get(row.subscription)
-      if (!item) continue
-      item.pending = row.pending
-      item.retries = row.retries
-    }
-    const saving = snapshot.saving
-    const active = saving && summaries.get(saving.id)
-    if (active?.retries && saving && db.query(
-      "SELECT 1 FROM episodes WHERE subscription=? AND name=? AND status='pending' AND attempts>0",
-    ).get(active.id, saving.episode)) active.retries--
+  if (checks.length && current.revision === progress().revision) {
+    const checked = now()
+    for (const { item } of checks) missingFiles.set(item.id, { checked, count: item.missing })
   }
   return snapshot
 }
@@ -152,7 +134,7 @@ export function updateSettings(input: { mediaDir?: unknown }): string | undefine
   if (isSaving()) return '正在保存剧集，请稍后再修改目录'
   if (typeof input.mediaDir !== 'string') return '请输入有效的目录路径'
   const normalized = normalizeMediaDir(input.mediaDir)
-  if (!normalized) return '请输入有效的绝对路径'
+  if (!normalized) return '请选择已挂载的媒体目录，不能使用系统、数据或缓存目录'
   const check = validateMediaDir(normalized)
   if (!check.ok) return check.error
   for (const row of listSubscriptions.all()) {

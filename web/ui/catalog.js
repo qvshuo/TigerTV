@@ -1,9 +1,11 @@
 import { button, el, spinner } from './dom.js'
 
+const posterInitial = title => [...title.trim()][0] || '虎'
+
 export function poster(title, candidates, options) {
   const { eager, priority, cache, onShown } = options ?? {}
   const frame = el('span', { class: 'poster', 'aria-hidden': true },
-    el('span', 'poster-fallback', [...title.trim()][0] || '虎'))
+    el('span', 'poster-fallback', posterInitial(title)))
   const urls = [...new Set(candidates.filter(Boolean))]
   async function load() {
     const url = urls.shift()
@@ -44,6 +46,16 @@ export function workOverview(title, candidates, meta, ...actions) {
     el('div', 'work-summary',
       el('h1', { 'data-page-focus': true, tabindex: -1 }, title),
       meta && el('p', 'muted work-meta', meta), actions))
+}
+
+export function updateWorkOverview(overview, previous, work) {
+  if (previous.title !== work.title) {
+    overview.querySelector('h1').textContent = work.title
+    overview.querySelector('.poster-fallback').textContent = posterInitial(work.title)
+  }
+  if (previous.poster !== work.poster) {
+    overview.querySelector('.poster').replaceWith(poster(work.title, [work.poster], { eager: true, priority: true }))
+  }
 }
 
 export function fillEpisodeGrid(grid, episodes, render) {

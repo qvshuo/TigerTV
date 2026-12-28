@@ -14,7 +14,7 @@ export function addressForm(options) {
   const input = el('input', { id, type, placeholder, inputmode: type === 'url' ? 'url' : undefined, oninput: () => notify('') })
   const submit = el('button', 'primary')
   const reset = button('quiet', '恢复默认', () => apply(state.fallback))
-  const controls = el('div', 'search-form', input, submit)
+  const controls = el('div', 'form-row', input, submit)
   const status = el('p', { id: id + '-status', hidden: true })
   const form = el('form', { class: 'settings-form', novalidate: true, onsubmit(event) {
     event.preventDefault()
@@ -70,7 +70,7 @@ export function addressForm(options) {
   return {
     form,
     update(next) {
-      if (!state) input.value = next.value
+      if (!state || (state.value !== next.value && input.value === state.value)) input.value = next.value
       state = next
       render()
     },

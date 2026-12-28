@@ -1,8 +1,6 @@
 services:
   shelf:
-    build:
-      context: ../..
-      dockerfile: web/shelf/Dockerfile
+    image: "${TIGERSHELF_IMAGE:-ghcr.io/qvshuo/tigertv-shelf:latest}"
     ports:
       - "4390:4390"
     restart: unless-stopped

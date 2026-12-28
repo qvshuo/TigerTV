@@ -121,7 +121,7 @@ let expires = 0
 const details = new Map<string, { rows: Rows; episodes: Episode[]; files: Map<string, string> }>()
 
 export function invalidateLibrary(folder?: string) {
-  expires = 0
+  index = undefined
   if (folder) {
     const mediaRoot = getMediaRoot()
     directories.delete(mediaRoot)

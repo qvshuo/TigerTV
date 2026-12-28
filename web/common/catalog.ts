@@ -100,22 +100,25 @@ const taggedAlias = new RegExp(rules.taggedAlias, 'i')
 const taggedYear = new RegExp(rules.taggedYear)
 const yearWithUnit = new RegExp(rules.yearWithUnit)
 
-function workIdentity(title: string, year: string, source: WorkIdentity) {
-  const text = title.replace(/[\s\u00a0\ufeff\u001c-\u001f]/gu, '').toLowerCase()
-  return text && year ? JSON.stringify([text, year]) : resourceWorkId(sourceIdentity(source))
+export function workId(source: WorkIdentity) {
+  const { title, year } = workMetadata(source)
+  return title && year ? JSON.stringify([title, year]) : resourceWorkId(sourceIdentity(source))
 }
 
-export function workId(source: WorkIdentity) {
+export function workMetadata(source: Pick<WorkIdentity, 'title' | 'year'>) {
   const title = foldWidth(source.title).trim()
-  const primary = title.replace(taggedAlias, '').trimEnd() || title
+  let primary = title.replace(taggedAlias, '').trimEnd() || title
   const rawYear = foldWidth(source.year).trim()
-  const year = yearWithUnit.exec(rawYear)?.[1] ?? ''
+  let year = yearWithUnit.exec(rawYear)?.[1] ?? ''
   const tag = taggedYear.exec(primary)
   if (tag && (!year || tag[1] === year)) {
     const main = primary.slice(0, tag.index).trimEnd()
-    if (main) return workIdentity(main, tag[1], source)
+    if (main) {
+      primary = main
+      year = tag[1]
+    }
   }
-  return workIdentity(primary, year, source)
+  return { title: primary.replace(/[\s\u00a0\ufeff\u001c-\u001f]/gu, '').toLowerCase(), year }
 }
 
 export function vodList(value: unknown) {

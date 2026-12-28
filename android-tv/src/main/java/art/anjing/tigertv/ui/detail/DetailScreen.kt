@@ -271,7 +271,7 @@ private fun DetailOverview(result: SearchResult, detail: FetchResponse?, poster:
                         maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
                 }
                 if (truncated) {
-                    ActionButton(onClick = { showSynopsis = true }, height = UiMetrics.compactControlHeight) { Text("查看全文") }
+                    ActionButton(onClick = { showSynopsis = true }, height = UiMetrics.compactControlHeight) { Text("完整简介") }
                 }
             }
             if (showSynopsis) SynopsisDialog(synopsis) { showSynopsis = false }

@@ -1,12 +1,7 @@
 name: web
 services:
   tigertv:
-    image: "${TIGERTV_IMAGE:-tigertv-web:local}"
-    build:
-      context: ../..
-      dockerfile: web/player/Dockerfile
-      args:
-        TIGERTV_VERSION: "${TIGERTV_VERSION:-local}"
+    image: "${TIGERTV_IMAGE:-ghcr.io/qvshuo/tigertv-web:latest}"
     ports:
       - "${TIGERTV_LISTEN:-0.0.0.0}:${TIGERTV_PORT:-4389}:4389"
     environment:

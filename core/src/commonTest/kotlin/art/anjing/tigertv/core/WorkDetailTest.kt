@@ -28,6 +28,9 @@ class WorkDetailTest {
         assertEquals(35000L, history.snapshot().position(key, source, line, 0))
         play(key, 42000L)
         assertEquals(42000L, history.snapshot().position("work", source, line, 0))
+        val online = SearchResult("在线", 8, "作品")
+        history.recordPlayback(key, online.site, "0", "第2集", online, 1)
+        assertEquals("第2集", history.snapshot().bookmark("work", online)?.episode)
         assertEquals("work", history.snapshot().recent().single().workId)
     }
 

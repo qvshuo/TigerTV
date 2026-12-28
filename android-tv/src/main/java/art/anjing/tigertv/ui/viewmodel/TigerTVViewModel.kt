@@ -173,6 +173,16 @@ class TigerTVViewModel(
 
     internal val detail = DetailSession(
         viewModelScope, detailRequests, core.history, persistence,
+        onlineSources = { local ->
+            runSafely {
+                withContext(ioDispatcher) {
+                    val results = core.library.merge(core.catalog.search(local.vodName))
+                    results.works.singleOrNull { work ->
+                        work.sources.any { it.resourceId == local.resourceId }
+                    }?.sources.orEmpty().filter { it.siteKey != SHELF_SITE }
+                }
+            }.getOrDefault(emptyList())
+        },
         works = { works }, historySnapshot = { viewingHistory },
         cancelCoverLoads = ::cancelCoverLoads, workCover = ::workCover,
     )

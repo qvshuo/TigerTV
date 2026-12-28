@@ -174,8 +174,9 @@ class WorkSelectionTest {
 
 
     @Test fun playbackFailureTriesTheSameEpisodeOnAnotherLineOnlyOnce() = runTest(dispatcher) {
+        var backupUrl = backup.url
         onDetail = { _, id ->
-            respond(detailPayload(id, playUrl = "${first.name}\$${first.url}#${second.name}\$${second.url}${emptySep}${second.name}\$${backup.url}"))
+            respond(detailPayload(id, playUrl = "${first.name}\$${first.url}#${second.name}\$${second.url}${emptySep}${second.name}\$$backupUrl"))
         }
         viewModel.detail.openWork(aggregateWorks(listOf(a)).single())
         advanceUntilIdle()
@@ -190,8 +191,11 @@ class WorkSelectionTest {
         viewModel.detail.playback.failed(alternate)
         advanceUntilIdle()
         assertNotNull(viewModel.detail.playback.errorMessage)
+        backupUrl = "https://backup.test/refreshed.m3u8"
         viewModel.detail.playback.retry(alternate)
+        advanceUntilIdle()
         val retry = requireNotNull(viewModel.detail.playback.current)
+        assertEquals(backupUrl, retry.url)
         viewModel.detail.playback.failed(alternate)
         assertSame(retry, viewModel.detail.playback.current)
         viewModel.detail.playback.failed(retry)

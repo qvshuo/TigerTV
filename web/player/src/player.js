@@ -20,7 +20,7 @@ function dialogBox(id, title, ...children) {
 }
 
 export default function createPlayer(main, {
-  onBack, onChooseSource, onSelectEpisode, onAdvance, onFallbackSource, onPlaybackStarted, onRestart, onSaveServer,
+  onBack, onChooseSource, onSelectEpisode, onAdvance, onFallbackSource, onPlaybackStarted, onReplay, onRetry, onSaveServer,
 }) {
   let playback, settings, selection, nextEpisode, server, playbackNotice
   let media, danmakuBounds, activeAttempt, nextPreheat, visibleStatus, statusTimer
@@ -65,7 +65,7 @@ export default function createPlayer(main, {
   }
   const input = el('input', { type: 'search', 'aria-label': '弹幕作品名', enterkeyhint: 'search',
     oninput: () => { danmaku.keyword = input.value } })
-  const form = el('form', { class: 'search-form', onsubmit(event) {
+  const form = el('form', { class: 'form-row', onsubmit(event) {
     event.preventDefault()
     if (!input.value.trim()) input.focus()
     else danmaku.search()
@@ -127,15 +127,15 @@ export default function createPlayer(main, {
     const focusPlayback = focused === document.body || focused === main || stage.contains(focused)
     if (feedback?.contains(focused) && !kind) main.focus({ preventScroll: true })
     feedback?.remove()
-    container.inert = kind === 'failed' || kind === 'autoplay-blocked'
+    container.inert = kind === 'failed' || kind === 'retrying' || kind === 'autoplay-blocked'
     if (!kind) return
-    if (kind === 'switching') {
-      feedback = el('p', { class: 'muted work-meta', role: 'status' }, '正在切换资源…')
+    if (kind === 'switching' || kind === 'retrying') {
+      feedback = el('p', { class: 'muted work-meta', role: 'status' }, kind === 'retrying' ? '正在重试…' : '正在切换资源…')
       meta.before(feedback)
       return
     }
     const failed = kind === 'failed'
-    const retry = button('primary', failed ? '重试' : '播放', failed ? () => restartPlayback() : toggle)
+    const retry = button('primary', failed ? '重试' : '播放', failed ? retryPlayback : toggle)
     feedback = el('div', 'feedback', el('p', { role: failed ? 'alert' : 'status' }, failed ? '无法播放' : '等待开始播放'),
       retry, failed && button('quiet', '返回选源', () => exit(onChooseSource)))
     stage.append(feedback)
@@ -196,9 +196,10 @@ export default function createPlayer(main, {
     activeAttempt = undefined
     if (attempt) return { position: attempt.close(), options: currentOptions() }
   }
-  function restartPlayback(position) {
-    const saved = closeAttempt()
-    if (saved) onRestart(playback, position ?? saved.position, saved.options)
+  async function retryPlayback() {
+    const current = playback
+    notice('retrying')
+    if (!await onRetry(current) && playback === current && !lifetime.signal.aborted) notice('failed')
   }
   function showEpisodePicker() {
     episodeDialog?.showModal()
@@ -208,7 +209,7 @@ export default function createPlayer(main, {
   }
   function shortcut(event) {
     if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || document.querySelector(':modal, :popover-open')) return
-    if (playbackNotice === 'failed' && event.key !== 'Escape') return
+    if ((playbackNotice === 'failed' || playbackNotice === 'retrying') && event.key !== 'Escape') return
     const target = event.composedPath()[0]
     if (target instanceof Element && target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return
     if (event.key === ' ' && target instanceof Element && target.closest('button, a, [role=button]')) return
@@ -295,7 +296,7 @@ export default function createPlayer(main, {
       onAutoplayBlocked: blocked => {
         if (ownsAttempt()) notice(blocked ? 'autoplay-blocked' : undefined)
       },
-      onReplay: () => { if (ownsAttempt()) restartPlayback(0) },
+      onReplay: () => { if (ownsAttempt()) onReplay(current, currentOptions()) },
       onPreheatNext: preheatNext,
       onCancelNextPreheat: cancelNextPreheat,
       onAdvance: options => { if (ownsAttempt()) onAdvance(session, options) },

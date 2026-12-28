@@ -494,7 +494,7 @@ fun PlayerScreen(
             )
         }
         if (playback.isResolving) {
-            LoadingOverlay("正在切换资源…")
+            LoadingOverlay("正在加载播放资源…")
         } else if (playback.findingNext) {
             LoadingOverlay("正在查找下一集…")
         } else if (playback.nextLookup == NextLookup.Unavailable && controls.visible) {

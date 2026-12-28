@@ -2,7 +2,7 @@ import productDefaults from '../../../shared/product-defaults.json' with { type:
 import { type Stats, accessSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statfsSync, writeFileSync } from 'node:fs'
 import { lstat } from 'node:fs/promises'
 import { join } from 'node:path'
-import { workId } from '../../common/catalog.ts'
+import { workId, workMetadata } from '../../common/catalog.ts'
 import type { StorageStatus, SubscriptionRow } from '../../common/shelf.ts'
 
 export const defaultMediaDir = '/media'
@@ -21,7 +21,8 @@ export function normalizeMediaDir(raw: string): string | undefined {
   if (!trimmed) return defaultMediaDir
   if (/[\u0000-\u001f\u007f]/.test(trimmed) || !trimmed.startsWith('/')) return undefined
   const parts = trimmed.split('/').filter(Boolean)
-  if (parts.some(part => part === '.' || part === '..')) return undefined
+  if (!parts.length || ['tmp', 'data', 'app', 'dev', 'proc', 'sys', 'run'].includes(parts[0])) return undefined
+  if (parts.some(part => part === '.' || part === '..' || part === '.shelf')) return undefined
   return '/' + parts.join('/')
 }
 
@@ -30,8 +31,25 @@ export function ensureDirectory(path: string) {
   if (!lstatSync(path).isDirectory() || realpathSync(path) !== path) throw Error('invalid directory')
 }
 
+function persistentMount(dir: string) {
+  let mount = ''
+  let type = ''
+  for (const line of readFileSync('/proc/self/mounts', 'utf8').trimEnd().split('\n')) {
+    const [, path, fs] = line.split(' ')
+    const root = path.replace(/\\([0-7]{3})/g, (_, code) => String.fromCharCode(parseInt(code, 8)))
+    if (root.length > mount.length && (dir === root || dir.startsWith(root + '/'))) {
+      mount = root
+      type = fs
+    }
+  }
+  return mount !== '' && type !== 'tmpfs' && type !== 'ramfs'
+}
+
 export function readableDirectory(dir: string): { ok: true } | { ok: false; error: string } {
   try {
+    if (normalizeMediaDir(dir) !== dir || !persistentMount(dir)) {
+      return { ok: false, error: '请在设置中选择已挂载的持久化媒体目录' }
+    }
     const info = lstatSync(dir)
     if (info.isSymbolicLink() || !info.isDirectory() || realpathSync(dir) !== dir) {
       return { ok: false, error: '不支持符号链接目录' }
@@ -98,8 +116,10 @@ export function identity(item: WorkRef) {
   return workId({ title: item.title, year: item.year, site: { name: '', gateway: item.site }, id: item.vod })
 }
 
-export function requireSameWork(work: WorkRef, detail: Pick<WorkRef, 'title' | 'year'>) {
-  if (identity({ ...work, title: detail.title, year: detail.year || work.year }) !== identity(work)) {
+export function requireSameWork(work: Pick<WorkRef, 'title' | 'year'>, detail: Pick<WorkRef, 'title' | 'year'>) {
+  const expected = workMetadata(work)
+  const actual = workMetadata({ title: detail.title, year: detail.year || work.year })
+  if (!expected.title || expected.title !== actual.title || expected.year !== actual.year) {
     throw Error('work changed')
   }
 }
@@ -126,14 +146,8 @@ export function ensureWorkFolder(folder: string, work: WorkRef) {
   } else if (folderOwner(mediaRoot, folder) !== key) throw Error('file conflict')
 }
 
-export function markExistingFolder(item: SubscriptionRow) {
-  const dir = join(mediaRoot, pathPart(item.folder))
-  if (folderOwner(mediaRoot, item.folder) !== null || realpathSync(dir) !== dir) return
-  writeFileSync(join(dir, ownerFile), identity(item), { flag: 'wx' })
-}
-
-export function episodePath(folder: string, name: string) {
-  return join(mediaRoot, pathPart(folder), pathPart(name) + '.mkv')
+export function episodePath(folder: string, name: string, root = mediaRoot) {
+  return join(root, pathPart(folder), pathPart(name) + '.mkv')
 }
 
 export async function readBatch<T, R>(items: T[], limit: number, read: (item: T) => Promise<R>): Promise<R[]> {

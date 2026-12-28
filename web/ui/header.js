@@ -34,7 +34,7 @@ export function siteHeader(options) {
   const input = el('input', { type: 'search', maxlength, placeholder: '搜索电影、剧集或综艺', 'aria-label': '作品名称',
     enterkeyhint: 'search', autofocus: true, oninput: renderHistory })
   const send = el('button', 'primary', '搜索')
-  const form = el('form', { class: 'search-form', role: 'search', onsubmit(event) {
+  const form = el('form', { class: 'form-row', role: 'search', onsubmit(event) {
     event.preventDefault()
     submit(input.value)
   } }, input, send, button('quiet', '取消', null, { popovertarget: 'catalog-search', popovertargetaction: 'hide' }))

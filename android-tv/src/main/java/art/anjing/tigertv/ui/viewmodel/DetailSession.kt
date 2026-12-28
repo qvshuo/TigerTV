@@ -38,6 +38,7 @@ internal class DetailSession(
     history: HistoryStore,
     persistence: PersistenceQueue,
     private val works: () -> List<VideoWork>,
+    onlineSources: suspend (SearchResult) -> List<SearchResult>,
     private val historySnapshot: () -> PlaybackHistory?,
     private val cancelCoverLoads: (String?) -> Unit,
     workCover: (String) -> String?,
@@ -50,6 +51,7 @@ internal class DetailSession(
     private data class DetailVisit(
         val work: VideoWork,
         val recent: RecentPlayback? = null,
+        val online: List<SearchResult> = emptyList(),
         val opening: Opening = if (recent == null) Opening.Default else Opening.Resume,
     )
     private var detailVisit by mutableStateOf<DetailVisit?>(null)
@@ -83,7 +85,7 @@ internal class DetailSession(
     fun openRecentPlayback(recent: RecentPlayback) {
         val source = recent.source
         val sources = listOf(source, recent.cardSource)
-            .filter { it.resourceId == source.resourceId || workId(it) == recent.workId }
+            .filter { it.resourceId == source.resourceId || it.resourceId.key == recent.workId || workId(it) == recent.workId }
             .distinctBy { it.resourceId }
         detailVisit = DetailVisit(VideoWork(recent.workId, source.vodName, sources, source.resourceId.key), recent)
         resourceDetail = null
@@ -113,7 +115,11 @@ internal class DetailSession(
     }
 
     val availableSources: List<SearchResult>
-        get() = selectedWork?.sources.orEmpty()
+        get() {
+            val sources = selectedWork?.sources.orEmpty()
+            val online = detailVisit?.online.orEmpty()
+            return if (online.isEmpty()) sources else (sources + online).distinctBy { it.resourceId }
+        }
     val selectedPlaybackSourceIndex get() = (resourceDetail as? ResourceDetail.Ready)?.lineIndex ?: 0
     val episodes get() = fetchResponse?.playSources?.getOrNull(selectedPlaybackSourceIndex)?.episodes
         ?: emptyList()
@@ -180,6 +186,14 @@ internal class DetailSession(
     internal val playback = PlaybackSession(
         scope, history, persistence, sourceHealth, detailRequests,
         sources = { availableSources },
+        onlineSources = { local ->
+            val visit = detailVisit
+            val sources = onlineSources(local)
+            if (visit != null && detailVisit === visit && sources.isNotEmpty()) {
+                detailVisit = visit.copy(online = sources)
+            }
+            sources
+        },
         workCover = workCover,
         selectLine = { source, detail, lineIndex ->
             resourceDetail = ResourceDetail.Ready(source, detail, lineIndex)

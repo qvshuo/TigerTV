@@ -70,7 +70,7 @@ class HistoryStore internal constructor(
         require(workId.isNotBlank() && site.isNotBlank() && line.isNotBlank() && source.site == site)
         val saved = readPlayedSources(checkDisk = false).stored
         val sourceKey = source.resourceId.key
-        val owner = saved.ownerId(workId, sourceKey)
+        val owner = saved.ownerId(workId)
         val standalone = if (source.siteKey == SHELF_SITE && sourceKey != owner) saved.byWork[sourceKey] else null
         val work = saved.byWork[owner] ?: standalone
         val bookmark = PlaybackBookmark(line, episode, index, uniqueEpisode)
@@ -107,7 +107,7 @@ class HistoryStore internal constructor(
     ) = playbackMutex.withLock {
         require(workId.isNotBlank() && site.isNotBlank() && line.isNotBlank() && sourceKey.isNotBlank() && positionMillis >= 0)
         val saved = readPlayedSources(checkDisk = false).stored
-        val owner = saved.ownerId(workId, sourceKey)
+        val owner = saved.ownerId(workId)
         val work = saved.byWork[owner] ?: return@withLock
         val bookmark = work.resources[sourceKey]?.takeIf { it.line == line && it.episode == episode && it.index == index }
         val positionKey = episodePositionKey(episode, index, bookmark?.unique)
@@ -200,14 +200,14 @@ data class PlaybackHistory internal constructor(
     internal val byWork: Map<String, WorkPlayback> = emptyMap(),
     internal val recentSiteKey: String? = null,
 ) {
-    internal fun ownerId(workId: String, sourceKey: String): String {
-        if (workId != sourceKey) return workId
-        return byWork.entries.singleOrNull { it.key != workId && sourceKey in it.value.resources }?.key ?: workId
+    internal fun ownerId(workId: String): String {
+        if (workId in byWork) return workId
+        return byWork.entries.singleOrNull { workId in it.value.resources }?.key ?: workId
     }
 
     private fun record(workId: String, source: SearchResult): WorkPlayback? {
         val key = source.resourceId.key
-        val work = byWork[ownerId(workId, key)]
+        val work = byWork[ownerId(workId)]
         if (source.siteKey != SHELF_SITE || work?.resources?.containsKey(key) == true) return work
         return byWork[key]
     }

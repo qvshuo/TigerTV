@@ -5,12 +5,13 @@ import androidx.compose.ui.focus.FocusDirection
 import kotlinx.coroutines.delay
 
 /** Lazy controls may not be attached yet; retry without blocking the UI thread. */
-suspend fun requestFocusSafely(focusRequester: FocusRequester) {
+suspend fun requestFocusSafely(focusRequester: FocusRequester): Boolean {
     repeat(MAX_ATTEMPTS) {
         val focused = runCatching { focusRequester.requestFocus(FocusDirection.Enter) }.getOrDefault(false)
-        if (focused) return
+        if (focused) return true
         delay(RETRY_INTERVAL_MILLIS)
     }
+    return false
 }
 
 private const val MAX_ATTEMPTS = 8

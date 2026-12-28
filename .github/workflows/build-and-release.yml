@@ -96,7 +96,7 @@ jobs:
           cp cli/build/bin/${{ matrix.directory }}/releaseExecutable/tigertv.kexe build/cli-package/tigertv
           tar -czf artifacts/TigerTV-CLI-Linux-${{ matrix.arch }}.tar.gz -C build/cli-package tigertv
           cd artifacts
-          sha256sum *.tar.gz > TigerTV-CLI-Linux-${{ matrix.arch }}.tar.gz.sha256
+          sha256sum -- *.tar.gz > TigerTV-CLI-Linux-${{ matrix.arch }}.tar.gz.sha256
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: tigertv-linux-${{ matrix.arch }}
@@ -222,22 +222,12 @@ jobs:
           bun test
       - name: Check TigerShelf
         run: sh web/shelf/check.sh
-      - name: Build and package Web image
+      - name: Check Compose and build Web image
         run: |
-          TIGERTV_VERSION=$(python3 -c 'import tomllib; print(tomllib.load(open("gradle/libs.versions.toml", "rb"))["versions"]["tigertv"])')
-          export TIGERTV_VERSION TIGERTV_IMAGE="tigertv-web:$TIGERTV_VERSION"
           docker compose -f web/player/compose.yaml config --quiet
           docker compose -f web/player/compose.yaml -f web/player/compose.network.yaml config --quiet
-          docker compose -f web/player/compose.yaml build
-          mkdir -p artifacts
-          docker image save "$TIGERTV_IMAGE" | gzip > artifacts/TigerTV-Web-Linux-x86_64.tar.gz
-          cd artifacts
-          sha256sum TigerTV-Web-Linux-x86_64.tar.gz > TigerTV-Web-Linux-x86_64.tar.gz.sha256
-      - uses: actions/upload-artifact@v7.0.2
-        with:
-          name: tigertv-web
-          path: artifacts/*
-          if-no-files-found: error
+          docker compose -f web/shelf/compose.yaml config --quiet
+          docker build -f web/player/Dockerfile .
 
   release:
     if: github.event_name == 'workflow_dispatch'
@@ -259,8 +249,7 @@ jobs:
           test -f TigerTV-CLI-Linux-x86_64.tar.gz
           test -f TigerTV-CLI-Linux-arm64.tar.gz
           test -f TigerTV-AndroidTV-universal.apk
-          test -f TigerTV-Web-Linux-x86_64.tar.gz
-          sha256sum -c *.sha256
+          sha256sum -c -- *.sha256
       - uses: softprops/action-gh-release@v3.0.5
         with:
           tag_name: ${{ needs.build-android.outputs.tag }}
@@ -272,11 +261,52 @@ jobs:
           files: artifacts/*
 
   publish-images:
-    if: github.event_name == 'workflow_dispatch'
-    needs: [build-macos-cli, build-linux, test-linux-arm64, build-android, build-web]
+    needs: [release, build-android]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - app: player
+            image: web
+          - app: shelf
+            image: shelf
     permissions:
       contents: read
       packages: write
-    uses: ./.github/workflows/publish-images.yml
-    with:
-      tag: ${{ needs.build-android.outputs.tag }}
+    env:
+      TAG: ${{ needs.build-android.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}-${{ matrix.image }}" >> "$GITHUB_ENV"
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        id: build
+        with:
+          context: .
+          file: web/${{ matrix.app }}/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ env.TAG }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          tags: |
+            ${{ env.IMAGE }}:${{ env.TAG }}
+            ${{ env.IMAGE }}:${{ github.sha }}
+      - name: Update latest for the current release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          if [[ "$TAG" == "$latest" ]]; then
+            docker buildx imagetools create -t "$IMAGE:latest" "$IMAGE@$DIGEST"
+          fi
