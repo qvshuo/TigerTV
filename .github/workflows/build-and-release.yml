@@ -293,6 +293,8 @@ jobs:
           context: .
           file: web/${{ matrix.app }}/Dockerfile
           platforms: linux/amd64,linux/arm64
+          cache-from: type=gha,scope=tigertv-${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=tigertv-${{ matrix.image }}
           push: true
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
